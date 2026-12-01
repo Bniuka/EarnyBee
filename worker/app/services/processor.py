@@ -19,6 +19,10 @@ from app.services.transcriber import transcribe_with_groq_whisper
 
 logger = logging.getLogger(__name__)
 
+ALLOWED_SOURCE_TYPES = ("youtube", "google_drive", "upload")
+ALLOWED_VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm", ".mkv")
+MAX_NORMAL_UPLOAD_DURATION_SECONDS = 600  # 10 minutes max for direct video uploads
+
 
 @dataclass
 class JobProcessSummary:
@@ -76,6 +80,12 @@ def process_job(
         repo.update_job(job_id, status="failed", error_message=msg)
         return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
+    source_type = str(project.get("source_type") or "")
+    if source_type not in ALLOWED_SOURCE_TYPES:
+        msg = f"Unsupported source_type '{source_type}'. Only YouTube, Google Drive, and direct video uploads are allowed."
+        repo.update_job(job_id, status="failed", error_message=msg)
+        return JobProcessSummary(job_id, project_id, "failed", detail=msg)
+
     storage_path = project.get("storage_path")
     if not storage_path:
         msg = (
@@ -85,23 +95,43 @@ def process_job(
         repo.update_job(job_id, status="failed", error_message=msg)
         return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
+    ext = Path(str(storage_path)).suffix.lower() or ".mp4"
+    if ext not in ALLOWED_VIDEO_EXTENSIONS:
+        msg = f"Unsupported video file extension '{ext}'. Allowed formats: MP4, MOV, WebM, MKV."
+        repo.update_job(job_id, status="failed", error_message=msg)
+        return JobProcessSummary(job_id, project_id, "failed", detail=msg)
+
     work_dir = Path(
         tempfile.mkdtemp(prefix=f"clipper_{job_id[:8]}_", dir=settings.resolve_temp_dir())
     )
 
     try:
-        ext = Path(str(storage_path)).suffix or ".mp4"
         local_source = work_dir / f"source{ext}"
 
         logger.info("Job %s: downloading source %s", job_id, storage_path)
         repo.download_source_video(str(storage_path), local_source)
 
-        # Ensure project duration_seconds is populated
-        duration_seconds = float(project.get("duration_seconds") or 0.0)
-        if duration_seconds <= 0:
-            duration_seconds = _probe_video_duration_seconds(local_source)
-            if duration_seconds > 0:
-                repo.update_project_duration(project_id, int(round(duration_seconds)))
+        # Measure real video duration via OpenCV and enforce 10-minute cap on normal direct uploads
+        probed_duration = _probe_video_duration_seconds(local_source)
+        duration_seconds = (
+            probed_duration
+            if probed_duration > 0
+            else float(project.get("duration_seconds") or 0.0)
+        )
+
+        if (
+            source_type == "upload"
+            and duration_seconds > MAX_NORMAL_UPLOAD_DURATION_SECONDS + 2.0
+        ):
+            msg = (
+                "Normal video uploads are limited to 10 minutes maximum. "
+                "For longer videos, please use a YouTube link or pick from Google Drive."
+            )
+            repo.update_job(job_id, status="failed", error_message=msg)
+            return JobProcessSummary(job_id, project_id, "failed", detail=msg)
+
+        if not project.get("duration_seconds") and duration_seconds > 0:
+            repo.update_project_duration(project_id, int(round(duration_seconds)))
 
         # ------------------------------------------------------------------
         # BRANCH A: Whisper / Groq Transcription (no YouTube captions)
