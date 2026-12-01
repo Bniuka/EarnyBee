@@ -149,7 +149,7 @@ def process_job(
         clip_errors: List[str] = []
 
         music_enabled = bool(project.get("music_enabled", True))
-        sfx_enabled = bool(project.get("sfx_enabled", True))
+        sfx_enabled = False  # Text pop-up sound effects disabled by preference
         hook_banner_enabled = bool(project.get("hook_banner_enabled", True))
         project_caption_style = str(project.get("caption_style") or "default")
 

@@ -109,7 +109,7 @@ def main() -> None:
             },
         ]
 
-        # Test two distinct categories: exciting (whoosh SFX) & emotional (pop SFX)
+        # Test two distinct categories: exciting & emotional (music + hook banner + captions, no text pop-up SFX)
         for category, hook_title, style in [
             ("exciting", "Why 5 AM Waking Ruins Careers", "bold_yellow"),
             ("emotional", "Your Net Worth Is Never Your Self-Worth", "neon_cyan"),
@@ -117,11 +117,11 @@ def main() -> None:
             bundle = resolve_clip_audio_bundle(
                 category=category,
                 music_enabled=True,
-                sfx_enabled=True,
+                sfx_enabled=False,
                 cache_dir=tmp_dir / "audio_cache",
             )
             assert bundle.music_path and bundle.music_path.exists()
-            assert bundle.hook_sfx_path and bundle.hook_sfx_path.exists()
+            assert bundle.hook_sfx_path is None
 
             ass_path = tmp_dir / f"clip_{category}.ass"
             generate_animated_ass_subtitles(
@@ -168,7 +168,7 @@ def main() -> None:
             print(
                 f"5. [{category}] Viral render OK: {out_w}x{out_h}, {out_frames} frames, "
                 f"{artifacts.file_size_bytes:,} bytes | music={bundle.music_path.name}, "
-                f"sfx={bundle.hook_sfx_path.name}, thumb=1080x1920"
+                f"sfx=none, thumb=1080x1920"
             )
 
         print("\nALL PHASE 5B VIRAL AUTO-EDITOR CHECKS PASSED!")

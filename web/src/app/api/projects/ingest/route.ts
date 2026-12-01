@@ -26,7 +26,7 @@ const ingestRequestSchema = z.object({
     .regex(/^[a-zA-Z]{2}$/, "preferred_language must be a 2-letter ISO 639-1 code.")
     .optional(),
   music_enabled: z.boolean().default(true),
-  sfx_enabled: z.boolean().default(true),
+  sfx_enabled: z.boolean().default(false),
   hook_banner_enabled: z.boolean().default(true),
   caption_style: z
     .enum(["default", "bold_yellow", "neon_cyan", "electric_green", "minimal_white"])

@@ -51,7 +51,7 @@ def resolve_clip_audio_bundle(
     category: Optional[str],
     *,
     music_enabled: bool = True,
-    sfx_enabled: bool = True,
+    sfx_enabled: bool = False,
     cache_dir: Optional[Path] = None,
 ) -> ClipAudioBundle:
     """
