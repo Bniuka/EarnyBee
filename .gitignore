@@ -17,6 +17,7 @@ build/
 out/
 *.tsbuildinfo
 .worker_tmp/
+worker/assets/audio/_generated/
 
 # Logs
 *.log

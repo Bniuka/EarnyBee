@@ -25,6 +25,12 @@ const ingestRequestSchema = z.object({
     .trim()
     .regex(/^[a-zA-Z]{2}$/, "preferred_language must be a 2-letter ISO 639-1 code.")
     .optional(),
+  music_enabled: z.boolean().default(true),
+  sfx_enabled: z.boolean().default(true),
+  hook_banner_enabled: z.boolean().default(true),
+  caption_style: z
+    .enum(["default", "bold_yellow", "neon_cyan", "electric_green", "minimal_white"])
+    .default("default"),
 });
 
 export async function POST(request: Request) {
@@ -81,8 +87,16 @@ export async function POST(request: Request) {
     );
   }
 
-  const { source_url, clips_requested, rights_confirmed, preferred_language } =
-    parsedBody.data;
+  const {
+    source_url,
+    clips_requested,
+    rights_confirmed,
+    preferred_language,
+    music_enabled,
+    sfx_enabled,
+    hook_banner_enabled,
+    caption_style,
+  } = parsedBody.data;
 
   // 3. Validate YouTube video URL strictly
   const parsedYoutube = parseYoutubeUrl(source_url);
@@ -124,6 +138,10 @@ export async function POST(request: Request) {
       video_id: parsedYoutube.videoId,
       rights_confirmed,
       language: preferred_language ?? "en",
+      music_enabled,
+      sfx_enabled,
+      hook_banner_enabled,
+      caption_style,
     })
     .select()
     .single();

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.config import Settings
+from app.services.audio_assets import ClipAudioBundle
 from app.services.reframe import ReframePlan
 
 logger = logging.getLogger(__name__)
@@ -102,11 +103,13 @@ def render_vertical_clip(
     output_video_path: Path,
     output_thumbnail_path: Path,
     settings: Settings,
+    audio_bundle: Optional[ClipAudioBundle] = None,
 ) -> RenderedClipArtifacts:
     """
     Cuts [start_time, end_time], reframes to 9:16 (1080x1920) with speaker focus,
-    burns in animated word-by-word ASS captions, encodes H.264/AAC MP4,
-    and generates a crisp JPEG thumbnail.
+    burns in animated Hook Banner + word-by-word ASS captions, mixes broadcast-leveled
+    voice with sidechain-ducked category background music + hook pop/whoosh SFX,
+    encodes H.264/AAC MP4, and generates a crisp JPEG thumbnail.
     """
     ffmpeg = resolve_ffmpeg_binary(settings)
     duration = max(0.5, end_time - start_time)
@@ -125,7 +128,14 @@ def render_vertical_clip(
 
     vf_chain = ",".join(vf_parts)
 
-    # Fast seek before -i, accurate trim after -i with -t and reset timestamps
+    has_music = bool(
+        audio_bundle and audio_bundle.music_path and audio_bundle.music_path.exists()
+    )
+    has_sfx = bool(
+        audio_bundle and audio_bundle.hook_sfx_path and audio_bundle.hook_sfx_path.exists()
+    )
+
+    # Build FFmpeg inputs
     cmd = [
         ffmpeg,
         "-y",
@@ -133,10 +143,80 @@ def render_vertical_clip(
         f"{max(0.0, start_time):.3f}",
         "-i",
         str(source_video),
+    ]
+
+    next_input_idx = 1
+    music_idx: Optional[int] = None
+    sfx_idx: Optional[int] = None
+
+    if has_music and audio_bundle and audio_bundle.music_path:
+        music_idx = next_input_idx
+        next_input_idx += 1
+        cmd += ["-stream_loop", "-1", "-i", str(audio_bundle.music_path)]
+
+    if has_sfx and audio_bundle and audio_bundle.hook_sfx_path:
+        sfx_idx = next_input_idx
+        next_input_idx += 1
+        cmd += ["-i", str(audio_bundle.hook_sfx_path)]
+
+    # Build filter_complex: video + broadcast voice + sidechain-ducked music + hook SFX
+    fc_parts: list[str] = [f"[0:v]{vf_chain}[vout]"]
+
+    # Normalize voice track to stereo 44.1kHz, remove low rumble, EBU R128 loudness normalize
+    voice_base = (
+        "aformat=sample_rates=44100:channel_layouts=stereo,"
+        "highpass=f=80,"
+        "loudnorm=I=-16:TP=-1.5:LRA=11"
+    )
+
+    if music_idx is not None:
+        fc_parts.append(f"[0:a]{voice_base},asplit=2[voice_mix][voice_sc]")
+        fade_out_start = max(0.2, duration - 1.2)
+        fade_out_dur = min(1.2, max(0.2, duration * 0.25))
+        music_vol = audio_bundle.music_volume if audio_bundle else 0.11
+        fc_parts.append(
+            f"[{music_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"atrim=0:{duration:.3f},asetpts=PTS-STARTPTS,"
+            f"volume={music_vol:.3f},"
+            f"afade=t=in:st=0:d=0.6,"
+            f"afade=t=out:st={fade_out_start:.3f}:d={fade_out_dur:.3f}[music_bed]"
+        )
+        # Sidechain-duck background music automatically whenever the speaker talks
+        fc_parts.append(
+            "[music_bed][voice_sc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=350[music_ducked]"
+        )
+    else:
+        fc_parts.append(f"[0:a]{voice_base}[voice_mix]")
+
+    mix_labels = ["[voice_mix]"]
+    if music_idx is not None:
+        mix_labels.append("[music_ducked]")
+
+    if sfx_idx is not None:
+        sfx_vol = audio_bundle.hook_sfx_volume if audio_bundle else 0.35
+        fc_parts.append(
+            f"[{sfx_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"adelay=50|50,volume={sfx_vol:.3f}[sfx_hook]"
+        )
+        mix_labels.append("[sfx_hook]")
+
+    if len(mix_labels) > 1:
+        fc_parts.append(
+            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:"
+            "dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]"
+        )
+    else:
+        fc_parts.append("[voice_mix]alimiter=limit=0.95[aout]")
+
+    cmd += [
         "-t",
         f"{duration:.3f}",
-        "-vf",
-        vf_chain,
+        "-filter_complex",
+        ";".join(fc_parts),
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
         "-r",
         str(settings.output_fps),
         "-c:v",
@@ -160,7 +240,7 @@ def render_vertical_clip(
 
     _run_ffmpeg(cmd, "render_vertical_clip")
 
-    # Extract high-quality vertical thumbnail at ~15% into the clip (after hook starts)
+    # Extract high-quality vertical thumbnail at ~15% into the clip (capturing Hook Banner + speaker!)
     thumb_offset = min(max(0.5, duration * 0.15), max(0.5, duration - 0.5))
     thumb_cmd = [
         ffmpeg,

@@ -11,6 +11,7 @@ import cv2
 
 from app.config import Settings
 from app.db.supabase_client import WorkerRepository
+from app.services.audio_assets import resolve_clip_audio_bundle
 from app.services.captions import generate_animated_ass_subtitles
 from app.services.ffmpeg_renderer import render_vertical_clip
 from app.services.reframe import compute_9x16_reframe_plan
@@ -147,6 +148,11 @@ def process_job(
         failed_count = 0
         clip_errors: List[str] = []
 
+        music_enabled = bool(project.get("music_enabled", True))
+        sfx_enabled = bool(project.get("sfx_enabled", True))
+        hook_banner_enabled = bool(project.get("hook_banner_enabled", True))
+        project_caption_style = str(project.get("caption_style") or "default")
+
         repo.update_job(job_id, status="rendering", progress=62)
 
         for idx, clip in enumerate(clips):
@@ -157,14 +163,22 @@ def process_job(
 
             start_t = float(clip["start_time"])
             end_t = float(clip["end_time"])
-            caption_style = str(clip.get("caption_style") or "default")
+            clip_style = str(clip.get("caption_style") or "")
+            caption_style = (
+                clip_style
+                if clip_style and clip_style != "default"
+                else project_caption_style
+            )
+            clip_category = clip.get("category")
+            clip_hook_title = clip.get("hook_title")
 
             logger.info(
-                "Job %s: rendering clip %d/%d (%s) [%.2fs - %.2fs]",
+                "Job %s: rendering clip %d/%d (%s) cat=%s [%.2fs - %.2fs]",
                 job_id,
                 idx + 1,
                 total_clips,
                 clip_id,
+                clip_category,
                 start_t,
                 end_t,
             )
@@ -179,7 +193,7 @@ def process_job(
                     end_time=end_t,
                 )
 
-                # 2. Build animated word-by-word ASS subtitles
+                # 2. Build animated Hook Banner + Category Badge + word-by-word ASS subtitles
                 ass_path = work_dir / f"{clip_id}.ass"
                 generate_animated_ass_subtitles(
                     segments=transcript_segments,
@@ -189,9 +203,19 @@ def process_job(
                     caption_style=caption_style,
                     play_res_x=settings.output_width,
                     play_res_y=settings.output_height,
+                    hook_title=str(clip_hook_title) if clip_hook_title else None,
+                    category=str(clip_category) if clip_category else None,
+                    hook_banner_enabled=hook_banner_enabled,
                 )
 
-                # 3. Cut, reframe 9:16, burn captions, encode MP4 + thumbnail
+                # 3. Resolve copyright-free category background music & hook SFX
+                audio_bundle = resolve_clip_audio_bundle(
+                    category=str(clip_category) if clip_category else None,
+                    music_enabled=music_enabled,
+                    sfx_enabled=sfx_enabled,
+                )
+
+                # 4. Cut, reframe 9:16, burn captions + hook banner, duck music & mix SFX -> MP4 + thumbnail
                 local_mp4 = work_dir / f"{clip_id}.mp4"
                 local_jpg = work_dir / f"{clip_id}.jpg"
                 render_vertical_clip(
@@ -203,6 +227,7 @@ def process_job(
                     output_video_path=local_mp4,
                     output_thumbnail_path=local_jpg,
                     settings=settings,
+                    audio_bundle=audio_bundle,
                 )
 
                 # 4. Upload to private `clips` bucket inside user's RLS folder: {user_id}/...

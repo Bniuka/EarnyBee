@@ -3,7 +3,19 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+
+# Category -> (Short uppercase badge label, ASS accent BGR color)
+CATEGORY_BANNER_BADGES: Dict[str, Tuple[str, str]] = {
+    "exciting": ("BIG REVEAL", "&H0000EAFF"),       # Vibrant yellow
+    "moral_lesson": ("LIFE LESSON", "&H0055D4FF"),  # Warm gold
+    "emotional": ("MUST HEAR", "&H008080FF"),       # Soft coral/rose
+    "surprising": ("PLOT TWIST", "&H00FFF200"),     # Electric cyan
+    "story": ("STORYTIME", "&H00FFB464"),           # Sky blue
+    "funny": ("WAIT FOR IT", "&H004CFF00"),         # Lime green
+    "insight": ("PRO TIP", "&H00FFF200"),           # Electric cyan
+}
 
 
 @dataclass
@@ -231,14 +243,24 @@ def generate_animated_ass_subtitles(
     caption_style: str = "default",
     play_res_x: int = 1080,
     play_res_y: int = 1920,
+    hook_title: Optional[str] = None,
+    category: Optional[str] = None,
+    hook_banner_enabled: bool = True,
 ) -> Path:
     """
-    Generates an ASS subtitle file with true word-by-word active-word highlight
-    and subtle pop animation positioned in the 9:16 safe zone.
+    Generates an ASS subtitle file with:
+      1. Optional animated Top Hook Title Pop-Up Banner + Category Badge (0.05s - 3.2s)
+      2. True word-by-word active-word highlight + pop animation in the 9:16 safe zone
     """
     preset = CAPTION_PRESETS.get(caption_style or "default", CAPTION_PRESETS["default"])
     words = extract_clip_words(segments, clip_start, clip_end)
     groups = _group_words_into_lines(words)
+    clip_dur = max(0.5, clip_end - clip_start)
+
+    cat_key = (category or "insight").strip().lower()
+    badge_label, badge_color = CATEGORY_BANNER_BADGES.get(
+        cat_key, CATEGORY_BANNER_BADGES["insight"]
+    )
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -250,6 +272,8 @@ WrapStyle: 2
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,{preset.font_name},{preset.font_size},{preset.base_color},{preset.highlight_color},{preset.outline_color},{preset.back_color},-1,0,0,0,100,100,0,0,1,{preset.outline},{preset.shadow},2,60,60,{preset.margin_v},1
+Style: CategoryBadge,{preset.font_name},34,&H00000000,&H00000000,{badge_color},&H00000000,-1,0,0,0,100,100,3,0,3,12,0,8,80,80,155,1
+Style: HookBanner,{preset.font_name},52,&H00FFFFFF,{badge_color},&H32000000,&H32000000,-1,0,0,0,100,100,0,0,3,18,0,8,70,70,225,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -257,6 +281,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     dialogue_lines: List[str] = []
 
+    # 1. Animated Top Hook Title Pop-Up Banner (first ~3.2s to stop the scroll)
+    if hook_banner_enabled and hook_title and hook_title.strip():
+        banner_start = 0.05
+        banner_end = min(3.2, max(1.6, clip_dur - 0.3))
+        clean_title = _escape_ass_text(hook_title.strip().upper())
+        pop_anim = r"\fad(100,260)\fscx86\fscy86\t(0,130,\fscx105\fscy105)\t(130,210,\fscx100\fscy100)"
+
+        dialogue_lines.append(
+            f"Dialogue: 1,{_format_ass_time(banner_start)},{_format_ass_time(banner_end)},CategoryBadge,,0,0,0,,{{{pop_anim}}}  {badge_label}  "
+        )
+        dialogue_lines.append(
+            f"Dialogue: 1,{_format_ass_time(banner_start)},{_format_ass_time(banner_end)},HookBanner,,0,0,0,,{{{pop_anim}}} {clean_title} "
+        )
+
+    # 2. Word-by-word animated captions
     for group in groups:
         for active_idx, active_word in enumerate(group):
             ev_start = active_word.start
