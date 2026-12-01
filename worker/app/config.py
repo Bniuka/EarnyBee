@@ -1,0 +1,59 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import Optional
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Supabase backend credentials (never hardcoded)
+    supabase_url: str = ""
+    supabase_service_role_key: str = ""
+
+    # Optional bearer secret to protect manual FastAPI trigger routes
+    worker_api_secret: str = ""
+
+    # Groq Whisper (for word-level transcription when no YouTube captions exist)
+    groq_api_key: str = ""
+    groq_whisper_model: str = "whisper-large-v3-turbo"
+
+    # Poller configuration
+    poll_interval_seconds: float = 5.0
+    enable_poller: bool = True
+
+    # Rendering output defaults (9:16 vertical HD)
+    output_width: int = 1080
+    output_height: int = 1920
+    output_fps: int = 30
+    ffmpeg_preset: str = "veryfast"
+    ffmpeg_crf: int = 21
+    ffmpeg_path: Optional[str] = None
+    temp_work_dir: Optional[str] = None
+
+    # Storage buckets
+    sources_bucket: str = "sources"
+    clips_bucket: str = "clips"
+
+    @property
+    def is_supabase_configured(self) -> bool:
+        return bool(self.supabase_url.strip() and self.supabase_service_role_key.strip())
+
+    def resolve_temp_dir(self) -> Path:
+        if self.temp_work_dir:
+            p = Path(self.temp_work_dir)
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        p = Path.cwd() / ".worker_tmp"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

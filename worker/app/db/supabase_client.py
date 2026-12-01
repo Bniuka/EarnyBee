@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+import logging
+import math
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from supabase import Client, create_client
+
+from app.config import Settings
+
+logger = logging.getLogger(__name__)
+
+
+class WorkerRepository:
+    """
+    Service-role Supabase repository used exclusively by the backend Python worker
+    to poll jobs, download user sources, upload rendered clips/thumbnails,
+    update progress/status, and record usage_events.
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        if not settings.is_supabase_configured:
+            raise RuntimeError(
+                "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set in worker/.env."
+            )
+        self.settings = settings
+        self.client: Client = create_client(
+            settings.supabase_url.strip(),
+            settings.supabase_service_role_key.strip(),
+        )
+
+    # ------------------------------------------------------------------
+    # Jobs
+    # ------------------------------------------------------------------
+    def fetch_next_pending_job(self) -> Optional[Dict[str, Any]]:
+        """
+        Polls the oldest job waiting on the worker:
+          - status = 'transcribing' (needs Whisper/Groq word-level transcription)
+          - status = 'rendering' (clips selected by Gemini, ready for FFmpeg rendering)
+        """
+        res = (
+            self.client.table("jobs")
+            .select("*")
+            .in_("status", ["transcribing", "rendering"])
+            .order("created_at", desc=False)
+            .limit(1)
+            .execute()
+        )
+        rows = res.data or []
+        return rows[0] if rows else None
+
+    def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        res = self.client.table("jobs").select("*").eq("id", job_id).limit(1).execute()
+        rows = res.data or []
+        return rows[0] if rows else None
+
+    def update_job(
+        self,
+        job_id: str,
+        *,
+        status: Optional[str] = None,
+        progress: Optional[int] = None,
+        error_message: Optional[str] = None,
+        needs_whisper_transcription: Optional[bool] = None,
+    ) -> None:
+        payload: Dict[str, Any] = {}
+        if status is not None:
+            payload["status"] = status
+        if progress is not None:
+            payload["progress"] = max(0, min(100, int(progress)))
+        if error_message is not None:
+            payload["error_message"] = error_message
+        if needs_whisper_transcription is not None:
+            payload["needs_whisper_transcription"] = needs_whisper_transcription
+
+        if payload:
+            self.client.table("jobs").update(payload).eq("id", job_id).execute()
+
+    # ------------------------------------------------------------------
+    # Projects & Transcripts
+    # ------------------------------------------------------------------
+    def get_project(self, project_id: str) -> Optional[Dict[str, Any]]:
+        res = (
+            self.client.table("projects")
+            .select("*")
+            .eq("id", project_id)
+            .limit(1)
+            .execute()
+        )
+        rows = res.data or []
+        return rows[0] if rows else None
+
+    def update_project_duration(self, project_id: str, duration_seconds: int) -> None:
+        self.client.table("projects").update(
+            {"duration_seconds": int(duration_seconds)}
+        ).eq("id", project_id).execute()
+
+    def get_latest_transcript_segments(self, project_id: str) -> List[Dict[str, Any]]:
+        res = (
+            self.client.table("transcripts")
+            .select("id, segments")
+            .eq("project_id", project_id)
+            .order("created_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+        rows = res.data or []
+        if not rows:
+            return []
+        segs = rows[0].get("segments")
+        return segs if isinstance(segs, list) else []
+
+    def save_transcript_segments(
+        self, project_id: str, segments: List[Dict[str, Any]]
+    ) -> str:
+        res = (
+            self.client.table("transcripts")
+            .insert({"project_id": project_id, "segments": segments})
+            .execute()
+        )
+        rows = res.data or []
+        return str(rows[0]["id"]) if rows else ""
+
+    # ------------------------------------------------------------------
+    # Clips
+    # ------------------------------------------------------------------
+    def get_clips_for_job(self, job_id: str) -> List[Dict[str, Any]]:
+        res = (
+            self.client.table("clips")
+            .select("*")
+            .eq("job_id", job_id)
+            .order("score", desc=True)
+            .execute()
+        )
+        return res.data or []
+
+    def update_clip(
+        self,
+        clip_id: str,
+        *,
+        status: Optional[str] = None,
+        storage_path: Optional[str] = None,
+        thumbnail_path: Optional[str] = None,
+    ) -> None:
+        payload: Dict[str, Any] = {}
+        if status is not None:
+            payload["status"] = status
+        if storage_path is not None:
+            payload["storage_path"] = storage_path
+        if thumbnail_path is not None:
+            payload["thumbnail_path"] = thumbnail_path
+        if payload:
+            self.client.table("clips").update(payload).eq("id", clip_id).execute()
+
+    # ------------------------------------------------------------------
+    # Usage Events & Credits
+    # ------------------------------------------------------------------
+    def record_usage_event(
+        self, user_id: str, job_id: str, duration_seconds: float
+    ) -> int:
+        """
+        Records a usage_events row (`minutes_used = ceil(duration_seconds / 60)`, min 1)
+        and safely decrements profiles.credits_minutes (clamped at 0).
+        Idempotent per job_id so retries never double-charge a user.
+        """
+        existing = (
+            self.client.table("usage_events")
+            .select("id, minutes_used")
+            .eq("job_id", job_id)
+            .limit(1)
+            .execute()
+        )
+        if existing.data:
+            return int(existing.data[0]["minutes_used"])
+
+        minutes_used = max(1, int(math.ceil(max(1.0, duration_seconds) / 60.0)))
+
+        self.client.table("usage_events").insert(
+            {
+                "user_id": user_id,
+                "job_id": job_id,
+                "minutes_used": minutes_used,
+            }
+        ).execute()
+
+        # Decrement user's remaining credits safely
+        profile_res = (
+            self.client.table("profiles")
+            .select("credits_minutes")
+            .eq("id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if profile_res.data:
+            current_credits = int(profile_res.data[0].get("credits_minutes", 0))
+            new_credits = max(0, current_credits - minutes_used)
+            self.client.table("profiles").update(
+                {"credits_minutes": new_credits}
+            ).eq("id", user_id).execute()
+
+        logger.info(
+            "Recorded usage_event for user=%s job=%s minutes_used=%d",
+            user_id,
+            job_id,
+            minutes_used,
+        )
+        return minutes_used
+
+    # ------------------------------------------------------------------
+    # Storage (Private per-user buckets: "sources" and "clips")
+    # ------------------------------------------------------------------
+    def download_source_video(self, storage_path: str, destination: Path) -> Path:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        raw_bytes = self.client.storage.from_(self.settings.sources_bucket).download(
+            storage_path
+        )
+        destination.write_bytes(raw_bytes)
+        return destination
+
+    def upload_clip_artifact(
+        self, local_path: Path, storage_path: str, content_type: str
+    ) -> str:
+        data = local_path.read_bytes()
+        self.client.storage.from_(self.settings.clips_bucket).upload(
+            path=storage_path,
+            file=data,
+            file_options={"content-type": content_type, "upsert": "true"},
+        )
+        return storage_path
