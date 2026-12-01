@@ -1,0 +1,301 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  ApifyActorError,
+  ApifyBudgetExceededError,
+  YouTubeAccessError,
+} from "@/lib/apify/errors";
+import { fetchYoutubeTranscriptAndMetadata } from "@/lib/apify/transcript";
+import { createRequestSupabaseClient } from "@/lib/supabase/server";
+import { parseYoutubeUrl } from "@/lib/youtube";
+
+const ingestRequestSchema = z.object({
+  source_url: z.string().trim().min(1, "YouTube URL is required."),
+  clips_requested: z
+    .union([z.literal(10), z.literal(20), z.literal(50)])
+    .default(10),
+  rights_confirmed: z.literal(true, {
+    errorMap: () => ({
+      message:
+        'You must check "I own this content or have permission to use it" before submitting.',
+    }),
+  }),
+  preferred_language: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z]{2}$/, "preferred_language must be a 2-letter ISO 639-1 code.")
+    .optional(),
+});
+
+export async function POST(request: Request) {
+  let supabase;
+  try {
+    supabase = await createRequestSupabaseClient(request);
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error: "SERVER_MISCONFIGURED",
+        message: err instanceof Error ? err.message : "Supabase configuration error.",
+      },
+      { status: 500 }
+    );
+  }
+
+  // 1. Authenticate user (RLS-enforced)
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    return NextResponse.json(
+      {
+        error: "UNAUTHORIZED",
+        message: "You must be signed in to submit a video.",
+      },
+      { status: 401 }
+    );
+  }
+
+  // 2. Parse & validate request body
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "INVALID_JSON", message: "Request body must be valid JSON." },
+      { status: 400 }
+    );
+  }
+
+  const parsedBody = ingestRequestSchema.safeParse(rawBody);
+  if (!parsedBody.success) {
+    const firstIssue = parsedBody.error.issues[0];
+    return NextResponse.json(
+      {
+        error: "VALIDATION_ERROR",
+        message: firstIssue?.message ?? "Invalid request parameters.",
+        issues: parsedBody.error.issues,
+      },
+      { status: 400 }
+    );
+  }
+
+  const { source_url, clips_requested, rights_confirmed, preferred_language } =
+    parsedBody.data;
+
+  // 3. Validate YouTube video URL strictly
+  const parsedYoutube = parseYoutubeUrl(source_url);
+  if (!parsedYoutube) {
+    return NextResponse.json(
+      {
+        error: "INVALID_YOUTUBE_URL",
+        message:
+          "Please provide a valid YouTube video URL (e.g. youtube.com/watch?v=..., youtu.be/..., or youtube.com/shorts/...).",
+      },
+      { status: 400 }
+    );
+  }
+
+  // 4. Optional credit check on user's profile
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("credits_minutes, plan")
+    .eq("id", user.id)
+    .single();
+
+  if (profile && profile.credits_minutes <= 0) {
+    return NextResponse.json(
+      {
+        error: "INSUFFICIENT_CREDITS",
+        message: "You have 0 processing minutes remaining. Please upgrade your plan to continue.",
+      },
+      { status: 402 }
+    );
+  }
+
+  // 5. Create project row (stores rights_confirmed = true)
+  const { data: project, error: projectError } = await supabase
+    .from("projects")
+    .insert({
+      user_id: user.id,
+      source_type: "youtube",
+      source_url: parsedYoutube.canonicalUrl,
+      video_id: parsedYoutube.videoId,
+      rights_confirmed,
+      language: preferred_language ?? "en",
+    })
+    .select()
+    .single();
+
+  if (projectError || !project) {
+    return NextResponse.json(
+      {
+        error: "PROJECT_CREATE_FAILED",
+        message: "Failed to create project record.",
+        detail: projectError?.message,
+      },
+      { status: 500 }
+    );
+  }
+
+  // 6. Create job row with initial status = 'queued'
+  const { data: job, error: jobError } = await supabase
+    .from("jobs")
+    .insert({
+      project_id: project.id,
+      user_id: user.id,
+      status: "queued",
+      progress: 0,
+      clips_requested,
+      needs_whisper_transcription: false,
+    })
+    .select()
+    .single();
+
+  if (jobError || !job) {
+    return NextResponse.json(
+      {
+        error: "JOB_CREATE_FAILED",
+        message: "Project was created, but failed to queue processing job.",
+        detail: jobError?.message,
+      },
+      { status: 500 }
+    );
+  }
+
+  // 7. Transition job to 'fetching' and run Apify ingest (primary + fallback + spend guard)
+  await supabase
+    .from("jobs")
+    .update({ status: "fetching", progress: 10 })
+    .eq("id", job.id);
+
+  try {
+    const ingestResult = await fetchYoutubeTranscriptAndMetadata(
+      parsedYoutube.canonicalUrl,
+      { preferredLanguage: preferred_language }
+    );
+
+    // Update project with fetched YouTube metadata
+    const { data: updatedProject } = await supabase
+      .from("projects")
+      .update({
+        title: ingestResult.title,
+        duration_seconds: ingestResult.duration,
+        thumbnail_url: ingestResult.thumbnail,
+        channel_name: ingestResult.channel,
+        language: ingestResult.language ?? preferred_language ?? "en",
+      })
+      .eq("id", project.id)
+      .select()
+      .single();
+
+    if (ingestResult.hasTranscript && ingestResult.segments.length > 0) {
+      // Save normalized sentence-level transcript segments to transcripts table
+      const { data: transcriptRow, error: transcriptError } = await supabase
+        .from("transcripts")
+        .insert({
+          project_id: project.id,
+          segments: ingestResult.segments,
+        })
+        .select("id, created_at")
+        .single();
+
+      if (transcriptError) {
+        throw new Error(`Failed to save transcript: ${transcriptError.message}`);
+      }
+
+      // Transcript ready -> advance job to 'analyzing' (ready for Gemini clip selection)
+      const { data: updatedJob } = await supabase
+        .from("jobs")
+        .update({
+          status: "analyzing",
+          progress: 30,
+          needs_whisper_transcription: false,
+          apify_actor_used: ingestResult.actorUsed,
+        })
+        .eq("id", job.id)
+        .select()
+        .single();
+
+      return NextResponse.json(
+        {
+          project: updatedProject ?? project,
+          job: updatedJob ?? job,
+          transcript: {
+            id: transcriptRow.id,
+            segmentCount: ingestResult.segments.length,
+            language: ingestResult.language,
+          },
+          needsWhisperTranscription: false,
+          actorUsed: ingestResult.actorUsed,
+        },
+        { status: 201 }
+      );
+    }
+
+    // No YouTube captions available -> hand off job to Python worker (Whisper/Groq)
+    const { data: whisperJob } = await supabase
+      .from("jobs")
+      .update({
+        status: "transcribing",
+        progress: 20,
+        needs_whisper_transcription: true,
+        apify_actor_used: ingestResult.actorUsed,
+      })
+      .eq("id", job.id)
+      .select()
+      .single();
+
+    return NextResponse.json(
+      {
+        project: updatedProject ?? project,
+        job: whisperJob ?? job,
+        transcript: null,
+        needsWhisperTranscription: true,
+        actorUsed: ingestResult.actorUsed,
+        message:
+          "No YouTube captions were found for this video. Job has been queued for AI transcription (Whisper/Groq) with word-level timestamps.",
+      },
+      { status: 201 }
+    );
+  } catch (err) {
+    let statusCode = 500;
+    let errorCode = "INGEST_FAILED";
+    let userMessage =
+      "We couldn't fetch metadata or captions for this video right now. Please try again.";
+
+    if (err instanceof YouTubeAccessError) {
+      statusCode = err.statusCode;
+      errorCode = err.code;
+      userMessage = err.userMessage;
+    } else if (err instanceof ApifyBudgetExceededError) {
+      statusCode = err.statusCode;
+      errorCode = err.code;
+      userMessage = err.userMessage;
+    } else if (err instanceof ApifyActorError) {
+      statusCode = err.statusCode;
+      errorCode = err.code;
+      userMessage =
+        "Our YouTube transcript provider encountered a temporary issue. Please try again in a moment.";
+    }
+
+    await supabase
+      .from("jobs")
+      .update({
+        status: "failed",
+        error_message: userMessage,
+      })
+      .eq("id", job.id);
+
+    return NextResponse.json(
+      {
+        error: errorCode,
+        message: userMessage,
+        projectId: project.id,
+        jobId: job.id,
+      },
+      { status: statusCode }
+    );
+  }
+}
