@@ -95,6 +95,17 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
 
       {/* Persistent Sidebar Credit Balance Card */}
       <div className="space-y-3">
+        {authenticated && !balance.emailVerified && (
+          <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 p-3 text-xs text-cyan-100">
+            <div className="font-semibold text-cyan-300">
+              Verify your email
+            </div>
+            <p className="mt-1 text-cyan-100/80">
+              Confirm your email address to unlock your 100 free monthly credits.
+            </p>
+          </div>
+        )}
+
         {isLowCredits && (
           <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-200">
             <div className="flex items-center gap-1.5 font-semibold text-amber-300">

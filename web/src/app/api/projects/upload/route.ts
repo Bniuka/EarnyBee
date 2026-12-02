@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { checkJobCreationRateLimit } from "@/lib/abuse/protection";
 import {
   ALLOWED_VIDEO_MIME_TYPES,
   MAX_NORMAL_UPLOAD_DURATION_SECONDS,
@@ -90,6 +91,21 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { error: "UNAUTHORIZED", message: "You must be signed in to submit a video." },
       { status: 401 }
+    );
+  }
+
+  const rl = checkJobCreationRateLimit(user.id);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      {
+        error: "RATE_LIMITED",
+        message: `You've reached the hourly job creation limit. Please retry in ${rl.retryAfterSeconds}s.`,
+        retryAfterSeconds: rl.retryAfterSeconds,
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rl.retryAfterSeconds) },
+      }
     );
   }
 

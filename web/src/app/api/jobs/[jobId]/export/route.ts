@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { checkConcurrentFreeJobCap } from "@/lib/abuse/protection";
 import {
   allocateClipExportCredits,
   getUserCreditBalance,
@@ -189,6 +190,25 @@ export async function POST(
         balance,
       },
       { status: 403 }
+    );
+  }
+
+  // Enforce concurrent free job cap across exports too (excluding this job)
+  const concurrentCheck = await checkConcurrentFreeJobCap(
+    adminSupabase,
+    user.id,
+    balance.purchasedCredits > 0,
+    jobId
+  );
+  if (!concurrentCheck.allowed) {
+    return NextResponse.json(
+      {
+        error: "CONCURRENT_FREE_JOB_LIMIT",
+        message: concurrentCheck.message,
+        activeJobs: concurrentCheck.activeJobs,
+        maxConcurrentFreeJobs: concurrentCheck.maxConcurrentFreeJobs,
+      },
+      { status: 429 }
     );
   }
 

@@ -1,0 +1,103 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { checkSignupRateLimit, getClientIp } from "@/lib/abuse/protection";
+import { createRequestSupabaseClient } from "@/lib/supabase/server";
+
+const signupSchema = z.object({
+  email: z.string().trim().email("Please enter a valid email address."),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters long.")
+    .max(128, "Password is too long."),
+});
+
+/**
+ * POST /api/auth/signup
+ * Abuse-protected signup endpoint:
+ *  - Rate-limits signups per IP (`RATE_LIMIT_SIGNUPS_PER_HOUR`, default 5/hr)
+ *  - Triggers email verification via Supabase Auth (free monthly credits are
+ *    only granted by Postgres `grant_monthly_credits` after `email_confirmed_at` is set)
+ */
+export async function POST(request: Request) {
+  const ip = getClientIp(request);
+  const rl = checkSignupRateLimit(ip);
+
+  if (!rl.allowed) {
+    return NextResponse.json(
+      {
+        error: "SIGNUP_RATE_LIMITED",
+        message: `Too many signup attempts from this network. Please retry in ${rl.retryAfterSeconds}s.`,
+        retryAfterSeconds: rl.retryAfterSeconds,
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(rl.retryAfterSeconds) },
+      }
+    );
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "INVALID_JSON", message: "Request body must be valid JSON." },
+      { status: 400 }
+    );
+  }
+
+  const parsed = signupSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        error: "VALIDATION_ERROR",
+        message: parsed.error.issues[0]?.message ?? "Invalid signup input.",
+      },
+      { status: 400 }
+    );
+  }
+
+  let supabase;
+  try {
+    supabase = await createRequestSupabaseClient(request);
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error: "SERVER_MISCONFIGURED",
+        message: err instanceof Error ? err.message : "Supabase configuration error.",
+      },
+      { status: 500 }
+    );
+  }
+
+  const origin = new URL(request.url).origin;
+  const { data, error } = await supabase.auth.signUp({
+    email: parsed.data.email,
+    password: parsed.data.password,
+    options: {
+      emailRedirectTo: `${origin}/new`,
+    },
+  });
+
+  if (error) {
+    return NextResponse.json(
+      { error: "SIGNUP_FAILED", message: error.message },
+      { status: 400 }
+    );
+  }
+
+  const emailVerified = Boolean(data.user?.email_confirmed_at);
+
+  return NextResponse.json(
+    {
+      ok: true,
+      userId: data.user?.id ?? null,
+      emailVerified,
+      requiresEmailVerification: !emailVerified,
+      message: emailVerified
+        ? "Account created! Your 100 free monthly credits are ready."
+        : "Account created! Verify your email address to unlock your 100 free monthly credits.",
+    },
+    { status: 201 }
+  );
+}

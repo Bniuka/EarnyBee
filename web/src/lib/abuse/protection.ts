@@ -131,7 +131,8 @@ const ACTIVE_JOB_STATUSES = [
 export async function checkConcurrentFreeJobCap(
   adminSupabase: SupabaseClient,
   userId: string,
-  hasPurchasedCredits: boolean
+  hasPurchasedCredits: boolean,
+  excludeJobId?: string
 ): Promise<{
   allowed: boolean;
   activeJobs: number;
@@ -148,11 +149,17 @@ export async function checkConcurrentFreeJobCap(
     };
   }
 
-  const { count, error } = await adminSupabase
+  let query = adminSupabase
     .from("jobs")
     .select("id", { count: "exact", head: true })
     .eq("user_id", userId)
     .in("status", [...ACTIVE_JOB_STATUSES]);
+
+  if (excludeJobId) {
+    query = query.neq("id", excludeJobId);
+  }
+
+  const { count, error } = await query;
 
   if (error) {
     throw new Error(`Failed to check concurrent jobs: ${error.message}`);

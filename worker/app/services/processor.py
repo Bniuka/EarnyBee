@@ -180,6 +180,17 @@ def process_job(
             repo.update_job(job_id, status="failed", error_message=msg)
             return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
+        max_source_seconds = max(1, int(settings.max_source_video_minutes)) * 60
+        if duration_seconds > max_source_seconds + 2.0:
+            msg = (
+                f"Source video ({duration_seconds / 60:.1f} min) exceeds the "
+                f"{settings.max_source_video_minutes}-minute maximum allowed per job."
+            )
+            if job_status == "exporting":
+                _refund_remaining_reserved_clips(repo, job, msg)
+            repo.update_job(job_id, status="failed", error_message=msg)
+            return JobProcessSummary(job_id, project_id, "failed", detail=msg)
+
         if not project.get("duration_seconds") and duration_seconds > 0:
             repo.update_project_duration(project_id, int(round(duration_seconds)))
 
