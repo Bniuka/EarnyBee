@@ -249,34 +249,46 @@ export function EarnyBeeLanding() {
             </nav>
 
             <div className="hidden items-center gap-2.5 lg:flex">
-              <Link href="/auth">
-                <Button variant="ghost" size="sm">
-                  Sign In
-                </Button>
-              </Link>
               <Link href="/dashboard">
-                <Button variant="glass" size="sm">
-                  Dashboard
+                <Button variant="ghost" size="sm">
+                  Studio
                 </Button>
               </Link>
-              <Link href="/new">
+              <Link href="/auth">
+                <Button variant="glass" size="sm">
+                  Log In
+                </Button>
+              </Link>
+              <Link href="/auth?mode=signup">
                 <MagneticButton>
                   <Button variant="gradient" size="sm">
-                    Open Studio
+                    Sign Up Free
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Button>
                 </MagneticButton>
               </Link>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen((v) => !v)}
-              aria-label="Toggle navigation menu"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/12 bg-white/5 text-zinc-200 lg:hidden"
-            >
-              {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-            </button>
+            <div className="flex items-center gap-2 lg:hidden">
+              <Link href="/auth">
+                <Button variant="glass" size="sm">
+                  Log In
+                </Button>
+              </Link>
+              <Link href="/auth?mode=signup">
+                <Button variant="gradient" size="sm">
+                  Sign Up
+                </Button>
+              </Link>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen((v) => !v)}
+                aria-label="Toggle navigation menu"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-white/12 bg-white/5 text-zinc-200"
+              >
+                {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+              </button>
+            </div>
           </div>
 
           {mobileNavOpen && (
@@ -297,9 +309,24 @@ export function EarnyBeeLanding() {
                 <a href="#faq" onClick={() => setMobileNavOpen(false)}>
                   FAQ
                 </a>
-                <Link href="/new" onClick={() => setMobileNavOpen(false)}>
-                  <Button variant="gradient" className="mt-2 w-full">
-                    Open EarnyBee Studio
+                <div className="mt-2 grid grid-cols-2 gap-2 border-t border-white/10 pt-3">
+                  <Link href="/auth" onClick={() => setMobileNavOpen(false)}>
+                    <Button variant="glass" className="w-full">
+                      Log In
+                    </Button>
+                  </Link>
+                  <Link
+                    href="/auth?mode=signup"
+                    onClick={() => setMobileNavOpen(false)}
+                  >
+                    <Button variant="gradient" className="w-full">
+                      Sign Up Free
+                    </Button>
+                  </Link>
+                </div>
+                <Link href="/dashboard" onClick={() => setMobileNavOpen(false)}>
+                  <Button variant="outline" className="w-full">
+                    Open Studio Dashboard
                   </Button>
                 </Link>
               </div>
@@ -633,9 +660,9 @@ export function EarnyBeeLanding() {
                         <li className="text-zinc-500">• 720p with watermark</li>
                       </ul>
                     </div>
-                    <Link href="/new" className="mt-6 block">
+                    <Link href="/auth?mode=signup" className="mt-6 block">
                       <Button variant="glass" className="w-full">
-                        Start Free
+                        Sign Up Free (100 cr)
                       </Button>
                     </Link>
                   </div>
@@ -787,17 +814,17 @@ export function EarnyBeeLanding() {
                       check on any YouTube link in under 5 seconds.
                     </p>
                     <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
-                      <Link href="/new">
+                      <Link href="/auth?mode=signup">
                         <MagneticButton>
                           <Button variant="gradient" size="xl">
                             <Sparkles className="h-4 w-4" />
-                            Launch EarnyBee Studio
+                            Create Free Account (100 cr)
                           </Button>
                         </MagneticButton>
                       </Link>
-                      <Link href="/pricing">
+                      <Link href="/auth">
                         <Button variant="glass" size="xl">
-                          Explore Credit Packs
+                          Log In
                         </Button>
                       </Link>
                     </div>
@@ -820,6 +847,15 @@ export function EarnyBeeLanding() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-6 text-xs font-medium text-zinc-400">
+              <Link href="/auth" className="hover:text-white">
+                Log In
+              </Link>
+              <Link href="/auth?mode=signup" className="hover:text-white">
+                Sign Up
+              </Link>
+              <Link href="/dashboard" className="hover:text-white">
+                Dashboard
+              </Link>
               <Link href="/new" className="hover:text-white">
                 New Project
               </Link>
@@ -829,9 +865,6 @@ export function EarnyBeeLanding() {
               <Link href="/billing" className="hover:text-white">
                 Billing Ledger
               </Link>
-              <a href="#faq" className="hover:text-white">
-                FAQ
-              </a>
             </div>
             <p className="font-mono text-[11px] text-zinc-500">
               © {new Date().getFullYear()} EarnyBee

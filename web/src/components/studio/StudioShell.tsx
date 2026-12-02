@@ -234,6 +234,14 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
             <BrandLogo variant="full" size="sm" />
           </Link>
           <div className="flex items-center gap-2">
+            {!authenticated && (
+              <Link
+                href="/auth"
+                className="rounded-lg border border-white/15 bg-white/[0.06] px-2.5 py-1.5 text-xs font-semibold text-zinc-100 transition hover:bg-white/15"
+              >
+                Log In
+              </Link>
+            )}
             <button
               type="button"
               onClick={() => openBuyCreditsModal()}
