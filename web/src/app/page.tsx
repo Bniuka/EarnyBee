@@ -1,5 +1,5 @@
-import { NewProjectWorkflow } from "@/components/studio/NewProjectWorkflow";
+import { EarnyBeeLanding } from "@/components/landing/EarnyBeeLanding";
 
 export default function HomePage() {
-  return <NewProjectWorkflow />;
+  return <EarnyBeeLanding />;
 }

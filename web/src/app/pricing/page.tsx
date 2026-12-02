@@ -83,7 +83,7 @@ export default function PricingPage() {
               </li>
               <li className="flex items-start gap-2 text-zinc-400">
                 <span>•</span>
-                <span>720p HD exports with Clipper watermark</span>
+                <span>720p HD exports with EarnyBee watermark</span>
               </li>
               <li className="flex items-start gap-2 text-zinc-400">
                 <span>•</span>

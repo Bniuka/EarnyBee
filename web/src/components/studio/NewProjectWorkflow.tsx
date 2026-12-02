@@ -130,6 +130,16 @@ export function NewProjectWorkflow() {
   const [driveFile, setDriveFile] = useState<GoogleDrivePickedFile | null>(null);
   const [rightsConfirmed, setRightsConfirmed] = useState(false);
 
+  // Prefill YouTube URL if arriving from Landing Hero (`/?url=...` -> `/new?url=...`)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const paramUrl = new URLSearchParams(window.location.search).get("url");
+    if (paramUrl && paramUrl.trim()) {
+      setSourceTab("youtube");
+      setYoutubeUrl(paramUrl.trim());
+    }
+  }, []);
+
   // STEP 2: Free Quick Check Summary
   const [checkingSource, setCheckingSource] = useState(false);
   const [quickCheck, setQuickCheck] = useState<QuickCheckSummary | null>(null);

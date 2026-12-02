@@ -3,11 +3,12 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import React, { useState } from "react";
+import { BrandLogo } from "@/components/cinematic/BrandLogo";
 import { BuyCreditsModal } from "./BuyCreditsModal";
 import { formatCredits, formatResetDate, useStudio } from "./StudioContext";
 
 const NAV_ITEMS = [
-  { href: "/new", match: ["/", "/new"], label: "New Project", icon: "sparkles" },
+  { href: "/new", match: ["/new"], label: "New Project", icon: "sparkles" },
   { href: "/pricing", match: ["/pricing"], label: "Pricing & Packs", icon: "tag" },
   { href: "/billing", match: ["/billing"], label: "Billing Ledger", icon: "receipt" },
 ] as const;
@@ -49,23 +50,10 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
       <div>
         {/* Brand */}
         <Link
-          href="/new"
-          className="flex items-center gap-3 rounded-xl px-2 py-2 transition hover:bg-white/[0.04]"
+          href="/"
+          className="flex items-center rounded-xl px-2 py-2 transition hover:bg-white/[0.04]"
         >
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 via-fuchsia-500 to-amber-400 text-sm font-black text-white shadow-lg shadow-violet-500/30">
-            C
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-base font-bold tracking-tight text-white">
-                Clipper
-              </span>
-              <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-violet-300">
-                Studio
-              </span>
-            </div>
-            <p className="text-[11px] text-zinc-400">AI Vertical Clip Engine</p>
-          </div>
+          <BrandLogo variant="lockup" size="sm" />
         </Link>
 
         {/* Navigation */}
@@ -194,11 +182,8 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
       {/* Mobile Header */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/[0.07] bg-[#0b0c12]/90 px-4 py-3 backdrop-blur-md lg:hidden">
-          <Link href="/new" className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-violet-500 to-amber-400 text-xs font-black text-white">
-              C
-            </div>
-            <span className="font-bold text-white">Clipper</span>
+          <Link href="/" className="flex items-center gap-2">
+            <BrandLogo variant="full" size="sm" />
           </Link>
           <div className="flex items-center gap-2">
             <button

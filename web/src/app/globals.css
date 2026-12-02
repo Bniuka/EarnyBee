@@ -1,61 +1,234 @@
 @import "tailwindcss";
 
+@theme inline {
+  --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-studio: #05060a;
+  --color-studio-surface: #0e101a;
+  --color-studio-elevated: #161927;
+  --color-neon-violet: #7c3aed;
+  --color-neon-magenta: #ec4899;
+  --color-neon-cyan: #22d3ee;
+  --color-bee-amber: #f59e0b;
+}
+
 @layer base {
   :root {
     color-scheme: dark;
-    --studio-bg: #08090d;
-    --studio-surface: #11131b;
-    --studio-elevated: #171a25;
-    --studio-border: rgba(255, 255, 255, 0.08);
-    --studio-accent: #8b5cf6;
-    --studio-amber: #f59e0b;
-    --studio-cyan: #22d3ee;
+    --bg-studio: #05060a;
+    --bg-surface: rgba(14, 16, 26, 0.72);
+    --bg-elevated: rgba(22, 25, 39, 0.88);
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --accent-violet: #7c3aed;
+    --accent-magenta: #ec4899;
+    --accent-cyan: #22d3ee;
+    --accent-amber: #f59e0b;
+    --text-primary: #f8fafc;
+    --text-secondary: #94a3b8;
+    --text-muted: #64748b;
   }
 
   html,
   body {
-    background-color: var(--studio-bg);
-    color: #f4f4f8;
+    background-color: var(--bg-studio);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
     min-height: 100%;
+    overflow-x: clip;
+    selection-background-color: rgba(124, 58, 237, 0.35);
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  ::selection {
+    background: rgba(124, 58, 237, 0.38);
+    color: #ffffff;
+  }
+
+  :focus-visible {
+    outline: 2px solid #7c3aed;
+    outline-offset: 2px;
   }
 }
 
+/* ========================================================================== */
+/* CINEMATIC ATMOSPHERE & SURFACES                                            */
+/* ========================================================================== */
+
 .studio-bg-glow {
+  background-color: var(--bg-studio);
   background-image:
-    radial-gradient(60% 45% at 15% 0%, rgba(139, 92, 246, 0.16), transparent 65%),
-    radial-gradient(50% 40% at 88% 8%, rgba(245, 158, 11, 0.1), transparent 60%),
-    radial-gradient(45% 45% at 50% 100%, rgba(34, 211, 238, 0.07), transparent 70%);
+    radial-gradient(55% 40% at 15% 0%, rgba(124, 58, 237, 0.17), transparent 65%),
+    radial-gradient(45% 38% at 88% 8%, rgba(236, 72, 153, 0.12), transparent 62%),
+    radial-gradient(45% 42% at 50% 100%, rgba(34, 211, 238, 0.09), transparent 70%);
+}
+
+.studio-grid {
+  background-size: 48px 48px;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+}
+
+.studio-film-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+  opacity: 0.032;
 }
 
 .studio-card {
   background: linear-gradient(
     180deg,
-    rgba(23, 26, 37, 0.88) 0%,
-    rgba(15, 17, 25, 0.94) 100%
+    rgba(22, 25, 39, 0.78) 0%,
+    rgba(11, 13, 21, 0.92) 100%
   );
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border-subtle);
   box-shadow:
-    0 12px 32px -12px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(12px);
+    0 18px 42px -18px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(18px);
 }
 
 .studio-card-highlight {
+  position: relative;
   background: linear-gradient(
     180deg,
-    rgba(139, 92, 246, 0.16) 0%,
-    rgba(17, 19, 27, 0.96) 55%
+    rgba(124, 58, 237, 0.18) 0%,
+    rgba(14, 16, 26, 0.94) 55%
   );
-  border: 1px solid rgba(139, 92, 246, 0.48);
+  border: 1px solid rgba(124, 58, 237, 0.52);
   box-shadow:
-    0 0 0 1px rgba(139, 92, 246, 0.2),
-    0 20px 50px -16px rgba(139, 92, 246, 0.35);
+    0 0 0 1px rgba(236, 72, 153, 0.18),
+    0 24px 60px -18px rgba(124, 58, 237, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(20px);
+}
+
+/* Animated 1px neon gradient border wrapper */
+.gradient-border-box {
+  position: relative;
+  border-radius: 1.125rem;
+  padding: 1.5px;
+  background: linear-gradient(
+    120deg,
+    #7c3aed,
+    #ec4899,
+    #22d3ee,
+    #f59e0b,
+    #7c3aed
+  );
+  background-size: 260% 260%;
+  animation: borderFlow 7s ease infinite;
+}
+
+.text-gradient-studio {
+  background-image: linear-gradient(
+    110deg,
+    #ffffff 0%,
+    #ddd6fe 28%,
+    #f472b6 62%,
+    #22d3ee 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.text-gradient-bee {
+  background-image: linear-gradient(110deg, #fde68a 0%, #f59e0b 55%, #ec4899 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Subtle cinema filmstrip perforation motif */
+.filmstrip-edge {
+  background-image: repeating-linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0.16) 0px,
+    rgba(255, 255, 255, 0.16) 10px,
+    transparent 10px,
+    transparent 22px
+  );
+  height: 4px;
+}
+
+/* ========================================================================== */
+/* KEYFRAME ANIMATIONS (60fps GPU-composited)                                 */
+/* ========================================================================== */
+
+@keyframes borderFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes orbDriftA {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(42px, 28px, 0) scale(1.08);
+  }
+}
+
+@keyframes orbDriftB {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-38px, 34px, 0) scale(0.95);
+  }
+}
+
+@keyframes orbDriftC {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(26px, -32px, 0) scale(1.06);
+  }
+}
+
+@keyframes sheenSweep {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-20deg);
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
 }
 
 @keyframes pricePop {
   0% {
     transform: scale(0.96);
-    opacity: 0.7;
+    opacity: 0.72;
   }
   100% {
     transform: scale(1);
@@ -63,6 +236,60 @@
   }
 }
 
+.animate-orb-a {
+  animation: orbDriftA 18s ease-in-out infinite;
+}
+.animate-orb-b {
+  animation: orbDriftB 22s ease-in-out infinite;
+}
+.animate-orb-c {
+  animation: orbDriftC 20s ease-in-out infinite;
+}
 .animate-price-pop {
   animation: pricePop 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.animate-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.03) 25%,
+    rgba(255, 255, 255, 0.09) 50%,
+    rgba(255, 255, 255, 0.03) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.8s infinite linear;
+}
+
+.btn-sheen {
+  position: relative;
+  overflow: hidden;
+}
+.btn-sheen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.28),
+    transparent
+  );
+  transform: translateX(-140%) skewX(-20deg);
+  pointer-events: none;
+}
+.btn-sheen:hover::after {
+  animation: sheenSweep 850ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Strictly respect prefers-reduced-motion */
+@media (prefers-reduced-motion: reduce) {
+  .gradient-border-box,
+  .animate-orb-a,
+  .animate-orb-b,
+  .animate-orb-c,
+  .animate-shimmer,
+  .animate-price-pop,
+  .btn-sheen:hover::after {
+    animation: none !important;
+  }
 }
