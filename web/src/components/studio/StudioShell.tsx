@@ -1,49 +1,72 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import React, { useState } from "react";
+import { motion } from "framer-motion";
+import {
+  LayoutGrid,
+  LogIn,
+  LogOut,
+  Menu,
+  ReceiptText,
+  Sparkles,
+  Tag,
+  X,
+} from "lucide-react";
 import { BrandLogo } from "@/components/cinematic/BrandLogo";
+import { StudioBackdrop } from "@/components/cinematic/StudioBackdrop";
+import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import { BuyCreditsModal } from "./BuyCreditsModal";
 import { formatCredits, formatResetDate, useStudio } from "./StudioContext";
 
 const NAV_ITEMS = [
-  { href: "/new", match: ["/new"], label: "New Project", icon: "sparkles" },
-  { href: "/pricing", match: ["/pricing"], label: "Pricing & Packs", icon: "tag" },
-  { href: "/billing", match: ["/billing"], label: "Billing Ledger", icon: "receipt" },
+  {
+    href: "/dashboard",
+    match: ["/dashboard", "/projects"],
+    label: "Dashboard",
+    icon: LayoutGrid,
+  },
+  {
+    href: "/new",
+    match: ["/new"],
+    label: "New Project",
+    icon: Sparkles,
+  },
+  {
+    href: "/pricing",
+    match: ["/pricing"],
+    label: "Pricing & Packs",
+    icon: Tag,
+  },
+  {
+    href: "/billing",
+    match: ["/billing"],
+    label: "Billing Ledger",
+    icon: ReceiptText,
+  },
 ] as const;
-
-function NavIcon({ name }: { name: "sparkles" | "tag" | "receipt" }) {
-  if (name === "sparkles") {
-    return (
-      <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z" />
-      </svg>
-    );
-  }
-  if (name === "tag") {
-    return (
-      <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-        <path strokeLinecap="round" strokeLinejoin="round" d="M7 7h.01M3 11l8.586 8.586a2 2 0 002.828 0l6.172-6.172a2 2 0 000-2.828L12 2H5a2 2 0 00-2 2v7z" />
-      </svg>
-    );
-  }
-  return (
-    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path strokeLinecap="round" strokeLinejoin="round" d="M9 5h6M9 9h6M9 13h4M5 3h14a1 1 0 011 1v17l-3-2-3 2-2-1.5L10 21l-3-2-3 2V4a1 1 0 011-1z" />
-    </svg>
-  );
-}
 
 export function StudioShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const {
     balance,
     isLowCredits,
     authenticated,
     openBuyCreditsModal,
+    refreshBalance,
   } = useStudio();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const handleSignOut = async () => {
+    const sb = createBrowserSupabaseClient();
+    if (sb) {
+      await sb.auth.signOut();
+    }
+    await refreshBalance();
+    router.push("/");
+  };
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between p-4">
@@ -56,25 +79,35 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
           <BrandLogo variant="lockup" size="sm" />
         </Link>
 
-        {/* Navigation */}
-        <nav className="mt-6 space-y-1">
+        {/* Navigation with glowing active pill */}
+        <nav className="mt-6 space-y-1.5" aria-label="Studio navigation">
           {NAV_ITEMS.map((item) => {
-            const active = (item.match as readonly string[]).includes(pathname);
+            const Icon = item.icon;
+            const active = item.match.some(
+              (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+            );
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 onClick={() => setMobileMenuOpen(false)}
-                className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
-                  active
-                    ? "bg-violet-500/15 text-white ring-1 ring-violet-400/30"
-                    : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100"
+                className={`relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                  active ? "text-white" : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100"
                 }`}
               >
-                <span className={active ? "text-violet-300" : "text-zinc-500"}>
-                  <NavIcon name={item.icon} />
-                </span>
-                {item.label}
+                {active && (
+                  <motion.span
+                    layoutId="sidebarActiveGlow"
+                    transition={{ type: "spring", stiffness: 380, damping: 30 }}
+                    className="absolute inset-0 rounded-xl bg-gradient-to-r from-[#7C3AED]/25 via-[#EC4899]/15 to-transparent ring-1 ring-violet-400/45 shadow-[0_0_24px_rgba(124,58,237,0.3)]"
+                  />
+                )}
+                <Icon
+                  className={`relative z-10 h-4 w-4 ${
+                    active ? "text-violet-300" : "text-zinc-500"
+                  }`}
+                />
+                <span className="relative z-10">{item.label}</span>
               </Link>
             );
           })}
@@ -85,9 +118,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
       <div className="space-y-3">
         {authenticated && !balance.emailVerified && (
           <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 p-3 text-xs text-cyan-100">
-            <div className="font-semibold text-cyan-300">
-              Verify your email
-            </div>
+            <div className="font-semibold text-cyan-300">Verify your email</div>
             <p className="mt-1 text-cyan-100/80">
               Confirm your email address to unlock your 100 free monthly credits.
             </p>
@@ -108,10 +139,10 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
 
         <div className="studio-card rounded-2xl p-4">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-widest text-zinc-400">
               Credit Balance
             </span>
-            <span className="text-sm font-bold tabular-nums text-white">
+            <span className="font-mono text-sm font-bold tabular-nums text-white">
               {formatCredits(balance.totalCredits)} cr
             </span>
           </div>
@@ -121,13 +152,13 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-zinc-300">Free monthly</span>
-                <span className="font-semibold tabular-nums text-cyan-300">
+                <span className="font-mono font-semibold tabular-nums text-cyan-300">
                   {formatCredits(balance.freeCredits)} cr
                 </span>
               </div>
               <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-violet-400 transition-all duration-300"
+                  className="h-full rounded-full bg-gradient-to-r from-[#22D3EE] to-[#7C3AED] transition-all duration-300"
                   style={{
                     width: `${Math.min(100, Math.max(0, (balance.freeCredits / 100) * 100))}%`,
                   }}
@@ -142,7 +173,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-zinc-300">Purchased</span>
-                <span className="font-semibold tabular-nums text-amber-300">
+                <span className="font-mono font-semibold tabular-nums text-amber-300">
                   {formatCredits(balance.purchasedCredits)} cr
                 </span>
               </div>
@@ -157,31 +188,48 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
           <button
             type="button"
             onClick={() => openBuyCreditsModal()}
-            className="mt-3.5 w-full rounded-xl bg-gradient-to-r from-violet-500 to-indigo-500 px-3 py-2 text-xs font-semibold text-white shadow-md shadow-violet-500/20 transition hover:brightness-110"
+            className="btn-sheen mt-3.5 w-full rounded-xl bg-gradient-to-r from-[#7C3AED] via-[#EC4899] to-[#22D3EE] px-3 py-2 text-xs font-bold text-white shadow-md shadow-violet-500/25 transition hover:brightness-110"
           >
             + Buy Credits
           </button>
 
-          {!authenticated && (
-            <p className="mt-2 text-center text-[10px] text-zinc-500">
-              Preview mode · 100 free monthly cr
-            </p>
-          )}
+          <div className="mt-3 border-t border-white/[0.07] pt-2.5">
+            {authenticated ? (
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-medium text-zinc-400 transition hover:bg-white/5 hover:text-white"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign out
+              </button>
+            ) : (
+              <Link
+                href="/auth"
+                className="flex w-full items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-medium text-violet-300 transition hover:bg-white/5 hover:text-white"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Sign in · Preview mode
+              </Link>
+            )}
+          </div>
         </div>
       </div>
     </div>
   );
 
   return (
-    <div className="studio-bg-glow flex min-h-screen bg-[#08090d] text-zinc-100">
+    <div className="relative flex min-h-screen bg-[#05060A] text-zinc-100">
+      <StudioBackdrop />
+
       {/* Desktop Sidebar */}
-      <aside className="hidden w-72 shrink-0 border-r border-white/[0.07] bg-[#0b0c12]/90 lg:sticky lg:top-0 lg:block lg:h-screen">
+      <aside className="relative z-20 hidden w-72 shrink-0 border-r border-white/[0.08] bg-[#080910]/85 backdrop-blur-xl lg:sticky lg:top-0 lg:block lg:h-screen">
         {sidebarContent}
       </aside>
 
-      {/* Mobile Header */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/[0.07] bg-[#0b0c12]/90 px-4 py-3 backdrop-blur-md lg:hidden">
+      {/* Main Column */}
+      <div className="relative z-10 flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-white/[0.08] bg-[#080910]/85 px-4 py-3 backdrop-blur-xl lg:hidden">
           <Link href="/" className="flex items-center gap-2">
             <BrandLogo variant="full" size="sm" />
           </Link>
@@ -189,7 +237,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => openBuyCreditsModal()}
-              className="rounded-lg border border-violet-400/30 bg-violet-500/15 px-2.5 py-1.5 text-xs font-semibold tabular-nums text-violet-200"
+              className="rounded-lg border border-violet-400/35 bg-violet-500/15 px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums text-violet-200"
             >
               {formatCredits(balance.totalCredits)} cr
             </button>
@@ -199,17 +247,18 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
               className="rounded-lg border border-white/10 bg-white/5 p-2 text-zinc-300"
               aria-label="Toggle menu"
             >
-              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-              </svg>
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
           </div>
         </header>
 
         {mobileMenuOpen && (
-          <div className="fixed inset-0 z-40 bg-black/70 lg:hidden" onClick={() => setMobileMenuOpen(false)}>
+          <div
+            className="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs lg:hidden"
+            onClick={() => setMobileMenuOpen(false)}
+          >
             <div
-              className="h-full w-72 border-r border-white/10 bg-[#0b0c12]"
+              className="h-full w-72 border-r border-white/10 bg-[#080910]"
               onClick={(e) => e.stopPropagation()}
             >
               {sidebarContent}

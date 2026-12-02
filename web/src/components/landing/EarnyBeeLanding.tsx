@@ -249,9 +249,14 @@ export function EarnyBeeLanding() {
             </nav>
 
             <div className="hidden items-center gap-3 md:flex">
-              <Link href="/pricing">
+              <Link href="/auth">
                 <Button variant="ghost" size="sm">
-                  Rate Card
+                  Sign In
+                </Button>
+              </Link>
+              <Link href="/dashboard">
+                <Button variant="glass" size="sm">
+                  Dashboard
                 </Button>
               </Link>
               <Link href="/new">

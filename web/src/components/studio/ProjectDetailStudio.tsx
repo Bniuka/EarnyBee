@@ -1,0 +1,885 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { motion } from "framer-motion";
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Download,
+  Edit3,
+  Play,
+  Radio,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
+import { PageTransition } from "@/components/cinematic/PageTransition";
+import { ScoreRing } from "@/components/cinematic/ScoreRing";
+import { VideoTimelineTrack } from "@/components/cinematic/VideoTimelineTrack";
+import {
+  CAPTION_PRESETS,
+  type CaptionStylePreset,
+} from "@/components/studio/CaptionStylePreview";
+import { type StudioClip } from "@/components/studio/ClipCard";
+import { formatCredits, useStudio } from "@/components/studio/StudioContext";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  MOCK_DASHBOARD_PROJECTS,
+  MOCK_PROJECT_CLIPS,
+} from "@/lib/mock/studio-data";
+import type { ClipStyle } from "@/lib/pricing";
+import { createBrowserSupabaseClient } from "@/lib/supabase/client";
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const PIPELINE_STAGES = [
+  { key: "fetching", label: "Fetching" },
+  { key: "transcribing", label: "Transcribing" },
+  { key: "analyzing", label: "Finding best moments" },
+  { key: "rendering", label: "Rendering" },
+] as const;
+
+const FILTER_CATEGORIES = [
+  { id: "all", label: "All" },
+  { id: "exciting", label: "Exciting" },
+  { id: "moral_lesson", label: "Life Lesson" },
+  { id: "emotional", label: "Emotional" },
+  { id: "funny", label: "Funny" },
+] as const;
+
+function mapStatusToStageIndex(status: string): number {
+  switch (status) {
+    case "queued":
+    case "fetching":
+      return 0;
+    case "transcribing":
+      return 1;
+    case "analyzing":
+      return 2;
+    case "rendering_previews":
+    case "awaiting_selection":
+    case "exporting":
+    case "rendering":
+      return 3;
+    case "done":
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+function getCategoryMeta(cat: string | null): {
+  label: string;
+  variant: "amber" | "violet" | "magenta" | "cyan" | "glass";
+  hex: string;
+} {
+  switch (cat) {
+    case "exciting":
+      return { label: "Exciting", variant: "amber", hex: "#F59E0B" };
+    case "moral_lesson":
+      return { label: "Life Lesson", variant: "violet", hex: "#7C3AED" };
+    case "emotional":
+      return { label: "Emotional", variant: "magenta", hex: "#EC4899" };
+    case "funny":
+      return { label: "Funny", variant: "cyan", hex: "#22D3EE" };
+    default:
+      return { label: cat ?? "Highlight", variant: "glass", hex: "#7C3AED" };
+  }
+}
+
+function formatSec(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${rem.toString().padStart(2, "0")}`;
+}
+
+interface VerticalClipCardProps {
+  clip: StudioClip;
+  highlighted: boolean;
+  onFreeRerender: (
+    clipId: string,
+    payload: {
+      caption_style: CaptionStylePreset;
+      clip_style: ClipStyle;
+      hook_title: string;
+    }
+  ) => Promise<void>;
+}
+
+function VerticalClipShowpieceCard({
+  clip,
+  highlighted,
+  onFreeRerender,
+}: VerticalClipCardProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [hovered, setHovered] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editMsg, setEditMsg] = useState<string | null>(null);
+  const [captionStyle, setCaptionStyle] = useState<CaptionStylePreset>(
+    (clip.caption_style as CaptionStylePreset) || "default"
+  );
+  const [clipStyle, setClipStyle] = useState<ClipStyle>(
+    clip.clip_style || "premium"
+  );
+  const [hookTitle, setHookTitle] = useState(clip.hook_title || "");
+
+  const cat = getCategoryMeta(clip.category);
+  const videoSrc = clip.download_url || clip.preview_url || null;
+  const durationSec = Math.max(1, Math.round(clip.end_time - clip.start_time));
+  const freeRerenderActive = Boolean(
+    clip.free_rerender_until &&
+      new Date(clip.free_rerender_until).getTime() > Date.now()
+  );
+
+  const handleMouseEnter = () => {
+    setHovered(true);
+    if (videoRef.current) {
+      videoRef.current.currentTime = 0;
+      void videoRef.current.play().catch(() => {});
+    }
+  };
+
+  const handleMouseLeave = () => {
+    setHovered(false);
+    if (videoRef.current) {
+      videoRef.current.pause();
+    }
+  };
+
+  const handleCopy = async () => {
+    const text = [
+      clip.hook_title ?? "",
+      clip.moral_summary ? `Takeaway: ${clip.moral_summary}` : "",
+      clip.hook_line ? `"${clip.hook_line}"` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const handleSaveEdit = async () => {
+    setSaving(true);
+    setEditMsg(null);
+    try {
+      await onFreeRerender(clip.id, {
+        caption_style: captionStyle,
+        clip_style: clipStyle,
+        hook_title: hookTitle.trim() || clip.hook_title || "Highlight",
+      });
+      setEditMsg("Free re-render queued (0 cr)!");
+      setEditing(false);
+    } catch (err) {
+      setEditMsg(err instanceof Error ? err.message : "Could not re-render.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const captionWords = (clip.hook_line ?? clip.hook_title ?? "VIRAL HOOK")
+    .split(/\s+/)
+    .slice(0, 7);
+
+  return (
+    <motion.article
+      id={`clip-card-${clip.id}`}
+      layout
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      className={`studio-card group flex flex-col justify-between overflow-hidden rounded-2xl transition-all duration-300 ${
+        highlighted
+          ? "ring-2 ring-cyan-400 shadow-[0_0_40px_rgba(34,211,238,0.28)]"
+          : "hover:border-white/20"
+      }`}
+    >
+      {/* Vertical 9:16 Preview Stage (Autoplay on Hover) */}
+      <div className="relative aspect-[9/14] w-full overflow-hidden bg-[#06070d]">
+        {videoSrc ? (
+          <video
+            ref={videoRef}
+            src={videoSrc}
+            poster={clip.signed_thumbnail_url ?? undefined}
+            muted
+            loop
+            playsInline
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <div className="relative flex h-full w-full flex-col justify-between bg-gradient-to-b from-[#16192c] via-[#0c0e18] to-[#05060a] p-4">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-12 left-1/2 h-40 w-40 -translate-x-1/2 rounded-full blur-3xl transition-opacity duration-300"
+              style={{
+                backgroundColor: `${cat.hex}55`,
+                opacity: hovered ? 1 : 0.65,
+              }}
+            />
+
+            {/* Top HUD inside 9:16 frame */}
+            <div className="relative z-10 flex items-center justify-between">
+              <Badge variant={cat.variant}>{cat.label}</Badge>
+              <ScoreRing score={Number(clip.score ?? 85)} size={44} />
+            </div>
+
+            {/* Center animated play indicator / Hook Banner */}
+            <div className="relative z-10 my-auto space-y-3 text-center">
+              <div
+                className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/55 text-white backdrop-blur-md transition duration-300 ${
+                  hovered
+                    ? "scale-110 border-violet-400/70 shadow-[0_0_24px_rgba(124,58,237,0.75)]"
+                    : ""
+                }`}
+              >
+                <Play className="ml-0.5 h-5 w-5 fill-current" />
+              </div>
+              <div className="rounded-xl border border-white/15 bg-black/70 px-3 py-2 font-display text-xs font-bold leading-snug text-white backdrop-blur-xs">
+                {clip.hook_title}
+              </div>
+            </div>
+
+            {/* Kinetic Captions Preview */}
+            <div className="relative z-10 space-y-2 text-center">
+              <div className="flex flex-wrap justify-center gap-1 font-display text-xs font-black uppercase tracking-tight">
+                {captionWords.map((word, idx) => (
+                  <span
+                    key={idx}
+                    className={`rounded px-1 py-0.5 transition-all duration-200 ${
+                      hovered && idx === 2
+                        ? "scale-105 text-black"
+                        : "text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
+                    }`}
+                    style={
+                      hovered && idx === 2
+                        ? { backgroundColor: cat.hex }
+                        : undefined
+                    }
+                  >
+                    {word}
+                  </span>
+                ))}
+              </div>
+              <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                <span>
+                  {formatSec(clip.start_time)}–{formatSec(clip.end_time)} ({durationSec}s)
+                </span>
+                <span>{hovered ? "● Previewing" : clip.resolution ?? "1080p"}</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Overlay HUD when real video is present */}
+        {videoSrc && (
+          <>
+            <div className="pointer-events-none absolute top-3 left-3 right-3 flex items-center justify-between">
+              <Badge variant={cat.variant}>{cat.label}</Badge>
+              <ScoreRing score={Number(clip.score ?? 85)} size={42} />
+            </div>
+            <div className="pointer-events-none absolute bottom-2 left-3 right-3 flex items-center justify-between font-mono text-[10px] text-white drop-shadow">
+              <span className="rounded bg-black/70 px-1.5 py-0.5">
+                {formatSec(clip.start_time)}–{formatSec(clip.end_time)}
+              </span>
+              <span className="rounded bg-black/70 px-1.5 py-0.5">
+                {hovered ? "Playing preview" : "Hover to preview"}
+              </span>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Card Body: Hook Title + Moral Summary + Credit Badge */}
+      <div className="flex flex-1 flex-col justify-between p-4">
+        <div>
+          <h3 className="font-display text-sm font-bold leading-snug text-white">
+            {clip.hook_title ?? "Untitled Viral Moment"}
+          </h3>
+          {clip.moral_summary && (
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+              <span className="font-semibold text-violet-300">Moral: </span>
+              {clip.moral_summary}
+            </p>
+          )}
+          {clip.credit_status && clip.credit_status !== "none" && (
+            <div className="mt-2.5">
+              <Badge
+                variant={
+                  clip.credit_status === "consumed"
+                    ? "emerald"
+                    : clip.credit_status === "refunded"
+                      ? "amber"
+                      : "violet"
+                }
+              >
+                {clip.credit_status === "consumed"
+                  ? `✓ Exported (${formatCredits(Number(clip.export_credits ?? 0))} cr)`
+                  : clip.credit_status === "refunded"
+                    ? "↺ Refunded automatically"
+                    : "Reserved"}
+              </Badge>
+            </div>
+          )}
+        </div>
+
+        {/* Action Buttons: Download / Edit Captions / Copy */}
+        <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/[0.07] pt-3">
+          {clip.download_url ? (
+            <a
+              href={clip.download_url}
+              download
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-white/12 bg-white/[0.06] py-2 text-[11px] font-semibold text-white transition hover:bg-white/15"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Save
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                setEditMsg(
+                  "Demo preview — sign in and export a real project to download MP4."
+                )
+              }
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-white/12 bg-white/[0.05] py-2 text-[11px] font-semibold text-zinc-200 transition hover:bg-white/12"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Save
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setEditing((v) => !v)}
+            className={`inline-flex items-center justify-center gap-1 rounded-xl border py-2 text-[11px] font-semibold transition ${
+              editing
+                ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
+                : "border-white/12 bg-white/[0.05] text-zinc-200 hover:border-cyan-400/40 hover:text-cyan-200"
+            }`}
+          >
+            <Edit3 className="h-3.5 w-3.5" />
+            Captions
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            className="inline-flex items-center justify-center gap-1 rounded-xl border border-white/12 bg-white/[0.05] py-2 text-[11px] font-semibold text-zinc-200 transition hover:bg-white/12"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                Copied
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                Copy
+              </>
+            )}
+          </button>
+        </div>
+
+        {editMsg && (
+          <p className="mt-2 text-[11px] text-cyan-300">{editMsg}</p>
+        )}
+
+        {/* Inline Edit Captions / Free 24h Re-render Drawer */}
+        {editing && (
+          <div className="mt-3 space-y-2.5 rounded-xl border border-cyan-500/30 bg-black/55 p-3 text-xs">
+            <p className="text-[11px] text-cyan-200">
+              {freeRerenderActive
+                ? "Free 24-hour re-render active (0 cr — timestamps locked)."
+                : "Preview caption & style editor."}
+            </p>
+            <input
+              type="text"
+              value={hookTitle}
+              onChange={(e) => setHookTitle(e.target.value)}
+              aria-label="Edit hook title"
+              className="w-full rounded-lg border border-white/12 bg-zinc-900 px-2.5 py-1.5 text-xs text-white"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={clipStyle}
+                onChange={(e) => setClipStyle(e.target.value as ClipStyle)}
+                className="rounded-lg border border-white/12 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+              >
+                <option value="premium">Premium</option>
+                <option value="normal">Normal</option>
+              </select>
+              <select
+                value={captionStyle}
+                onChange={(e) =>
+                  setCaptionStyle(e.target.value as CaptionStylePreset)
+                }
+                className="rounded-lg border border-white/12 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+              >
+                {CAPTION_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Button
+              type="button"
+              variant="gradient"
+              size="sm"
+              disabled={saving}
+              onClick={() => void handleSaveEdit()}
+              className="w-full"
+            >
+              {saving ? "Queueing..." : "Re-render for Free (0 cr)"}
+            </Button>
+          </div>
+        )}
+      </div>
+    </motion.article>
+  );
+}
+
+export function ProjectDetailStudio({ projectId }: { projectId: string }) {
+  const { refreshBalance } = useStudio();
+  const [loading, setLoading] = useState(true);
+  const [isDemo, setIsDemo] = useState(false);
+  const [realtimeConnected, setRealtimeConnected] = useState(false);
+
+  const [projectTitle, setProjectTitle] = useState("EarnyBee Studio Project");
+  const [channelName, setChannelName] = useState<string | null>(null);
+  const [durationSeconds, setDurationSeconds] = useState(2538);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [jobStatus, setJobStatus] = useState("done");
+  const [jobProgress, setJobProgress] = useState(100);
+  const [clips, setClips] = useState<StudioClip[]>([]);
+
+  // Filter & timeline selection state
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [minScore, setMinScore] = useState<number>(0);
+  const [sortBy, setSortBy] = useState<"score" | "time">("score");
+  const [activeClipId, setActiveClipId] = useState<string | null>(null);
+  const [makingMore, setMakingMore] = useState(false);
+  const [banner, setBanner] = useState<string | null>(null);
+
+  const loadProject = useCallback(async () => {
+    setLoading(true);
+    if (!UUID_REGEX.test(projectId)) {
+      const demo =
+        MOCK_DASHBOARD_PROJECTS.find((p) => p.id === projectId) ??
+        MOCK_DASHBOARD_PROJECTS[0]!;
+      setIsDemo(true);
+      setProjectTitle(demo.title);
+      setChannelName(demo.channel_name);
+      setDurationSeconds(demo.duration_seconds);
+      setJobId(demo.latestJob.id);
+      setJobStatus(demo.latestJob.status);
+      setJobProgress(demo.latestJob.progress);
+      setClips(MOCK_PROJECT_CLIPS);
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const res = await fetch(`/api/projects/${projectId}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        const demo = MOCK_DASHBOARD_PROJECTS[0]!;
+        setIsDemo(true);
+        setProjectTitle(demo.title);
+        setChannelName("Preview Mode (Sign in to load private project)");
+        setDurationSeconds(demo.duration_seconds);
+        setJobStatus("done");
+        setJobProgress(100);
+        setClips(MOCK_PROJECT_CLIPS);
+        return;
+      }
+
+      const data = await res.json();
+      setIsDemo(false);
+      setProjectTitle(data.project?.title ?? "Untitled Project");
+      setChannelName(data.project?.channel_name ?? data.project?.source_type ?? null);
+      setDurationSeconds(Number(data.project?.duration_seconds ?? 0));
+      setJobId(data.job?.id ?? null);
+      setJobStatus(data.job?.status ?? "done");
+      setJobProgress(Number(data.job?.progress ?? 100));
+      setClips(Array.isArray(data.clips) ? data.clips : []);
+    } finally {
+      setLoading(false);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    void loadProject();
+  }, [loadProject]);
+
+  // Supabase Realtime subscription on `public.jobs` for live glowing progress beam
+  useEffect(() => {
+    if (isDemo || !jobId || !UUID_REGEX.test(jobId)) return;
+    const supabase = createBrowserSupabaseClient();
+    if (!supabase) return;
+
+    const channel = supabase
+      .channel(`earnybee-job-${jobId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "jobs",
+          filter: `id=eq.${jobId}`,
+        },
+        (payload) => {
+          const row = payload.new as { status?: string; progress?: number };
+          if (row.status) setJobStatus(row.status);
+          if (typeof row.progress === "number") setJobProgress(row.progress);
+          if (row.status === "done" || row.status === "awaiting_selection") {
+            void loadProject();
+            void refreshBalance();
+          }
+        }
+      )
+      .subscribe((status) => {
+        setRealtimeConnected(status === "SUBSCRIBED");
+      });
+
+    return () => {
+      setRealtimeConnected(false);
+      void supabase.removeChannel(channel);
+    };
+  }, [isDemo, jobId, loadProject, refreshBalance]);
+
+  // Demo pipeline simulator so users can watch the glowing Realtime progress beam immediately
+  const handleSimulateLiveProgress = () => {
+    const seq: Array<[string, number]> = [
+      ["fetching", 18],
+      ["transcribing", 44],
+      ["analyzing", 72],
+      ["rendering", 90],
+      ["done", 100],
+    ];
+    seq.forEach(([st, pct], i) => {
+      setTimeout(() => {
+        setJobStatus(st);
+        setJobProgress(pct);
+      }, i * 850);
+    });
+  };
+
+  const handleTimelineJump = (clipId: string) => {
+    setActiveClipId(clipId);
+    const el = document.getElementById(`clip-card-${clipId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  };
+
+  const handleFreeRerender = async (
+    clipId: string,
+    payload: {
+      caption_style: CaptionStylePreset;
+      clip_style: ClipStyle;
+      hook_title: string;
+    }
+  ) => {
+    if (isDemo) {
+      setClips((prev) =>
+        prev.map((c) =>
+          c.id === clipId
+            ? {
+                ...c,
+                hook_title: payload.hook_title,
+                caption_style: payload.caption_style,
+                clip_style: payload.clip_style,
+              }
+            : c
+        )
+      );
+      return;
+    }
+
+    const res = await fetch(`/api/clips/${clipId}/rerender`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message ?? "Free re-render failed.");
+    }
+    setBanner("Free 24-hour re-render queued (0 credits charged).");
+    void loadProject();
+  };
+
+  const handleMakeMoreClips = async () => {
+    if (isDemo) {
+      setBanner(
+        "Demo mode: In a live project, this reuses your saved transcript to generate more clips with 0 second analysis fee!"
+      );
+      return;
+    }
+    setMakingMore(true);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/make-more-clips`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ clips_requested: 10 }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message ?? "Could not make more clips.");
+      setBanner(
+        "Reused saved transcript (0 cr analysis fee) — new moments ready!"
+      );
+      void loadProject();
+    } catch (err) {
+      setBanner(err instanceof Error ? err.message : "Failed to generate clips.");
+    } finally {
+      setMakingMore(false);
+    }
+  };
+
+  const filteredClips = useMemo(() => {
+    return clips
+      .filter((c) => {
+        if (categoryFilter !== "all" && c.category !== categoryFilter) {
+          return false;
+        }
+        if (Number(c.score ?? 0) < minScore) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) =>
+        sortBy === "score"
+          ? Number(b.score ?? 0) - Number(a.score ?? 0)
+          : Number(a.start_time) - Number(b.start_time)
+      );
+  }, [clips, categoryFilter, minScore, sortBy]);
+
+  const stageIdx = mapStatusToStageIndex(jobStatus);
+
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-24 w-full rounded-2xl" />
+        <Skeleton className="h-36 w-full rounded-2xl" />
+        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          {[1, 2, 3].map((i) => (
+            <Skeleton key={i} className="aspect-[9/14] w-full rounded-2xl" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <PageTransition>
+      <div className="space-y-6">
+        {/* Header */}
+        <div className="flex flex-col justify-between gap-4 border-b border-white/[0.08] pb-6 lg:flex-row lg:items-end">
+          <div>
+            <Link
+              href="/dashboard"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400 transition hover:text-white"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to Dashboard
+            </Link>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {realtimeConnected ? (
+                <Badge variant="emerald">
+                  <Radio className="h-3 w-3 animate-pulse" />
+                  Supabase Realtime Live
+                </Badge>
+              ) : isDemo ? (
+                <Badge variant="cyan">Interactive Demo Showpiece</Badge>
+              ) : (
+                <Badge variant="violet">Project Studio</Badge>
+              )}
+              {channelName && (
+                <span className="font-mono text-xs text-zinc-400">
+                  {channelName}
+                </span>
+              )}
+            </div>
+            <h1 className="mt-2 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
+              {projectTitle}
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {isDemo && (
+              <Button
+                variant="glass"
+                size="sm"
+                onClick={handleSimulateLiveProgress}
+              >
+                <Radio className="h-3.5 w-3.5 text-cyan-300" />
+                Simulate Live Progress
+              </Button>
+            )}
+            <Button
+              variant="gradient"
+              size="sm"
+              disabled={makingMore}
+              onClick={() => void handleMakeMoreClips()}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {makingMore
+                ? "Finding moments..."
+                : "Make more clips (0 cr analysis)"}
+            </Button>
+          </div>
+        </div>
+
+        {banner && (
+          <div className="rounded-2xl border border-cyan-500/35 bg-cyan-500/10 px-4 py-3 text-sm text-cyan-100">
+            {banner}
+          </div>
+        )}
+
+        {/* 1. LIVE PROGRESS TRACKER WITH GLOWING BEAM (SUPABASE REALTIME) */}
+        <section className="studio-card rounded-2xl p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-mono text-xs font-semibold uppercase tracking-widest text-zinc-300">
+              Pipeline Status:{" "}
+              <span className="text-cyan-300">{jobStatus.replace("_", " ")}</span>
+            </span>
+            <span className="font-mono text-xs font-bold tabular-nums text-white">
+              {jobProgress}%
+            </span>
+          </div>
+
+          {/* Glowing progress line */}
+          <div className="relative mt-4 h-2 overflow-hidden rounded-full bg-white/10">
+            <motion.div
+              animate={{ width: `${Math.max(8, Math.min(100, jobProgress))}%` }}
+              transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+              className="h-full rounded-full bg-gradient-to-r from-[#7C3AED] via-[#EC4899] to-[#22D3EE] shadow-[0_0_22px_rgba(34,211,238,0.85)]"
+            />
+          </div>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {PIPELINE_STAGES.map((stage, idx) => {
+              const completed = stageIdx > idx;
+              const active = stageIdx === idx;
+              return (
+                <div
+                  key={stage.key}
+                  className={`rounded-xl border px-3 py-2.5 text-xs transition ${
+                    completed
+                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                      : active
+                        ? "border-violet-400/60 bg-violet-500/18 text-white shadow-[0_0_24px_rgba(124,58,237,0.3)]"
+                        : "border-white/[0.07] bg-white/[0.02] text-zinc-500"
+                  }`}
+                >
+                  <span className="font-mono font-semibold">
+                    {completed ? "✓ " : active ? "● " : `0${idx + 1} `}
+                  </span>
+                  {stage.label}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 2. FULL-VIDEO INTERACTIVE TIMELINE WITH GLOWING MARKERS */}
+        <VideoTimelineTrack
+          durationSeconds={durationSeconds}
+          clips={clips}
+          activeClipId={activeClipId}
+          onSelectClip={handleTimelineJump}
+        />
+
+        {/* 3. CATEGORY & SCORE FILTER BAR */}
+        <section className="studio-card flex flex-col justify-between gap-4 rounded-2xl p-4 lg:flex-row lg:items-center">
+          <div className="flex flex-wrap items-center gap-2">
+            {FILTER_CATEGORIES.map((cat) => {
+              const active = categoryFilter === cat.id;
+              const count =
+                cat.id === "all"
+                  ? clips.length
+                  : clips.filter((c) => c.category === cat.id).length;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(cat.id)}
+                  className={`rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                    active
+                      ? "border-violet-400/70 bg-violet-500/20 text-white shadow-[0_0_16px_rgba(124,58,237,0.35)]"
+                      : "border-white/10 bg-white/[0.03] text-zinc-400 hover:border-white/20 hover:text-zinc-200"
+                  }`}
+                >
+                  {cat.label}{" "}
+                  <span className="ml-1 font-mono text-[10px] opacity-75">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 text-xs">
+            <label className="flex items-center gap-2.5 text-zinc-300">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-violet-300" />
+              <span>Min score:</span>
+              <input
+                type="range"
+                min={0}
+                max={95}
+                step={5}
+                value={minScore}
+                onChange={(e) => setMinScore(Number(e.target.value))}
+                className="w-24 accent-violet-500"
+              />
+              <span className="w-7 font-mono font-bold tabular-nums text-cyan-300">
+                {minScore}+
+              </span>
+            </label>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as "score" | "time")}
+              aria-label="Sort clips"
+              className="rounded-xl border border-white/12 bg-black/50 px-3 py-1.5 text-xs text-zinc-200 outline-none focus:border-violet-400"
+            >
+              <option value="score">Sort: Highest Score</option>
+              <option value="time">Sort: Timeline Order</option>
+            </select>
+          </div>
+        </section>
+
+        {/* 4. VERTICAL 9:16 CLIP CARDS GRID */}
+        {filteredClips.length === 0 ? (
+          <div className="studio-card rounded-2xl p-10 text-center text-sm text-zinc-400">
+            No clips match the current category / score filter. Lower the minimum
+            score or select &ldquo;All&rdquo;.
+          </div>
+        ) : (
+          <section className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {filteredClips.map((clip) => (
+              <VerticalClipShowpieceCard
+                key={clip.id}
+                clip={clip}
+                highlighted={clip.id === activeClipId}
+                onFreeRerender={handleFreeRerender}
+              />
+            ))}
+          </section>
+        )}
+      </div>
+    </PageTransition>
+  );
+}

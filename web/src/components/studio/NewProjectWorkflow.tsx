@@ -1,6 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { motion } from "framer-motion";
+import { PageTransition } from "@/components/cinematic/PageTransition";
+import { StudioCheckbox } from "@/components/ui/checkbox";
 import {
   GoogleDrivePickerButton,
   type GoogleDrivePickedFile,
@@ -579,6 +583,7 @@ export function NewProjectWorkflow() {
   );
 
   return (
+    <PageTransition>
     <div className="space-y-6">
       {/* Page Header + Inline Balance Strip (Section 6 requirement) */}
       <div className="flex flex-col justify-between gap-4 border-b border-white/[0.08] pb-6 md:flex-row md:items-end">
@@ -702,25 +707,27 @@ export function NewProjectWorkflow() {
               {/* Source input */}
               <div className="mt-4">
                 {sourceTab === "youtube" && (
-                  <div className="flex flex-col gap-3 sm:flex-row">
-                    <input
-                      type="url"
-                      value={youtubeUrl}
-                      onChange={(e) => {
-                        setYoutubeUrl(e.target.value);
-                        setQuickCheck(null);
-                      }}
-                      placeholder="https://www.youtube.com/watch?v=..."
-                      className="w-full rounded-xl border border-white/10 bg-black/50 px-4 py-3 text-sm text-white placeholder-zinc-500 outline-none transition focus:border-violet-400/60"
-                    />
-                    <button
-                      type="button"
-                      disabled={checkingSource || !youtubeUrl.trim()}
-                      onClick={() => void handleQuickCheck()}
-                      className="shrink-0 rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-4 py-3 text-sm font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-45"
-                    >
-                      {checkingSource ? "Checking..." : "Free Quick Check"}
-                    </button>
+                  <div className="gradient-border-box">
+                    <div className="flex flex-col gap-2 rounded-[calc(1.125rem-1.5px)] bg-[#070810]/95 p-2 sm:flex-row">
+                      <input
+                        type="url"
+                        value={youtubeUrl}
+                        onChange={(e) => {
+                          setYoutubeUrl(e.target.value);
+                          setQuickCheck(null);
+                        }}
+                        placeholder="Paste your YouTube link (https://www.youtube.com/watch?v=...)"
+                        className="w-full rounded-xl bg-transparent px-4 py-2.5 text-sm text-white placeholder-zinc-500 outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={checkingSource || !youtubeUrl.trim()}
+                        onClick={() => void handleQuickCheck()}
+                        className="btn-sheen shrink-0 rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-4 py-2.5 text-sm font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-45"
+                      >
+                        {checkingSource ? "Checking..." : "Free Quick Check"}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -786,19 +793,19 @@ export function NewProjectWorkflow() {
                 )}
               </div>
 
-              {/* Required content rights checkbox */}
-              <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] p-3.5 text-sm text-zinc-200">
-                <input
-                  type="checkbox"
-                  checked={rightsConfirmed}
-                  onChange={(e) => setRightsConfirmed(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-white/25 bg-black/50 accent-violet-500"
-                />
-                <span>
-                  I own this content or have permission to use it{" "}
-                  <span className="text-rose-400">*</span>
-                </span>
-              </label>
+              {/* Required content rights checkbox (animated spring) */}
+              <StudioCheckbox
+                checked={rightsConfirmed}
+                onChange={setRightsConfirmed}
+                required
+                className="mt-4"
+                label={
+                  <>
+                    I own this content or have permission to use it{" "}
+                    <span className="text-rose-400">*</span>
+                  </>
+                }
+              />
 
               {/* STEP 2 — Free Quick Check Summary Card */}
               {quickCheck && (
@@ -888,26 +895,28 @@ export function NewProjectWorkflow() {
                           ? "10% OFF"
                           : null;
                     return (
-                      <button
+                      <motion.button
                         key={count}
                         type="button"
+                        whileHover={{ y: -3 }}
+                        whileTap={{ scale: 0.98 }}
                         onClick={() => setClipCount(count)}
                         className={`relative rounded-xl border p-4 text-left transition ${
                           selected
-                            ? "border-violet-400/70 bg-violet-500/15 ring-1 ring-violet-400/40"
+                            ? "studio-card-highlight"
                             : "border-white/10 bg-white/[0.02] hover:border-white/20"
                         }`}
                       >
                         {discountTag && (
-                          <span className="absolute top-2 right-2 rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                          <span className="absolute top-2 right-2 rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
                             {discountTag}
                           </span>
                         )}
-                        <div className="text-2xl font-bold tabular-nums text-white">
+                        <div className="font-mono text-2xl font-bold tabular-nums text-white">
                           {count}
                         </div>
                         <div className="mt-0.5 text-xs text-zinc-400">clips</div>
-                      </button>
+                      </motion.button>
                     );
                   })}
                 </div>
@@ -1262,16 +1271,24 @@ export function NewProjectWorkflow() {
                 </>
               )}
               {activeProjectId && (
-                <button
-                  type="button"
-                  disabled={makingMoreClips}
-                  onClick={() => void handleMakeMoreClips()}
-                  className="rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
-                >
-                  {makingMoreClips
-                    ? "Finding more..."
-                    : "✦ Make more clips from this video (Free analysis)"}
-                </button>
+                <>
+                  <Link
+                    href={`/projects/${activeProjectId}`}
+                    className="rounded-xl border border-violet-400/45 bg-violet-500/15 px-3.5 py-2 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25"
+                  >
+                    Open Project Detail →
+                  </Link>
+                  <button
+                    type="button"
+                    disabled={makingMoreClips}
+                    onClick={() => void handleMakeMoreClips()}
+                    className="rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/25 disabled:opacity-50"
+                  >
+                    {makingMoreClips
+                      ? "Finding more..."
+                      : "✦ Make more clips from this video (Free analysis)"}
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -1372,5 +1389,6 @@ export function NewProjectWorkflow() {
         </div>
       )}
     </div>
+    </PageTransition>
   );
 }
