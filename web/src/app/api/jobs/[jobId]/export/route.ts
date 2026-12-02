@@ -1,0 +1,318 @@
+import crypto from "node:crypto";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  allocateClipExportCredits,
+  getUserCreditBalance,
+  reserveCredits,
+} from "@/lib/credits/service";
+import {
+  CLIP_RESOLUTIONS,
+  CLIP_STYLES,
+  calculatePrice,
+  type ClipDurationSeconds,
+} from "@/lib/pricing";
+import { loadPricingConfig } from "@/lib/pricing/loader";
+import {
+  createRequestSupabaseClient,
+  createServiceRoleSupabaseClient,
+} from "@/lib/supabase/server";
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const exportRequestSchema = z.object({
+  clip_ids: z.array(z.string().uuid()).min(1, "Select at least one clip to export."),
+  clip_style: z.enum(CLIP_STYLES).optional(),
+  resolution: z.enum(CLIP_RESOLUTIONS).optional(),
+  caption_style: z
+    .enum([
+      "default",
+      "bold_yellow",
+      "neon_cyan",
+      "electric_green",
+      "minimal_white",
+    ])
+    .optional(),
+});
+
+/**
+ * POST /api/jobs/[jobId]/export
+ * Workflow Steps 6 & 7 — Export:
+ *  - Server recalculates exact export cost for ONLY the clips the user ticked
+ *    using shared `calculatePrice()` + live `pricing_rules` (never trusts client totals).
+ *  - Enforces 1080p unlock & watermark rules: free-credit exports carry a watermark
+ *    and are limited to 720p; purchased credits remove watermarks and unlock 1080p.
+ *  - Atomically reserves credits via `reserve_credits` ONLY at Export time.
+ *  - Distributes `export_credits` per clip via `allocateClipExportCredits()` so per-clip
+ *    consume / automatic refund on failure reconciles to the exact cent.
+ */
+export async function POST(
+  request: Request,
+  context: { params: Promise<{ jobId: string }> }
+) {
+  const { jobId } = await context.params;
+  if (!UUID_REGEX.test(jobId)) {
+    return NextResponse.json(
+      { error: "INVALID_JOB_ID", message: "jobId must be a valid UUID." },
+      { status: 400 }
+    );
+  }
+
+  let supabase;
+  let adminSupabase;
+  try {
+    supabase = await createRequestSupabaseClient(request);
+    adminSupabase = createServiceRoleSupabaseClient();
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error: "SERVER_MISCONFIGURED",
+        message: err instanceof Error ? err.message : "Supabase configuration error.",
+      },
+      { status: 500 }
+    );
+  }
+
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    return NextResponse.json(
+      { error: "UNAUTHORIZED", message: "You must be signed in." },
+      { status: 401 }
+    );
+  }
+
+  let rawBody: unknown;
+  try {
+    rawBody = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "INVALID_JSON", message: "Request body must be valid JSON." },
+      { status: 400 }
+    );
+  }
+
+  const parsed = exportRequestSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        error: "VALIDATION_ERROR",
+        message: parsed.error.issues[0]?.message ?? "Invalid export payload.",
+        issues: parsed.error.issues,
+      },
+      { status: 400 }
+    );
+  }
+
+  const uniqueClipIds = Array.from(new Set(parsed.data.clip_ids));
+
+  // 1. Load job owned by user
+  const { data: job, error: jobErr } = await supabase
+    .from("jobs")
+    .select(
+      "id, project_id, user_id, status, clip_duration_seconds, clip_style, resolution"
+    )
+    .eq("id", jobId)
+    .eq("user_id", user.id)
+    .single();
+
+  if (jobErr || !job) {
+    return NextResponse.json(
+      { error: "JOB_NOT_FOUND", message: "Job not found." },
+      { status: 404 }
+    );
+  }
+
+  // 2. Verify every selected clip belongs to this user & job
+  const { data: matchingClips, error: clipsErr } = await supabase
+    .from("clips")
+    .select("id, status, credit_status, start_time, end_time")
+    .eq("job_id", jobId)
+    .eq("user_id", user.id)
+    .in("id", uniqueClipIds);
+
+  if (clipsErr || !matchingClips || matchingClips.length !== uniqueClipIds.length) {
+    return NextResponse.json(
+      {
+        error: "INVALID_CLIPS",
+        message: "One or more selected clips do not belong to this job.",
+      },
+      { status: 400 }
+    );
+  }
+
+  // Filter out clips already exported & consumed to prevent accidental double charging
+  const clipsToCharge = matchingClips.filter(
+    (c) => c.credit_status !== "consumed" && c.credit_status !== "reserved"
+  );
+
+  if (clipsToCharge.length === 0) {
+    return NextResponse.json(
+      {
+        error: "ALREADY_RESERVED_OR_EXPORTED",
+        message: "All selected clips are already queued or exported.",
+      },
+      { status: 409 }
+    );
+  }
+
+  const effectiveStyle = parsed.data.clip_style ?? job.clip_style ?? "premium";
+  const effectiveResolution = parsed.data.resolution ?? job.resolution ?? "720p";
+  const effectiveDuration = (
+    job.clip_duration_seconds === 20 ||
+    job.clip_duration_seconds === 40 ||
+    job.clip_duration_seconds === 60
+      ? job.clip_duration_seconds
+      : 40
+  ) as ClipDurationSeconds;
+
+  // 3. Load live pricing rules & balance
+  const [pricingConfig, balance] = await Promise.all([
+    loadPricingConfig(adminSupabase),
+    getUserCreditBalance(adminSupabase, user.id, {
+      emailVerified: Boolean(user.email_confirmed_at),
+      triggerLazyReset: true,
+    }),
+  ]);
+
+  // Enforce 720p cap on free-only accounts
+  if (effectiveResolution === "1080p" && !balance.canUnlock1080p) {
+    return NextResponse.json(
+      {
+        error: "RESOLUTION_LOCKED",
+        message:
+          "1080p Full HD exports are unlocked once you purchase credits. Switch to 720p or buy a credit pack.",
+        balance,
+      },
+      { status: 403 }
+    );
+  }
+
+  // 4. Recalculate exact clip export cost on the server (skipAnalysisFee = true since analysis was charged in Step 5)
+  const breakdown = calculatePrice(
+    {
+      duration: effectiveDuration,
+      style: effectiveStyle,
+      resolution: effectiveResolution,
+      skipAnalysisFee: true,
+    },
+    clipsToCharge.length,
+    0,
+    pricingConfig
+  );
+
+  // 5. Deterministic idempotency key for this job + clip selection
+  const selectionHash = crypto
+    .createHash("sha256")
+    .update(
+      clipsToCharge
+        .map((c) => c.id)
+        .sort()
+        .join(",")
+    )
+    .digest("hex")
+    .slice(0, 16);
+  const idempotencyKey = `export:${jobId}:${selectionHash}`;
+
+  const reserveRes = await reserveCredits(adminSupabase, {
+    userId: user.id,
+    amount: breakdown.clipsTotal,
+    idempotencyKey,
+    projectId: job.project_id,
+    jobId,
+    note: `Export reservation for ${clipsToCharge.length} × ${effectiveDuration}s ${effectiveStyle} ${effectiveResolution} clip(s)`,
+    requireVerifiedEmail: true,
+  });
+
+  if (!reserveRes.ok || !reserveRes.reservationId) {
+    return NextResponse.json(
+      {
+        error: reserveRes.errorCode ?? "INSUFFICIENT_CREDITS",
+        message: `You need ${breakdown.clipsTotal} credits to export ${clipsToCharge.length} clip(s) (shortfall: ${reserveRes.shortfall} cr).`,
+        shortfall: reserveRes.shortfall,
+        breakdown,
+        balance: {
+          freeCredits: reserveRes.freeBalance,
+          purchasedCredits: reserveRes.purchasedBalance,
+        },
+      },
+      { status: 402 }
+    );
+  }
+
+  // Watermark rule: free-credit-only exports carry a watermark; purchased credits remove it
+  const isWatermarked =
+    reserveRes.freeSpent > 0 && reserveRes.purchasedSpent === 0 && balance.purchasedCredits === 0;
+
+  // 6. Allocate exact numeric(10,2) credits per clip so sum === breakdown.clipsTotal
+  const allocations = allocateClipExportCredits(
+    clipsToCharge.map((c) => c.id),
+    breakdown.clipsTotal
+  );
+
+  await Promise.all(
+    allocations.map((alloc) =>
+      adminSupabase
+        .from("clips")
+        .update({
+          selected_for_export: true,
+          export_credits: alloc.credits,
+          credit_status: "reserved",
+          clip_style: effectiveStyle,
+          resolution: effectiveResolution,
+          watermarked: isWatermarked,
+          ...(parsed.data.caption_style
+            ? { caption_style: parsed.data.caption_style }
+            : {}),
+          status: "queued",
+        })
+        .eq("id", alloc.clipId)
+        .eq("job_id", jobId)
+    )
+  );
+
+  // 7. Link reservation & transition job -> 'exporting' (picked up by Python worker)
+  await adminSupabase
+    .from("jobs")
+    .update({
+      status: "exporting",
+      progress: 10,
+      clip_style: effectiveStyle,
+      resolution: effectiveResolution,
+      export_reservation_id: reserveRes.reservationId,
+      uses_free_credits: reserveRes.freeSpent > 0,
+      watermarked: isWatermarked,
+      error_message: null,
+    })
+    .eq("id", jobId);
+
+  return NextResponse.json(
+    {
+      jobId,
+      status: "exporting",
+      reservationId: reserveRes.reservationId,
+      alreadyReserved: reserveRes.alreadyProcessed,
+      clipsQueued: allocations.length,
+      allocations,
+      creditsReserved: breakdown.clipsTotal,
+      freeSpent: reserveRes.freeSpent,
+      purchasedSpent: reserveRes.purchasedSpent,
+      watermarked: isWatermarked,
+      resolution: effectiveResolution,
+      clipStyle: effectiveStyle,
+      breakdown,
+      balance: {
+        freeCredits: reserveRes.freeBalance,
+        purchasedCredits: reserveRes.purchasedBalance,
+        totalCredits: Number(
+          (reserveRes.freeBalance + reserveRes.purchasedBalance).toFixed(2)
+        ),
+      },
+    },
+    { status: 202 }
+  );
+}

@@ -37,12 +37,14 @@ class WorkerRepository:
         """
         Polls the oldest job waiting on the worker:
           - status = 'transcribing' (needs Whisper/Groq word-level transcription)
-          - status = 'rendering' (clips selected by Gemini, ready for FFmpeg rendering)
+          - status = 'rendering_previews' (Phase 6 Step 6 cheap low-res previews)
+          - status = 'exporting' (Phase 6 Step 7 paid/free final exports with credit settle)
+          - status = 'rendering' (legacy Phase 5 direct render)
         """
         res = (
             self.client.table("jobs")
             .select("*")
-            .in_("status", ["transcribing", "rendering"])
+            .in_("status", ["transcribing", "rendering_previews", "exporting", "rendering"])
             .order("created_at", desc=False)
             .limit(1)
             .execute()
@@ -142,6 +144,11 @@ class WorkerRepository:
         status: Optional[str] = None,
         storage_path: Optional[str] = None,
         thumbnail_path: Optional[str] = None,
+        preview_status: Optional[str] = None,
+        preview_storage_path: Optional[str] = None,
+        credit_status: Optional[str] = None,
+        exported_at: Optional[str] = None,
+        free_rerender_until: Optional[str] = None,
     ) -> None:
         payload: Dict[str, Any] = {}
         if status is not None:
@@ -150,8 +157,63 @@ class WorkerRepository:
             payload["storage_path"] = storage_path
         if thumbnail_path is not None:
             payload["thumbnail_path"] = thumbnail_path
+        if preview_status is not None:
+            payload["preview_status"] = preview_status
+        if preview_storage_path is not None:
+            payload["preview_storage_path"] = preview_storage_path
+        if credit_status is not None:
+            payload["credit_status"] = credit_status
+        if exported_at is not None:
+            payload["exported_at"] = exported_at
+        if free_rerender_until is not None:
+            payload["free_rerender_until"] = free_rerender_until
         if payload:
             self.client.table("clips").update(payload).eq("id", clip_id).execute()
+
+    # ------------------------------------------------------------------
+    # Phase 6 Atomic Credit Settlement RPCs (Service Role)
+    # ------------------------------------------------------------------
+    def consume_clip_credits(
+        self,
+        reservation_id: str,
+        clip_id: str,
+        amount: float,
+        note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Atomically consumes reserved credits for a clip that finished rendering."""
+        res = self.client.rpc(
+            "consume_credits",
+            {
+                "p_reservation_id": reservation_id,
+                "p_idempotency_key": f"clip_consume:{clip_id}",
+                "p_amount": round(float(amount), 2),
+                "p_clip_id": clip_id,
+                "p_note": note or f"Clip {clip_id} exported successfully",
+            },
+        ).execute()
+        rows = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
+        return rows[0] if rows else {"ok": False}
+
+    def refund_clip_credits(
+        self,
+        reservation_id: str,
+        clip_id: str,
+        amount: float,
+        note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Atomically refunds reserved credits (exactly once) for a clip that failed."""
+        res = self.client.rpc(
+            "refund_credits",
+            {
+                "p_reservation_id": reservation_id,
+                "p_idempotency_key": f"clip_refund:{clip_id}",
+                "p_amount": round(float(amount), 2),
+                "p_clip_id": clip_id,
+                "p_note": note or f"Automatic refund: clip {clip_id} failed to render",
+            },
+        ).execute()
+        rows = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
+        return rows[0] if rows else {"ok": False}
 
     # ------------------------------------------------------------------
     # Usage Events & Credits

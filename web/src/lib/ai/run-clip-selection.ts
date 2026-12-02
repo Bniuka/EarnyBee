@@ -1,4 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { assignPreviewStatuses } from "@/lib/abuse/protection";
+import {
+  getEnvPricingDefaults,
+  type ClipDurationSeconds,
+  type MomentType,
+} from "@/lib/pricing";
 import {
   selectClips,
   type SelectedClip,
@@ -8,9 +14,12 @@ import {
 export interface RunJobClipSelectionResult {
   jobId: string;
   projectId: string;
-  status: "rendering";
+  status: "rendering_previews" | "awaiting_selection" | "rendering";
+  clipsRequested: number;
   clipsSaved: number;
-  clips: Array<SelectedClip & { id: string }>;
+  previewsQueued: number;
+  shortfallMessage: string | null;
+  clips: Array<SelectedClip & { id: string; preview_status: string }>;
   meta: {
     model: string;
     clipsRequested: number;
@@ -20,23 +29,37 @@ export interface RunJobClipSelectionResult {
   };
 }
 
+export interface RunClipSelectionOptions {
+  /**
+   * When true (Phase 6 default), caps preview rendering to MAX_PREVIEWS_PER_JOB and
+   * transitions the job to 'rendering_previews' (when a source file exists) or
+   * 'awaiting_selection' so the user selects clips before paying for export.
+   */
+  usePreviewWorkflow?: boolean;
+}
+
 /**
- * Orchestrates Phase 4 clip selection for a job:
+ * Orchestrates Phase 4 / Phase 6 Step 5-6 clip selection for a job:
  *  1. Updates job status -> 'analyzing' (progress 35)
  *  2. Loads project metadata & transcript segments (RLS-enforced)
- *  3. Runs two-pass Gemini selectClips()
- *  4. Saves selected clips into public.clips (with category, moral_summary, hook_line, virality_reasons)
- *  5. Updates job status -> 'rendering' (progress 60)
+ *  3. Runs two-pass Gemini selectClips() using job duration, count, and moment-type filter
+ *  4. Saves selected clips into public.clips with preview cap (`MAX_PREVIEWS_PER_JOB`)
+ *  5. Transitions job to 'rendering_previews' or 'awaiting_selection' (or legacy 'rendering')
  */
 export async function runClipSelectionForJob(
   supabase: SupabaseClient,
   jobId: string,
-  userId: string
+  userId: string,
+  options: RunClipSelectionOptions = {}
 ): Promise<RunJobClipSelectionResult> {
+  const usePreviewWorkflow = options.usePreviewWorkflow ?? true;
+
   // 1. Load job owned by this user
   const { data: job, error: jobError } = await supabase
     .from("jobs")
-    .select("id, project_id, user_id, clips_requested, status")
+    .select(
+      "id, project_id, user_id, clips_requested, clip_duration_seconds, clip_style, resolution, moment_type, language, status"
+    )
     .eq("id", jobId)
     .eq("user_id", userId)
     .single();
@@ -48,7 +71,7 @@ export async function runClipSelectionForJob(
   // 2. Load parent project metadata
   const { data: project, error: projectError } = await supabase
     .from("projects")
-    .select("id, title, duration_seconds, language")
+    .select("id, title, duration_seconds, language, storage_path, caption_style")
     .eq("id", job.project_id)
     .eq("user_id", userId)
     .single();
@@ -68,7 +91,12 @@ export async function runClipSelectionForJob(
     .limit(1)
     .single();
 
-  if (transcriptError || !transcript || !Array.isArray(transcript.segments) || transcript.segments.length === 0) {
+  if (
+    transcriptError ||
+    !transcript ||
+    !Array.isArray(transcript.segments) ||
+    transcript.segments.length === 0
+  ) {
     throw new Error(
       "No transcript found for this project. Complete ingest or Whisper transcription before selecting clips."
     );
@@ -77,15 +105,28 @@ export async function runClipSelectionForJob(
   // 4. Transition job to 'analyzing'
   await supabase
     .from("jobs")
-    .update({ status: "analyzing", progress: 35, error_message: null })
+    .update({ status: "analyzing", progress: 45, error_message: null })
     .eq("id", job.id);
 
   try {
     const segments = transcript.segments as TranscriptSegmentInput[];
+    const targetDuration = (
+      job.clip_duration_seconds === 20 ||
+      job.clip_duration_seconds === 40 ||
+      job.clip_duration_seconds === 60
+        ? job.clip_duration_seconds
+        : 40
+    ) as ClipDurationSeconds;
+    const momentType = (job.moment_type ?? "all") as MomentType;
+    const preferredLanguage =
+      job.language && job.language !== "auto" ? job.language : project.language;
+
     const selection = await selectClips(segments, job.clips_requested, {
       durationSeconds: project.duration_seconds,
       videoTitle: project.title,
-      language: project.language,
+      language: preferredLanguage,
+      targetDurationSeconds: targetDuration,
+      momentType,
     });
 
     if (selection.clips.length === 0) {
@@ -95,9 +136,18 @@ export async function runClipSelectionForJob(
     }
 
     // Remove any prior clips from an earlier retry of the same job before inserting
-    await supabase.from("clips").delete().eq("job_id", job.id).eq("user_id", userId);
+    await supabase
+      .from("clips")
+      .delete()
+      .eq("job_id", job.id)
+      .eq("user_id", userId);
 
-    const rowsToInsert = selection.clips.map((clip) => ({
+    const { maxPreviewsPerJob } = getEnvPricingDefaults();
+    const clipsWithPreviewStatus = usePreviewWorkflow
+      ? assignPreviewStatuses(selection.clips, maxPreviewsPerJob)
+      : selection.clips.map((c) => ({ ...c, preview_status: "none" as const }));
+
+    const rowsToInsert = clipsWithPreviewStatus.map((clip) => ({
       job_id: job.id,
       project_id: job.project_id,
       user_id: userId,
@@ -110,7 +160,11 @@ export async function runClipSelectionForJob(
       moral_summary: clip.moral_summary,
       reason: clip.reason,
       virality_reasons: clip.virality_reasons,
-      caption_style: "default",
+      caption_style: project.caption_style ?? "default",
+      clip_style: job.clip_style ?? "premium",
+      resolution: job.resolution ?? "720p",
+      preview_status: clip.preview_status,
+      selected_for_export: !usePreviewWorkflow,
       status: "queued",
     }));
 
@@ -118,7 +172,7 @@ export async function runClipSelectionForJob(
       .from("clips")
       .insert(rowsToInsert)
       .select(
-        "id, start_time, end_time, score, category, hook_line, hook_title, moral_summary, reason, virality_reasons"
+        "id, start_time, end_time, score, category, hook_line, hook_title, moral_summary, reason, virality_reasons, preview_status"
       );
 
     if (insertError || !insertedClips) {
@@ -127,22 +181,51 @@ export async function runClipSelectionForJob(
       );
     }
 
-    // 5. Transition job to 'rendering' (ready for Python FFmpeg worker)
+    const previewsQueued = insertedClips.filter(
+      (c) => c.preview_status === "queued"
+    ).length;
+
+    // 5. Transition job status
+    const hasUploadedSourceFile = Boolean(project.storage_path);
+    const nextStatus: "rendering_previews" | "awaiting_selection" | "rendering" =
+      !usePreviewWorkflow
+        ? "rendering"
+        : hasUploadedSourceFile && previewsQueued > 0
+          ? "rendering_previews"
+          : "awaiting_selection";
+
+    const nextProgress =
+      nextStatus === "awaiting_selection"
+        ? 100
+        : nextStatus === "rendering_previews"
+          ? 70
+          : 60;
+
     await supabase
       .from("jobs")
       .update({
-        status: "rendering",
-        progress: 60,
+        status: nextStatus,
+        progress: nextProgress,
         error_message: null,
       })
       .eq("id", job.id);
 
+    const shortfallMessage =
+      insertedClips.length < job.clips_requested
+        ? `Found ${insertedClips.length} strong moments (you asked for ${job.clips_requested})`
+        : null;
+
     return {
       jobId: job.id,
       projectId: job.project_id,
-      status: "rendering",
+      status: nextStatus,
+      clipsRequested: job.clips_requested,
       clipsSaved: insertedClips.length,
-      clips: insertedClips as Array<SelectedClip & { id: string }>,
+      previewsQueued,
+      shortfallMessage,
+      clips: insertedClips as Array<
+        SelectedClip & { id: string; preview_status: string }
+      >,
       meta: selection.meta,
     };
   } catch (err) {

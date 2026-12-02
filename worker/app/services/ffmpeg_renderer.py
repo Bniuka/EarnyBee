@@ -94,6 +94,40 @@ def extract_audio_for_whisper(
     return output_audio_path
 
 
+def _write_watermark_ass(
+    output_path: Path,
+    text: str,
+    play_res_x: int,
+    play_res_y: int,
+    duration: float,
+) -> Path:
+    """
+    Creates a lightweight ASS overlay for free/preview watermarks.
+    Uses libass (`ass=`) so it works on every FFmpeg build without requiring drawtext/freetype.
+    """
+    hours = int(duration // 3600)
+    minutes = int((duration % 3600) // 60)
+    seconds = duration % 60
+    end_ts = f"{hours}:{minutes:02d}:{seconds:05.2f}"
+    font_size = max(24, int(play_res_x * 0.045))
+    safe_text = text.replace("{", "").replace("}", "")
+    ass_content = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {play_res_x}
+PlayResY: {play_res_y}
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Watermark,Arial,{font_size},&H80FFFFFF,&H80FFFFFF,&H90000000,&H00000000,1,0,0,0,100,100,2,0,1,2,0,9,24,28,36,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 9,0:00:00.00,{end_ts},Watermark,,0,0,0,,{safe_text}
+"""
+    output_path.write_text(ass_content, encoding="utf-8")
+    return output_path
+
+
 def render_vertical_clip(
     source_video: Path,
     start_time: float,
@@ -104,35 +138,57 @@ def render_vertical_clip(
     output_thumbnail_path: Path,
     settings: Settings,
     audio_bundle: Optional[ClipAudioBundle] = None,
+    output_width: Optional[int] = None,
+    output_height: Optional[int] = None,
+    ffmpeg_preset: Optional[str] = None,
+    ffmpeg_crf: Optional[int] = None,
+    watermark_text: Optional[str] = None,
+    enable_audio_fx: bool = True,
 ) -> RenderedClipArtifacts:
     """
-    Cuts [start_time, end_time], reframes to 9:16 (1080x1920) with speaker focus,
-    burns in animated Hook Banner + word-by-word ASS captions, mixes broadcast-leveled
-    voice with sidechain-ducked category background music + hook pop/whoosh SFX,
+    Cuts [start_time, end_time], reframes to 9:16 at the requested resolution
+    (preview 540x960, 720p 720x1280, or 1080p 1080x1920), optionally burns in
+    animated captions + watermark, optionally mixes ducked category music/SFX,
     encodes H.264/AAC MP4, and generates a crisp JPEG thumbnail.
     """
     ffmpeg = resolve_ffmpeg_binary(settings)
     duration = max(0.5, end_time - start_time)
+    target_w = output_width or settings.output_width
+    target_h = output_height or settings.output_height
+    preset = ffmpeg_preset or settings.ffmpeg_preset
+    crf = ffmpeg_crf if ffmpeg_crf is not None else settings.ffmpeg_crf
     output_video_path.parent.mkdir(parents=True, exist_ok=True)
     output_thumbnail_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Video filter chain: speaker-focused 9:16 crop -> exact 1080x1920 scale -> animated ASS burn-in
+    # Video filter chain: speaker-focused 9:16 crop -> target scale -> captions -> optional watermark
     vf_parts = [
         reframe_plan.to_ffmpeg_crop_filter(),
-        f"scale={settings.output_width}:{settings.output_height}:flags=lanczos",
+        f"scale={target_w}:{target_h}:flags=lanczos",
         "setsar=1",
     ]
     if ass_subtitle_path is not None and ass_subtitle_path.exists():
         escaped_ass = _escape_ffmpeg_filter_path(ass_subtitle_path)
         vf_parts.append(f"ass='{escaped_ass}'")
 
+    if watermark_text:
+        wm_ass_path = output_video_path.with_suffix(".wm.ass")
+        _write_watermark_ass(wm_ass_path, watermark_text, target_w, target_h, duration + 1.0)
+        escaped_wm = _escape_ffmpeg_filter_path(wm_ass_path)
+        vf_parts.append(f"ass='{escaped_wm}'")
+
     vf_chain = ",".join(vf_parts)
 
     has_music = bool(
-        audio_bundle and audio_bundle.music_path and audio_bundle.music_path.exists()
+        enable_audio_fx
+        and audio_bundle
+        and audio_bundle.music_path
+        and audio_bundle.music_path.exists()
     )
     has_sfx = bool(
-        audio_bundle and audio_bundle.hook_sfx_path and audio_bundle.hook_sfx_path.exists()
+        enable_audio_fx
+        and audio_bundle
+        and audio_bundle.hook_sfx_path
+        and audio_bundle.hook_sfx_path.exists()
     )
 
     # Build FFmpeg inputs
@@ -222,9 +278,9 @@ def render_vertical_clip(
         "-c:v",
         "libx264",
         "-preset",
-        settings.ffmpeg_preset,
+        preset,
         "-crf",
-        str(settings.ffmpeg_crf),
+        str(crf),
         "-pix_fmt",
         "yuv420p",
         "-c:a",

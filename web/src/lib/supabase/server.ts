@@ -19,6 +19,33 @@ function getSupabaseEnv() {
 }
 
 /**
+ * Creates a server-only service-role Supabase client that bypasses RLS and can
+ * invoke server-only credit ledger RPCs (`reserve_credits`, `consume_credits`,
+ * `refund_credits`, `grant_monthly_credits`, etc.).
+ *
+ * NEVER import or call this from client components.
+ */
+export function createServiceRoleSupabaseClient(): SupabaseClient {
+  const url =
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
+    process.env.SUPABASE_URL?.trim();
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+
+  if (!url || !serviceRoleKey) {
+    throw new Error(
+      "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY for server credit operations."
+    );
+  }
+
+  return createClient(url, serviceRoleKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
+
+/**
  * Creates a user-scoped Supabase server client that strictly enforces RLS.
  * Supports either:
  *  - Authorization: Bearer <jwt> header (for API / CLI / worker-triggered calls)

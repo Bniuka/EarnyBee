@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     ffmpeg_path: Optional[str] = None
     temp_work_dir: Optional[str] = None
 
+    # Phase 6 preview compute controls (cheap low-res watermarked previews)
+    max_previews_per_job: int = 5
+    preview_width: int = 540
+    preview_height: int = 960
+    preview_preset: str = "ultrafast"
+    preview_crf: int = 28
+
     # Storage buckets
     sources_bucket: str = "sources"
     clips_bucket: str = "clips"

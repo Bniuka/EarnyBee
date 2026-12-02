@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { z } from "zod";
+import type { ClipDurationSeconds, MomentType } from "@/lib/pricing";
 
 export const CLIP_CATEGORIES = [
   "exciting",
@@ -43,6 +44,10 @@ export interface SelectClipsOptions {
   durationSeconds?: number | null;
   videoTitle?: string | null;
   language?: string | null;
+  /** Target clip duration chosen by user (20s / 40s / 60s). */
+  targetDurationSeconds?: ClipDurationSeconds;
+  /** Moment focus filter — modifies ONLY the Gemini selection prompt. */
+  momentType?: MomentType;
   /** Override GEMINI_MODEL env variable. */
   model?: string;
 }
@@ -555,10 +560,44 @@ export async function selectClips(
   const formattedTranscript = formatTranscriptForPrompt(transcript);
   const candidateTarget = Math.min(clipsRequested * 2, 100);
 
+  const buildMomentTypeGuidance = (momentType?: MomentType): string | null => {
+    switch (momentType) {
+      case "exciting":
+        return "MOMENT FOCUS: Strongly prioritize high-energy, exciting, shocking, bold-claim, or dramatic reveal moments (`exciting` / `surprising`).";
+      case "life_lessons":
+        return "MOMENT FOCUS: Strongly prioritize wisdom, life lessons, mindset shifts, actionable frameworks, and memorable takeaways (`moral_lesson` / `insight`).";
+      case "emotional":
+        return "MOMENT FOCUS: Strongly prioritize heartfelt, vulnerable, inspiring, and deeply moving personal stories (`emotional` / `story`).";
+      case "funny":
+        return "MOMENT FOCUS: Strongly prioritize comedic stories, witty banter, sharp punchlines, and genuinely laugh-out-loud moments (`funny`).";
+      default:
+        return null;
+    }
+  };
+
+  const buildTargetDurationGuidance = (targetSeconds?: ClipDurationSeconds): string => {
+    switch (targetSeconds) {
+      case 20:
+        return "TARGET CLIP LENGTH: Aim for punchy ~20-second clips (ideal 20–28s; hard bounds 20–60s) ending cleanly on a sentence boundary.";
+      case 60:
+        return "TARGET CLIP LENGTH: Aim for deeper ~50–60-second storytelling clips (ideal 48–60s; hard bounds 20–60s) ending cleanly on a sentence boundary.";
+      case 40:
+      default:
+        return "TARGET CLIP LENGTH: Aim for ~35–45-second clips (ideal 32–48s; hard bounds 20–60s) ending cleanly on a sentence boundary.";
+    }
+  };
+
+  const momentFocusGuidance = buildMomentTypeGuidance(options.momentType);
+  const durationGuidance = buildTargetDurationGuidance(options.targetDurationSeconds);
+
   const videoContext = [
     options.videoTitle ? `Video Title: ${options.videoTitle}` : null,
-    options.language ? `Language: ${options.language}` : null,
+    options.language && options.language !== "auto"
+      ? `Language: ${options.language}`
+      : null,
     `Total Video Duration: ${videoDuration.toFixed(2)} seconds`,
+    durationGuidance,
+    momentFocusGuidance,
   ]
     .filter(Boolean)
     .join("\n");
@@ -650,8 +689,8 @@ Critically evaluate EVERY candidate and return the final top ${clipsRequested} c
 CRITICAL CHECKLIST FOR PASS 2:
 1. Eliminate any candidate that starts weak (no hook in first 3 seconds), needs missing prior context, cuts mid-sentence, or includes sponsor/intro/outro fluff.
 2. Eliminate ALL overlapping clips (every clip's start_time MUST be >= the previous clip's end_time) and remove near-duplicate ideas.
-3. Verify every start_time and end_time aligns with a clean sentence boundary in the transcript, falls strictly within [0, ${videoDuration.toFixed(2)}], and has length between ${MIN_CLIP_SECONDS} and ${MAX_CLIP_SECONDS} seconds (ideal 30-45s).
-4. Prefer mixing categories where quality allows, but NEVER include a weak clip just to hit ${clipsRequested}. Return up to ${clipsRequested} clips (fewer if needed).
+3. Verify every start_time and end_time aligns with a clean sentence boundary in the transcript, falls strictly within [0, ${videoDuration.toFixed(2)}], and has length between ${MIN_CLIP_SECONDS} and ${MAX_CLIP_SECONDS} seconds (${durationGuidance}).
+4. ${momentFocusGuidance ?? "Prefer mixing categories where quality allows, "}NEVER include a weak clip just to hit ${clipsRequested}. Return up to ${clipsRequested} clips (fewer if needed).
 5. Ensure hook_line matches the actual opening line of the clip, hook_title is punchy, moral_summary is a crisp one-line lesson (or null if purely comedic), and virality_reasons has 2-4 specific reasons.
 
 ${

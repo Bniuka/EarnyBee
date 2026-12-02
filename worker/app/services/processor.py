@@ -4,8 +4,9 @@ import logging
 import shutil
 import tempfile
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 
@@ -49,6 +50,42 @@ def _probe_video_duration_seconds(video_path: Path) -> float:
         cap.release()
 
 
+def _resolve_dimensions(resolution: str, settings: Settings) -> Tuple[int, int]:
+    if resolution == "720p":
+        return (720, 1280)
+    if resolution == "1080p":
+        return (1080, 1920)
+    return (settings.output_width, settings.output_height)
+
+
+def _refund_remaining_reserved_clips(
+    repo: WorkerRepository,
+    job: Dict[str, Any],
+    reason: str,
+) -> None:
+    """Safety net: if an exporting job aborts unexpectedly, refund all still-reserved clips."""
+    reservation_id = job.get("export_reservation_id")
+    if not reservation_id:
+        return
+
+    try:
+        clips = repo.get_clips_for_job(str(job["id"]))
+        for clip in clips:
+            if clip.get("credit_status") == "reserved":
+                amount = float(clip.get("export_credits") or 0.0)
+                if amount > 0:
+                    clip_id = str(clip["id"])
+                    repo.refund_clip_credits(
+                        str(reservation_id),
+                        clip_id,
+                        amount,
+                        note=f"Automatic refund on job abort: {reason[:120]}",
+                    )
+                    repo.update_clip(clip_id, status="failed", credit_status="refunded")
+    except Exception as refund_exc:
+        logger.exception("Failed safety-net refund for job %s: %s", job.get("id"), refund_exc)
+
+
 def process_job(
     repo: WorkerRepository,
     settings: Settings,
@@ -56,12 +93,15 @@ def process_job(
 ) -> JobProcessSummary:
     """
     Processes a single Clipper job cleanly inside an isolated temp directory:
-      - Enforces `projects.rights_confirmed == True` (Rule 6)
+      - Enforces `projects.rights_confirmed == True`
       - Downloads source media from private `sources` bucket
-      - If status == 'transcribing': runs Groq/Whisper for word-level timestamps & advances to 'analyzing'
-      - If status == 'rendering': reframes each clip to 9:16 with face focus, burns animated word-by-word
-        ASS captions, uploads MP4 + JPEG thumbnail to `clips` bucket, updates progress/status,
-        and records `usage_events` + decrements credits.
+      - Branch A (`transcribing`): Groq/Whisper word-level transcription -> 'analyzing'
+      - Branch B1 (`rendering_previews`): cheap low-res watermarked previews (no premium
+        effects, capped to `settings.max_previews_per_job`) -> 'awaiting_selection'
+      - Branch B2 (`exporting` / legacy `rendering`): renders chosen clips at exact
+        style (`normal` vs `premium`), resolution (`720p` vs `1080p`), and watermark flag.
+        Atomically consumes credits per clip on success (and sets 24h free re-render
+        window) or automatically refunds credits once per clip on failure.
     """
     job_id = str(job["id"])
     project_id = str(job["project_id"])
@@ -71,18 +111,23 @@ def process_job(
     project = repo.get_project(project_id)
     if not project:
         msg = f"Project {project_id} not found."
+        if job_status == "exporting":
+            _refund_remaining_reserved_clips(repo, job, msg)
         repo.update_job(job_id, status="failed", error_message=msg)
         return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
-    # Rule 6: enforce rights confirmation on the worker before touching any video
     if not project.get("rights_confirmed"):
         msg = "Content rights confirmation is required before processing video files."
+        if job_status == "exporting":
+            _refund_remaining_reserved_clips(repo, job, msg)
         repo.update_job(job_id, status="failed", error_message=msg)
         return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
     source_type = str(project.get("source_type") or "")
     if source_type not in ALLOWED_SOURCE_TYPES:
         msg = f"Unsupported source_type '{source_type}'. Only YouTube, Google Drive, and direct video uploads are allowed."
+        if job_status == "exporting":
+            _refund_remaining_reserved_clips(repo, job, msg)
         repo.update_job(job_id, status="failed", error_message=msg)
         return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
@@ -92,12 +137,16 @@ def process_job(
             "No source video file is uploaded in the 'sources' bucket for this project. "
             "Upload the video file you own or have rights to before rendering."
         )
+        if job_status == "exporting":
+            _refund_remaining_reserved_clips(repo, job, msg)
         repo.update_job(job_id, status="failed", error_message=msg)
         return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
     ext = Path(str(storage_path)).suffix.lower() or ".mp4"
     if ext not in ALLOWED_VIDEO_EXTENSIONS:
         msg = f"Unsupported video file extension '{ext}'. Allowed formats: MP4, MOV, WebM, MKV."
+        if job_status == "exporting":
+            _refund_remaining_reserved_clips(repo, job, msg)
         repo.update_job(job_id, status="failed", error_message=msg)
         return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
@@ -108,10 +157,9 @@ def process_job(
     try:
         local_source = work_dir / f"source{ext}"
 
-        logger.info("Job %s: downloading source %s", job_id, storage_path)
+        logger.info("Job %s (%s): downloading source %s", job_id, job_status, storage_path)
         repo.download_source_video(str(storage_path), local_source)
 
-        # Measure real video duration via OpenCV and enforce 10-minute cap on normal direct uploads
         probed_duration = _probe_video_duration_seconds(local_source)
         duration_seconds = (
             probed_duration
@@ -127,6 +175,8 @@ def process_job(
                 "Normal video uploads are limited to 10 minutes maximum. "
                 "For longer videos, please use a YouTube link or pick from Google Drive."
             )
+            if job_status == "exporting":
+                _refund_remaining_reserved_clips(repo, job, msg)
             repo.update_job(job_id, status="failed", error_message=msg)
             return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
@@ -134,7 +184,7 @@ def process_job(
             repo.update_project_duration(project_id, int(round(duration_seconds)))
 
         # ------------------------------------------------------------------
-        # BRANCH A: Whisper / Groq Transcription (no YouTube captions)
+        # BRANCH A: Whisper / Groq Transcription
         # ------------------------------------------------------------------
         if job_status == "transcribing":
             repo.update_job(job_id, status="transcribing", progress=25)
@@ -151,11 +201,6 @@ def process_job(
                 progress=30,
                 needs_whisper_transcription=False,
             )
-            logger.info(
-                "Job %s: Whisper/Groq transcribed %d segments -> status='analyzing'",
-                job_id,
-                len(segments),
-            )
             return JobProcessSummary(
                 job_id=job_id,
                 project_id=project_id,
@@ -164,11 +209,95 @@ def process_job(
             )
 
         # ------------------------------------------------------------------
-        # BRANCH B: Render 9:16 Captioned Vertical Clips
+        # BRANCH B1: Cheap Low-Res Watermarked Previews (Phase 6 Step 6)
         # ------------------------------------------------------------------
-        clips = repo.get_clips_for_job(job_id)
+        if job_status == "rendering_previews":
+            all_clips = repo.get_clips_for_job(job_id)
+            preview_candidates = [
+                c for c in all_clips if c.get("preview_status") == "queued"
+            ][: max(0, settings.max_previews_per_job)]
+
+            total_previews = len(preview_candidates)
+            rendered_previews = 0
+            failed_previews = 0
+
+            for idx, clip in enumerate(preview_candidates):
+                clip_id = str(clip["id"])
+                start_t = float(clip["start_time"])
+                end_t = float(clip["end_time"])
+
+                try:
+                    repo.update_clip(clip_id, preview_status="rendering")
+                    reframe_plan = compute_9x16_reframe_plan(
+                        video_path=local_source,
+                        start_time=start_t,
+                        end_time=end_t,
+                    )
+
+                    local_mp4 = work_dir / f"preview_{clip_id}.mp4"
+                    local_jpg = work_dir / f"preview_{clip_id}.jpg"
+                    render_vertical_clip(
+                        source_video=local_source,
+                        start_time=start_t,
+                        end_time=end_t,
+                        reframe_plan=reframe_plan,
+                        ass_subtitle_path=None,  # No premium captions/effects on previews
+                        output_video_path=local_mp4,
+                        output_thumbnail_path=local_jpg,
+                        settings=settings,
+                        audio_bundle=None,  # No music/SFX on previews
+                        output_width=settings.preview_width,
+                        output_height=settings.preview_height,
+                        ffmpeg_preset=settings.preview_preset,
+                        ffmpeg_crf=settings.preview_crf,
+                        watermark_text="CLIPPER PREVIEW",
+                        enable_audio_fx=False,
+                    )
+
+                    remote_preview = f"{user_id}/{project_id}/previews/{clip_id}.mp4"
+                    remote_thumb = f"{user_id}/{project_id}/previews/{clip_id}.jpg"
+                    repo.upload_clip_artifact(local_mp4, remote_preview, "video/mp4")
+                    repo.upload_clip_artifact(local_jpg, remote_thumb, "image/jpeg")
+
+                    repo.update_clip(
+                        clip_id,
+                        preview_status="done",
+                        preview_storage_path=remote_preview,
+                        thumbnail_path=remote_thumb,
+                    )
+                    rendered_previews += 1
+                except Exception as prev_exc:
+                    failed_previews += 1
+                    logger.exception("Job %s: preview %s failed: %s", job_id, clip_id, prev_exc)
+                    repo.update_clip(clip_id, preview_status="failed")
+
+                if total_previews > 0:
+                    pct = 72 + int(((idx + 1) / total_previews) * 26)
+                    repo.update_job(job_id, progress=min(98, pct))
+
+            repo.update_job(job_id, status="awaiting_selection", progress=100)
+            return JobProcessSummary(
+                job_id=job_id,
+                project_id=project_id,
+                final_status="awaiting_selection",
+                clips_rendered=rendered_previews,
+                clips_failed=failed_previews,
+                detail=f"Rendered {rendered_previews}/{total_previews} low-res previews",
+            )
+
+        # ------------------------------------------------------------------
+        # BRANCH B2: Final Export (`exporting`) or Legacy `rendering`
+        # ------------------------------------------------------------------
+        is_phase6_export = job_status == "exporting"
+        all_clips = repo.get_clips_for_job(job_id)
+        clips = (
+            [c for c in all_clips if bool(c.get("selected_for_export"))]
+            if is_phase6_export
+            else all_clips
+        )
+
         if not clips:
-            msg = "No clips found for rendering job. Run clip selection first."
+            msg = "No selected clips found for rendering job."
             repo.update_job(job_id, status="failed", error_message=msg)
             return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
@@ -179,11 +308,16 @@ def process_job(
         clip_errors: List[str] = []
 
         music_enabled = bool(project.get("music_enabled", True))
-        sfx_enabled = False  # Text pop-up sound effects disabled by preference
+        sfx_enabled = False
         hook_banner_enabled = bool(project.get("hook_banner_enabled", True))
         project_caption_style = str(project.get("caption_style") or "default")
+        export_reservation_id = job.get("export_reservation_id")
 
-        repo.update_job(job_id, status="rendering", progress=62)
+        repo.update_job(
+            job_id,
+            status="exporting" if is_phase6_export else "rendering",
+            progress=20 if is_phase6_export else 62,
+        )
 
         for idx, clip in enumerate(clips):
             clip_id = str(clip["id"])
@@ -193,22 +327,33 @@ def process_job(
 
             start_t = float(clip["start_time"])
             end_t = float(clip["end_time"])
-            clip_style = str(clip.get("caption_style") or "")
+            clip_render_style = str(clip.get("clip_style") or job.get("clip_style") or "premium")
+            is_premium = clip_render_style == "premium"
+            clip_resolution = str(clip.get("resolution") or job.get("resolution") or "720p")
+            target_w, target_h = _resolve_dimensions(clip_resolution, settings)
+            is_watermarked = bool(clip.get("watermarked", job.get("watermarked", False)))
+            watermark_text = "CLIPPER" if is_watermarked else None
+
+            clip_caption_override = str(clip.get("caption_style") or "")
             caption_style = (
-                clip_style
-                if clip_style and clip_style != "default"
+                clip_caption_override
+                if clip_caption_override and clip_caption_override != "default"
                 else project_caption_style
             )
             clip_category = clip.get("category")
             clip_hook_title = clip.get("hook_title")
+            clip_export_credits = float(clip.get("export_credits") or 0.0)
+            clip_credit_status = str(clip.get("credit_status") or "none")
 
             logger.info(
-                "Job %s: rendering clip %d/%d (%s) cat=%s [%.2fs - %.2fs]",
+                "Job %s: exporting clip %d/%d (%s) style=%s res=%s wm=%s [%.2fs - %.2fs]",
                 job_id,
                 idx + 1,
                 total_clips,
                 clip_id,
-                clip_category,
+                clip_render_style,
+                clip_resolution,
+                is_watermarked,
                 start_t,
                 end_t,
             )
@@ -216,36 +361,37 @@ def process_job(
             try:
                 repo.update_clip(clip_id, status="rendering")
 
-                # 1. Compute speaker/face-focused 9:16 crop plan
                 reframe_plan = compute_9x16_reframe_plan(
                     video_path=local_source,
                     start_time=start_t,
                     end_time=end_t,
                 )
 
-                # 2. Build animated Hook Banner + Category Badge + word-by-word ASS subtitles
-                ass_path = work_dir / f"{clip_id}.ass"
-                generate_animated_ass_subtitles(
-                    segments=transcript_segments,
-                    clip_start=start_t,
-                    clip_end=end_t,
-                    output_path=ass_path,
-                    caption_style=caption_style,
-                    play_res_x=settings.output_width,
-                    play_res_y=settings.output_height,
-                    hook_title=str(clip_hook_title) if clip_hook_title else None,
-                    category=str(clip_category) if clip_category else None,
-                    hook_banner_enabled=hook_banner_enabled,
-                )
+                ass_path: Optional[Path] = None
+                audio_bundle = None
 
-                # 3. Resolve copyright-free category background music & hook SFX
-                audio_bundle = resolve_clip_audio_bundle(
-                    category=str(clip_category) if clip_category else None,
-                    music_enabled=music_enabled,
-                    sfx_enabled=sfx_enabled,
-                )
+                # Normal style = video clip only (no text, no sound design)
+                # Premium style = animated captions, hook banner, category background music
+                if is_premium:
+                    ass_path = work_dir / f"{clip_id}.ass"
+                    generate_animated_ass_subtitles(
+                        segments=transcript_segments,
+                        clip_start=start_t,
+                        clip_end=end_t,
+                        output_path=ass_path,
+                        caption_style=caption_style,
+                        play_res_x=target_w,
+                        play_res_y=target_h,
+                        hook_title=str(clip_hook_title) if clip_hook_title else None,
+                        category=str(clip_category) if clip_category else None,
+                        hook_banner_enabled=hook_banner_enabled,
+                    )
+                    audio_bundle = resolve_clip_audio_bundle(
+                        category=str(clip_category) if clip_category else None,
+                        music_enabled=music_enabled,
+                        sfx_enabled=sfx_enabled,
+                    )
 
-                # 4. Cut, reframe 9:16, burn captions + hook banner, duck music & mix SFX -> MP4 + thumbnail
                 local_mp4 = work_dir / f"{clip_id}.mp4"
                 local_jpg = work_dir / f"{clip_id}.jpg"
                 render_vertical_clip(
@@ -258,30 +404,79 @@ def process_job(
                     output_thumbnail_path=local_jpg,
                     settings=settings,
                     audio_bundle=audio_bundle,
+                    output_width=target_w,
+                    output_height=target_h,
+                    watermark_text=watermark_text,
+                    enable_audio_fx=is_premium,
                 )
 
-                # 4. Upload to private `clips` bucket inside user's RLS folder: {user_id}/...
                 remote_mp4 = f"{user_id}/{project_id}/{clip_id}.mp4"
                 remote_jpg = f"{user_id}/{project_id}/{clip_id}.jpg"
                 repo.upload_clip_artifact(local_mp4, remote_mp4, "video/mp4")
                 repo.upload_clip_artifact(local_jpg, remote_jpg, "image/jpeg")
 
-                # 5. Update clip row -> done
+                # Phase 6 Step 7: Atomically consume credits per clip as each finishes successfully
+                now_utc = datetime.now(timezone.utc)
+                free_until_iso = (now_utc + timedelta(hours=24)).isoformat()
+                next_credit_status = clip_credit_status
+
+                if (
+                    is_phase6_export
+                    and export_reservation_id
+                    and clip_credit_status == "reserved"
+                    and clip_export_credits > 0
+                ):
+                    repo.consume_clip_credits(
+                        str(export_reservation_id),
+                        clip_id,
+                        clip_export_credits,
+                        note=f"Exported {clip_render_style} {clip_resolution} clip ({clip_id[:8]})",
+                    )
+                    next_credit_status = "consumed"
+
                 repo.update_clip(
                     clip_id,
                     status="done",
                     storage_path=remote_mp4,
                     thumbnail_path=remote_jpg,
+                    credit_status=next_credit_status if is_phase6_export else None,
+                    exported_at=now_utc.isoformat() if is_phase6_export else None,
+                    free_rerender_until=free_until_iso if is_phase6_export else None,
                 )
                 rendered_count += 1
             except Exception as clip_exc:
                 failed_count += 1
                 logger.exception("Job %s: clip %s failed: %s", job_id, clip_id, clip_exc)
                 clip_errors.append(f"{clip_id}: {clip_exc}")
-                repo.update_clip(clip_id, status="failed")
 
-            # Smooth progress update between 62% and 96%
-            pct = 62 + int(((idx + 1) / total_clips) * 34)
+                # Phase 6 Step 7: Automatically refund credits for failed clip (exactly once)
+                next_credit_status = clip_credit_status
+                if (
+                    is_phase6_export
+                    and export_reservation_id
+                    and clip_credit_status == "reserved"
+                    and clip_export_credits > 0
+                ):
+                    try:
+                        repo.refund_clip_credits(
+                            str(export_reservation_id),
+                            clip_id,
+                            clip_export_credits,
+                            note=f"Automatic refund: clip {clip_id[:8]} failed to render",
+                        )
+                        next_credit_status = "refunded"
+                    except Exception as ref_exc:
+                        logger.exception("Failed refund for clip %s: %s", clip_id, ref_exc)
+
+                repo.update_clip(
+                    clip_id,
+                    status="failed",
+                    credit_status=next_credit_status if is_phase6_export else None,
+                )
+
+            base_pct = 20 if is_phase6_export else 62
+            span_pct = 76 if is_phase6_export else 34
+            pct = base_pct + int(((idx + 1) / total_clips) * span_pct)
             repo.update_job(job_id, progress=min(96, pct))
 
         if rendered_count == 0:
@@ -296,21 +491,14 @@ def process_job(
                 detail=msg,
             )
 
-        # Record usage_events & deduct user credits based on processed source duration
-        billable_seconds = duration_seconds if duration_seconds > 0 else sum(
-            max(0.0, float(c["end_time"]) - float(c["start_time"])) for c in clips
-        )
-        minutes_used = repo.record_usage_event(user_id, job_id, billable_seconds)
+        minutes_used = 0
+        if not is_phase6_export:
+            billable_seconds = duration_seconds if duration_seconds > 0 else sum(
+                max(0.0, float(c["end_time"]) - float(c["start_time"])) for c in clips
+            )
+            minutes_used = repo.record_usage_event(user_id, job_id, billable_seconds)
 
-        # Mark job complete!
         repo.update_job(job_id, status="done", progress=100)
-        logger.info(
-            "Job %s complete: %d/%d clips rendered, %d min billed.",
-            job_id,
-            rendered_count,
-            total_clips,
-            minutes_used,
-        )
         return JobProcessSummary(
             job_id=job_id,
             project_id=project_id,
@@ -318,11 +506,13 @@ def process_job(
             clips_rendered=rendered_count,
             clips_failed=failed_count,
             minutes_used=minutes_used,
-            detail=f"Rendered {rendered_count}/{total_clips} clips",
+            detail=f"Exported {rendered_count}/{total_clips} clips ({failed_count} failed & refunded)",
         )
 
     except Exception as exc:
         logger.exception("Job %s failed unexpectedly: %s", job_id, exc)
+        if job_status == "exporting":
+            _refund_remaining_reserved_clips(repo, job, str(exc))
         repo.update_job(job_id, status="failed", error_message=str(exc)[:500])
         return JobProcessSummary(
             job_id=job_id,
