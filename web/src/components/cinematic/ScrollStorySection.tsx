@@ -1,8 +1,6 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import gsap from "gsap";
-import { ScrollTrigger } from "gsap/ScrollTrigger";
 import {
   Clapperboard,
   FileText,
@@ -11,8 +9,6 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-
-gsap.registerPlugin(ScrollTrigger);
 
 const STORY_STEPS = [
   {
@@ -93,48 +89,43 @@ const STORY_STEPS = [
 ] as const;
 
 /**
- * GSAP + ScrollTrigger Pinned Scroll Storytelling section.
- * Pins smoothly on desktop viewports while cycling through the 5 EarnyBee stages;
- * falls back cleanly to click-interactive cards on mobile and reduced-motion.
+ * Crisp 60fps Scroll Storytelling section using native IntersectionObserver +
+ * CSS sticky monitor (zero JS scroll hijacking, instant wheel responsiveness).
  */
 export function ScrollStorySection() {
-  const sectionRef = useRef<HTMLDivElement | null>(null);
+  const stepRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [activeIndex, setActiveIndex] = useState(0);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    if (window.innerWidth < 1024) return;
+    if (typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const idx = Number(
+              (entry.target as HTMLElement).dataset.stepIndex
+            );
+            if (Number.isInteger(idx)) {
+              setActiveIndex(idx);
+            }
+          }
+        }
+      },
+      { rootMargin: "-35% 0px -45% 0px", threshold: 0.2 }
+    );
 
-    const el = sectionRef.current;
-    if (!el) return;
-
-    const ctx = gsap.context(() => {
-      ScrollTrigger.create({
-        trigger: el,
-        start: "top top+=88",
-        end: "+=1700",
-        pin: true,
-        scrub: 0.4,
-        onUpdate: (self) => {
-          const nextIdx = Math.min(
-            STORY_STEPS.length - 1,
-            Math.floor(self.progress * STORY_STEPS.length)
-          );
-          setActiveIndex(nextIdx);
-        },
-      });
-    }, sectionRef);
-
-    return () => ctx.revert();
+    for (const el of stepRefs.current) {
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
   }, []);
 
   const current = STORY_STEPS[activeIndex] ?? STORY_STEPS[0];
   const ActiveIcon = current.icon;
 
   return (
-    <section id="how-it-works" className="relative py-24 sm:py-32">
-      <div ref={sectionRef} className="mx-auto max-w-6xl px-4 sm:px-6">
+    <section id="how-it-works" className="relative py-24 sm:py-28">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6">
         <div className="mb-10 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div>
             <Badge variant="violet">How EarnyBee Works</Badge>
@@ -149,8 +140,8 @@ export function ScrollStorySection() {
           </p>
         </div>
 
-        <div className="grid items-stretch gap-6 lg:grid-cols-[1.05fr_1fr]">
-          {/* Left: 5-step interactive progression rail */}
+        <div className="grid items-start gap-6 lg:grid-cols-[1.05fr_1fr]">
+          {/* Left: 5-step progression rail */}
           <div className="space-y-3">
             {STORY_STEPS.map((step, idx) => {
               const Icon = step.icon;
@@ -158,23 +149,33 @@ export function ScrollStorySection() {
               return (
                 <button
                   key={step.num}
+                  ref={(el) => {
+                    stepRefs.current[idx] = el;
+                  }}
+                  data-step-index={idx}
                   type="button"
                   onClick={() => setActiveIndex(idx)}
                   className={`flex w-full items-start gap-4 rounded-2xl border p-4 text-left transition-all duration-300 ${
                     active
-                      ? "studio-card-highlight scale-[1.01]"
-                      : "border-white/[0.07] bg-white/[0.02] opacity-70 hover:border-white/15 hover:opacity-100"
+                      ? "studio-card-highlight"
+                      : "border-white/[0.07] bg-white/[0.02] opacity-75 hover:border-white/15 hover:opacity-100"
                   }`}
                 >
                   <div
                     className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border text-white transition"
                     style={{
-                      borderColor: active ? `${step.accent}88` : "rgba(255,255,255,0.1)",
-                      backgroundColor: active ? `${step.accent}24` : "rgba(255,255,255,0.03)",
-                      boxShadow: active ? `0 0 22px ${step.accent}44` : "none",
+                      borderColor: active
+                        ? `${step.accent}88`
+                        : "rgba(255,255,255,0.1)",
+                      backgroundColor: active
+                        ? `${step.accent}24`
+                        : "rgba(255,255,255,0.03)",
                     }}
                   >
-                    <Icon className="h-4 w-4" style={{ color: active ? step.accent : "#94A3B8" }} />
+                    <Icon
+                      className="h-4 w-4"
+                      style={{ color: active ? step.accent : "#94A3B8" }}
+                    />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
@@ -191,81 +192,87 @@ export function ScrollStorySection() {
                     <h3 className="mt-0.5 font-display text-base font-semibold text-white">
                       {step.title}
                     </h3>
-                    {active && (
-                      <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
-                        {step.description}
-                      </p>
-                    )}
+                    <p
+                      className={`mt-1.5 text-xs leading-relaxed transition-colors ${
+                        active ? "text-zinc-300" : "text-zinc-500"
+                      }`}
+                    >
+                      {step.description}
+                    </p>
                   </div>
                 </button>
               );
             })}
           </div>
 
-          {/* Right: Transforming Futuristic Studio Monitor */}
-          <div className="gradient-border-box">
-            <div className="relative flex h-full min-h-[380px] flex-col justify-between overflow-hidden rounded-[calc(1.125rem-1.5px)] bg-[#080a12] p-6 sm:p-8">
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute -top-24 -right-24 h-64 w-64 rounded-full blur-[90px] transition-colors duration-500"
-                style={{ backgroundColor: `${current.accent}35` }}
-              />
+          {/* Right: Sticky Futuristic Studio Monitor */}
+          <div className="lg:sticky lg:top-24">
+            <div className="gradient-border-box">
+              <div className="relative flex min-h-[380px] flex-col justify-between overflow-hidden rounded-[calc(1.125rem-1.5px)] bg-[#080a12] p-6 sm:p-8">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-24 -right-24 h-72 w-72 rounded-full transition-colors duration-500"
+                  style={{
+                    background: `radial-gradient(circle, ${current.accent}35 0%, transparent 70%)`,
+                  }}
+                />
 
-              <div className="relative z-10 flex items-center justify-between border-b border-white/10 pb-4">
-                <div className="flex items-center gap-2.5">
-                  <span
-                    className="flex h-8 w-8 items-center justify-center rounded-lg"
-                    style={{
-                      backgroundColor: `${current.accent}22`,
-                      color: current.accent,
-                    }}
-                  >
-                    <ActiveIcon className="h-4 w-4" />
+                <div className="relative z-10 flex items-center justify-between border-b border-white/10 pb-4">
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className="flex h-8 w-8 items-center justify-center rounded-lg"
+                      style={{
+                        backgroundColor: `${current.accent}22`,
+                        color: current.accent,
+                      }}
+                    >
+                      <ActiveIcon className="h-4 w-4" />
+                    </span>
+                    <div>
+                      <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-zinc-400">
+                        STAGE {current.num} / 05
+                      </p>
+                      <p className="font-mono text-xs font-semibold text-white">
+                        {current.visualTitle}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 font-mono text-[10px] text-zinc-300">
+                    60FPS STUDIO
                   </span>
-                  <div>
-                    <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-zinc-400">
-                      STAGE {current.num} / 05
-                    </p>
-                    <p className="font-mono text-xs font-semibold text-white">
-                      {current.visualTitle}
-                    </p>
-                  </div>
                 </div>
-                <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 font-mono text-[10px] text-zinc-300">
-                  60FPS STUDIO
-                </span>
-              </div>
 
-              {/* Animated stage telemetry */}
-              <div className="relative z-10 my-6 space-y-3">
-                {current.visualLines.map((line, i) => (
-                  <div
-                    key={`${current.num}-${i}`}
-                    className="rounded-xl border border-white/10 bg-black/55 px-4 py-3 font-mono text-xs text-zinc-200 shadow-inner"
-                    style={{
-                      borderLeftWidth: "3px",
-                      borderLeftColor: current.accent,
-                    }}
-                  >
-                    {line}
-                  </div>
-                ))}
-              </div>
-
-              {/* Progress bar across 5 stages */}
-              <div className="relative z-10">
-                <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
-                  <span>PIPELINE PROGRESS</span>
-                  <span>{Math.round(((activeIndex + 1) / STORY_STEPS.length) * 100)}%</span>
+                <div className="relative z-10 my-6 space-y-3">
+                  {current.visualLines.map((line, i) => (
+                    <div
+                      key={`${current.num}-${i}`}
+                      className="rounded-xl border border-white/10 bg-black/55 px-4 py-3 font-mono text-xs text-zinc-200 shadow-inner"
+                      style={{
+                        borderLeftWidth: "3px",
+                        borderLeftColor: current.accent,
+                      }}
+                    >
+                      {line}
+                    </div>
+                  ))}
                 </div>
-                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
-                  <div
-                    className="h-full rounded-full transition-all duration-500"
-                    style={{
-                      width: `${((activeIndex + 1) / STORY_STEPS.length) * 100}%`,
-                      background: `linear-gradient(90deg, #7C3AED, ${current.accent})`,
-                    }}
-                  />
+
+                <div className="relative z-10">
+                  <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
+                    <span>PIPELINE PROGRESS</span>
+                    <span>
+                      {Math.round(((activeIndex + 1) / STORY_STEPS.length) * 100)}%
+                    </span>
+                  </div>
+                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className="h-full rounded-full transition-all duration-500"
+                      style={{
+                        width: `${((activeIndex + 1) / STORY_STEPS.length) * 100}%`,
+                        background: `linear-gradient(90deg, #7C3AED, ${current.accent})`,
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
             </div>

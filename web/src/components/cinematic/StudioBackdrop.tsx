@@ -12,11 +12,10 @@ interface StudioBackdropProps {
 }
 
 /**
- * Signature EarnyBee film-studio atmosphere:
- *  - Near-black #05060A canvas
- *  - Faint 48px NLE studio grid
- *  - 3 large blurred neon orbs (violet, magenta, cyan) that slowly drift
- *  - Subtle film grain texture + optional lazy-loaded hero particle field
+ * GPU-optimized EarnyBee film-studio atmosphere:
+ * Uses pure radial-gradient orbs (visually identical to blur-[140px] with
+ * zero expensive Gaussian blur passes) + faint 48px NLE grid + optional
+ * viewport-aware particle canvas.
  */
 export function StudioBackdrop({ showParticles = false }: StudioBackdropProps) {
   return (
@@ -27,18 +26,39 @@ export function StudioBackdrop({ showParticles = false }: StudioBackdropProps) {
       {/* Faint precision NLE grid */}
       <div className="studio-grid absolute inset-0 opacity-90" />
 
-      {/* Drifting neon studio light orbs */}
-      <div className="animate-orb-a absolute -top-40 -left-32 h-[540px] w-[540px] rounded-full bg-[#7C3AED]/22 blur-[140px]" />
-      <div className="animate-orb-b absolute top-16 -right-40 h-[480px] w-[480px] rounded-full bg-[#EC4899]/16 blur-[140px]" />
-      <div className="animate-orb-c absolute bottom-[-180px] left-1/3 h-[520px] w-[520px] rounded-full bg-[#22D3EE]/12 blur-[150px]" />
+      {/* Zero-blur-cost radial gradient studio light orbs */}
+      <div
+        className="animate-orb-a absolute -top-48 -left-40 h-[760px] w-[760px] rounded-full will-change-transform"
+        style={{
+          background:
+            "radial-gradient(circle, rgba(124,58,237,0.22) 0%, rgba(124,58,237,0.06) 42%, transparent 70%)",
+        }}
+      />
+      <div
+        className="animate-orb-b absolute -top-12 -right-44 h-[700px] w-[700px] rounded-full will-change-transform"
+        style={{
+          background:
+            "radial-gradient(circle, rgba(236,72,153,0.17) 0%, rgba(236,72,153,0.05) 42%, transparent 70%)",
+        }}
+      />
+      <div
+        className="animate-orb-c absolute -bottom-56 left-1/3 h-[740px] w-[740px] rounded-full will-change-transform"
+        style={{
+          background:
+            "radial-gradient(circle, rgba(34,211,238,0.13) 0%, rgba(34,211,238,0.04) 44%, transparent 70%)",
+        }}
+      />
 
       {/* Subtle warm golden lens-flare leak matching EarnyBee amber */}
-      <div className="absolute top-[22%] left-1/2 h-[220px] w-[640px] -translate-x-1/2 rounded-full bg-[#F59E0B]/[0.06] blur-[120px]" />
+      <div
+        className="absolute top-[16%] left-1/2 h-[380px] w-[820px] -translate-x-1/2 rounded-full"
+        style={{
+          background:
+            "radial-gradient(ellipse, rgba(245,158,11,0.08) 0%, transparent 68%)",
+        }}
+      />
 
       {showParticles && <AmbientParticles />}
-
-      {/* Subtle film grain overlay */}
-      <div className="studio-film-grain absolute inset-0" />
     </div>
   );
 }

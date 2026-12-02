@@ -11,8 +11,9 @@ interface SpotlightCardProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 /**
- * Glassmorphism card with cursor-tracking neon radial spotlight and subtle
- * GPU-accelerated 3D tilt-on-hover (disabled on reduced-motion / touch).
+ * Zero-rerender Glassmorphism card with cursor-tracked radial spotlight
+ * and subtle 3D tilt updated directly via DOM refs + rAF (0 React state
+ * updates during pointer movement = locked 60fps).
  */
 export function SpotlightCard({
   children,
@@ -23,44 +24,58 @@ export function SpotlightCard({
   ...props
 }: SpotlightCardProps) {
   const reduced = useReducedMotion();
-  const ref = React.useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = React.useState({ x: 50, y: 50, active: false });
-  const [tilt, setTilt] = React.useState({ rx: 0, ry: 0 });
+  const cardRef = React.useRef<HTMLDivElement | null>(null);
+  const glowRef = React.useRef<HTMLDivElement | null>(null);
+  const rafRef = React.useRef<number>(0);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!ref.current) return;
-    const rect = ref.current.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
-    setCoords({ x: px, y: py, active: true });
+    const card = cardRef.current;
+    const glow = glowRef.current;
+    if (!card || !glow) return;
 
-    if (enableTilt && !reduced) {
-      const rx = ((py / rect.height) - 0.5) * -6;
-      const ry = ((px / rect.width) - 0.5) * 6;
-      setTilt({ rx, ry });
-    }
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    if (rafRef.current) return;
+
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = 0;
+      const rect = card.getBoundingClientRect();
+      const px = clientX - rect.left;
+      const py = clientY - rect.top;
+
+      glow.style.opacity = "1";
+      glow.style.background = `radial-gradient(340px circle at ${px}px ${py}px, ${spotlightColor}, transparent 68%)`;
+
+      if (enableTilt && !reduced) {
+        const rx = (py / rect.height - 0.5) * -5;
+        const ry = (px / rect.width - 0.5) * 5;
+        card.style.transition = "transform 100ms ease-out";
+        card.style.transform = `perspective(900px) rotateX(${rx}deg) rotateY(${ry}deg)`;
+      }
+    });
   };
 
   const handleMouseLeave = () => {
-    setCoords((c) => ({ ...c, active: false }));
-    setTilt({ rx: 0, ry: 0 });
+    if (rafRef.current) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    }
+    if (glowRef.current) {
+      glowRef.current.style.opacity = "0";
+    }
+    if (cardRef.current && enableTilt && !reduced) {
+      cardRef.current.style.transition =
+        "transform 360ms cubic-bezier(0.16, 1, 0.3, 1)";
+      cardRef.current.style.transform =
+        "perspective(900px) rotateX(0deg) rotateY(0deg)";
+    }
   };
 
   return (
     <div
-      ref={ref}
+      ref={cardRef}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
-      style={
-        enableTilt && !reduced
-          ? {
-              transform: `perspective(900px) rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
-              transition: coords.active
-                ? "transform 100ms ease-out"
-                : "transform 400ms cubic-bezier(0.16, 1, 0.3, 1)",
-            }
-          : undefined
-      }
       className={cn(
         highlight ? "studio-card-highlight" : "studio-card",
         "group relative overflow-hidden rounded-2xl p-6 transition-colors duration-300 hover:border-white/20",
@@ -68,14 +83,10 @@ export function SpotlightCard({
       )}
       {...props}
     >
-      {/* Cursor spotlight glow */}
       <div
+        ref={glowRef}
         aria-hidden="true"
-        className="pointer-events-none absolute -inset-px rounded-2xl transition-opacity duration-300"
-        style={{
-          opacity: coords.active ? 1 : 0,
-          background: `radial-gradient(360px circle at ${coords.x}px ${coords.y}px, ${spotlightColor}, transparent 68%)`,
-        }}
+        className="pointer-events-none absolute -inset-px rounded-2xl opacity-0 transition-opacity duration-300"
       />
       <div className="relative z-10">{children}</div>
     </div>
