@@ -268,16 +268,16 @@ export function HeroTimelineDemo() {
                   </div>
 
                   {/* Mini 9:16 Vertical Preview Frame */}
-                  <div className="relative mt-3 flex aspect-[16/10] flex-col justify-between overflow-hidden rounded-xl border border-white/10 bg-gradient-to-br from-[#151829] via-[#0b0d17] to-[#05060a] p-3">
+                  <div className="relative mt-3 flex min-h-[176px] flex-col justify-between gap-2.5 overflow-hidden rounded-xl border border-white/10 bg-gradient-to-br from-[#151829] via-[#0b0d17] to-[#05060a] p-3.5">
                     <div
                       aria-hidden="true"
                       className="pointer-events-none absolute -top-10 -right-10 h-28 w-28 rounded-full blur-2xl"
                       style={{ backgroundColor: `${clip.colorHex}33` }}
                     />
 
-                    <div className="relative z-10 flex items-center justify-between text-[10px]">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 font-mono text-zinc-300">
-                        <Sparkles className="h-2.5 w-2.5 text-amber-400" />
+                    <div className="relative z-10 flex items-center justify-between gap-2 text-[10px]">
+                      <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-black/60 px-2 py-0.5 font-mono text-zinc-300">
+                        <Sparkles className="h-2.5 w-2.5 shrink-0 text-amber-400" />
                         9:16 Face-Tracked
                       </span>
                       <span className="inline-flex items-center gap-1 font-mono text-zinc-400">

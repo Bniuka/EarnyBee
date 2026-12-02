@@ -230,25 +230,25 @@ export function EarnyBeeLanding() {
               <BrandLogo variant="full" size="md" />
             </Link>
 
-            <nav className="hidden items-center gap-7 text-sm font-medium text-zinc-300 md:flex">
-              <a href="#how-it-works" className="transition hover:text-white">
+            <nav className="hidden items-center gap-6 text-sm font-medium text-zinc-300 lg:flex">
+              <a href="#how-it-works" className="whitespace-nowrap transition hover:text-white">
                 How it works
               </a>
-              <a href="#features" className="transition hover:text-white">
+              <a href="#features" className="whitespace-nowrap transition hover:text-white">
                 Features
               </a>
-              <a href="#showcase" className="transition hover:text-white">
+              <a href="#showcase" className="whitespace-nowrap transition hover:text-white">
                 Showcase
               </a>
-              <a href="#pricing" className="transition hover:text-white">
+              <a href="#pricing" className="whitespace-nowrap transition hover:text-white">
                 Pricing
               </a>
-              <a href="#faq" className="transition hover:text-white">
+              <a href="#faq" className="whitespace-nowrap transition hover:text-white">
                 FAQ
               </a>
             </nav>
 
-            <div className="hidden items-center gap-3 md:flex">
+            <div className="hidden items-center gap-2.5 lg:flex">
               <Link href="/auth">
                 <Button variant="ghost" size="sm">
                   Sign In
@@ -273,14 +273,14 @@ export function EarnyBeeLanding() {
               type="button"
               onClick={() => setMobileNavOpen((v) => !v)}
               aria-label="Toggle navigation menu"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/12 bg-white/5 text-zinc-200 md:hidden"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/12 bg-white/5 text-zinc-200 lg:hidden"
             >
               {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
           </div>
 
           {mobileNavOpen && (
-            <div className="border-t border-white/10 bg-[#080a12]/95 px-4 py-4 backdrop-blur-xl md:hidden">
+            <div className="border-t border-white/10 bg-[#080a12]/95 px-4 py-4 backdrop-blur-xl lg:hidden">
               <div className="flex flex-col gap-3 text-sm font-medium text-zinc-200">
                 <a href="#how-it-works" onClick={() => setMobileNavOpen(false)}>
                   How it works
