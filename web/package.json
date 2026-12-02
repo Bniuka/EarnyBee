@@ -8,9 +8,10 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "lint": "next lint",
-    "test": "tsx --test src/lib/pricing/__tests__/*.test.ts src/lib/credits/__tests__/*.test.ts",
+    "test": "tsx --test src/lib/pricing/__tests__/*.test.ts src/lib/credits/__tests__/*.test.ts src/lib/payments/__tests__/*.test.ts",
     "test:pricing": "tsx --test src/lib/pricing/__tests__/calculate-price.test.ts",
     "test:credits": "tsx --test src/lib/credits/__tests__/credit-ledger.test.ts",
+    "test:payments": "tsx --test src/lib/payments/__tests__/paddle-webhook.test.ts",
     "pricing:samples": "tsx scripts/pricing-sample-outputs.ts",
     "test:clips": "tsx scripts/test-select-clips.ts"
   },
