@@ -9,9 +9,11 @@ import {
   Coins,
   Film,
   FolderOpen,
+  Loader2,
   Plus,
   Scissors,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { AnimatedCounter } from "@/components/cinematic/AnimatedCounter";
 import { MagneticButton } from "@/components/cinematic/MagneticButton";
@@ -70,6 +72,50 @@ export default function DashboardPage() {
   });
   const [loading, setLoading] = useState(true);
   const [isDemoData, setIsDemoData] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteBanner, setDeleteBanner] = useState<string | null>(null);
+
+  const handleDeleteProject = async (project: DashboardProjectItem) => {
+    setDeletingId(project.id);
+    setDeleteBanner(null);
+
+    try {
+      if (!isDemoData) {
+        const res = await fetch(`/api/projects/${project.id}`, {
+          method: "DELETE",
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.message ?? "Failed to delete project.");
+        }
+        const removedCount = Number(data.storageFilesRemoved ?? 0);
+        setDeleteBanner(
+          removedCount > 0
+            ? `Deleted "${project.title}" and freed ${removedCount} storage file${removedCount === 1 ? "" : "s"}.`
+            : `Deleted "${project.title}" from your studio database.`
+        );
+      } else {
+        setDeleteBanner(`Removed demo project "${project.title}".`);
+      }
+
+      setProjects((prev) => prev.filter((p) => p.id !== project.id));
+      setStats((prev) => ({
+        totalClipsMade: Math.max(0, prev.totalClipsMade - (project.clipsCount ?? 0)),
+        totalMinutesProcessed: Math.max(
+          0,
+          prev.totalMinutesProcessed - Math.round((project.duration_seconds ?? 0) / 60)
+        ),
+      }));
+      setConfirmDeleteId(null);
+    } catch (err) {
+      setDeleteBanner(
+        err instanceof Error ? err.message : "Could not delete project."
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -222,6 +268,19 @@ export default function DashboardPage() {
             </span>
           </div>
 
+          {deleteBanner && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
+              <span>{deleteBanner}</span>
+              <button
+                type="button"
+                onClick={() => setDeleteBanner(null)}
+                className="text-emerald-300/80 hover:text-white"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {loading ? (
             <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
               {[1, 2, 3].map((i) => (
@@ -304,7 +363,25 @@ export default function DashboardPage() {
                         <div className="absolute top-3 left-3 flex items-center gap-2">
                           <Badge variant={status.variant}>{status.label}</Badge>
                         </div>
-                        <span className="absolute right-3 bottom-3 rounded-lg bg-black/75 px-2 py-0.5 font-mono text-[11px] font-semibold text-zinc-200 backdrop-blur-xs">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDeleteId((curr) =>
+                              curr === project.id ? null : project.id
+                            )
+                          }
+                          disabled={deletingId === project.id}
+                          title="Delete project and clear storage"
+                          aria-label={`Delete ${project.title}`}
+                          className="absolute top-3 right-3 inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-black/70 text-zinc-300 transition hover:border-rose-400/60 hover:bg-rose-500/25 hover:text-rose-200 disabled:opacity-50"
+                        >
+                          {deletingId === project.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <span className="absolute right-3 bottom-3 rounded-lg bg-black/75 px-2 py-0.5 font-mono text-[11px] font-semibold text-zinc-200">
                           {formatClock(project.duration_seconds)}
                         </span>
                       </div>
@@ -333,13 +410,46 @@ export default function DashboardPage() {
                     </div>
 
                     <div className="border-t border-white/[0.07] px-5 py-3.5">
-                      <Link
-                        href={`/projects/${project.id}`}
-                        className="inline-flex w-full items-center justify-between text-xs font-semibold text-violet-300 transition hover:text-white"
-                      >
-                        <span>Open Project Timeline &amp; Clips</span>
-                        <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
-                      </Link>
+                      {confirmDeleteId === project.id ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-rose-200">
+                            Delete project &amp; storage?
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={deletingId === project.id}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-white/10"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingId === project.id}
+                              onClick={() => void handleDeleteProject(project)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-400/60 bg-rose-500/25 px-2.5 py-1 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/40 disabled:opacity-50"
+                            >
+                              {deletingId === project.id ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  Deleting...
+                                </>
+                              ) : (
+                                "Delete"
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <Link
+                          href={`/projects/${project.id}`}
+                          className="inline-flex w-full items-center justify-between text-xs font-semibold text-violet-300 transition hover:text-white"
+                        >
+                          <span>Open Project Timeline &amp; Clips</span>
+                          <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                        </Link>
+                      )}
                     </div>
                   </SpotlightCard>
                 );
