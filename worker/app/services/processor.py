@@ -430,6 +430,7 @@ def process_job(
         )
 
         progress_lock = threading.Lock()
+        repo_lock = threading.Lock()
         completed_counter = 0
 
         def _render_single_export_clip(idx: int, clip: Dict[str, Any]) -> None:
@@ -476,7 +477,8 @@ def process_job(
             )
 
             try:
-                repo.update_clip(clip_id, status="rendering")
+                with repo_lock:
+                    repo.update_clip(clip_id, status="rendering")
 
                 clip_src, rel_start, rel_end = _resolve_clip_source(
                     clip_id=clip_id,
@@ -536,37 +538,40 @@ def process_job(
 
                 remote_mp4 = f"{user_id}/{project_id}/{clip_id}.mp4"
                 remote_jpg = f"{user_id}/{project_id}/{clip_id}.jpg"
-                repo.upload_clip_artifact(local_mp4, remote_mp4, "video/mp4")
-                repo.upload_clip_artifact(local_jpg, remote_jpg, "image/jpeg")
 
-                # Phase 6 Step 7: Atomically consume credits per clip as each finishes successfully
-                now_utc = datetime.now(timezone.utc)
-                free_until_iso = (now_utc + timedelta(hours=24)).isoformat()
-                next_credit_status = clip_credit_status
+                # Serialize Supabase httpx calls across worker threads (prevents WinError 10035 on HTTP/2 socket)
+                with repo_lock:
+                    repo.upload_clip_artifact(local_mp4, remote_mp4, "video/mp4")
+                    repo.upload_clip_artifact(local_jpg, remote_jpg, "image/jpeg")
 
-                if (
-                    is_phase6_export
-                    and export_reservation_id
-                    and clip_credit_status == "reserved"
-                    and clip_export_credits > 0
-                ):
-                    repo.consume_clip_credits(
-                        str(export_reservation_id),
+                    # Phase 6 Step 7: Atomically consume credits per clip as each finishes successfully
+                    now_utc = datetime.now(timezone.utc)
+                    free_until_iso = (now_utc + timedelta(hours=24)).isoformat()
+                    next_credit_status = clip_credit_status
+
+                    if (
+                        is_phase6_export
+                        and export_reservation_id
+                        and clip_credit_status == "reserved"
+                        and clip_export_credits > 0
+                    ):
+                        repo.consume_clip_credits(
+                            str(export_reservation_id),
+                            clip_id,
+                            clip_export_credits,
+                            note=f"Exported {clip_render_style} {clip_resolution} clip ({clip_id[:8]})",
+                        )
+                        next_credit_status = "consumed"
+
+                    repo.update_clip(
                         clip_id,
-                        clip_export_credits,
-                        note=f"Exported {clip_render_style} {clip_resolution} clip ({clip_id[:8]})",
+                        status="done",
+                        storage_path=remote_mp4,
+                        thumbnail_path=remote_jpg,
+                        credit_status=next_credit_status if is_phase6_export else None,
+                        exported_at=now_utc.isoformat() if is_phase6_export else None,
+                        free_rerender_until=free_until_iso if is_phase6_export else None,
                     )
-                    next_credit_status = "consumed"
-
-                repo.update_clip(
-                    clip_id,
-                    status="done",
-                    storage_path=remote_mp4,
-                    thumbnail_path=remote_jpg,
-                    credit_status=next_credit_status if is_phase6_export else None,
-                    exported_at=now_utc.isoformat() if is_phase6_export else None,
-                    free_rerender_until=free_until_iso if is_phase6_export else None,
-                )
                 with progress_lock:
                     rendered_count += 1
                     completed_counter += 1
@@ -581,33 +586,35 @@ def process_job(
 
                 # Phase 6 Step 7: Automatically refund credits for failed clip (exactly once)
                 next_credit_status = clip_credit_status
-                if (
-                    is_phase6_export
-                    and export_reservation_id
-                    and clip_credit_status == "reserved"
-                    and clip_export_credits > 0
-                ):
-                    try:
-                        repo.refund_clip_credits(
-                            str(export_reservation_id),
-                            clip_id,
-                            clip_export_credits,
-                            note=f"Automatic refund: clip {clip_id[:8]} failed to render",
-                        )
-                        next_credit_status = "refunded"
-                    except Exception as ref_exc:
-                        logger.exception("Failed refund for clip %s: %s", clip_id, ref_exc)
+                with repo_lock:
+                    if (
+                        is_phase6_export
+                        and export_reservation_id
+                        and clip_credit_status == "reserved"
+                        and clip_export_credits > 0
+                    ):
+                        try:
+                            repo.refund_clip_credits(
+                                str(export_reservation_id),
+                                clip_id,
+                                clip_export_credits,
+                                note=f"Automatic refund: clip {clip_id[:8]} failed to render",
+                            )
+                            next_credit_status = "refunded"
+                        except Exception as ref_exc:
+                            logger.exception("Failed refund for clip %s: %s", clip_id, ref_exc)
 
-                repo.update_clip(
-                    clip_id,
-                    status="failed",
-                    credit_status=next_credit_status if is_phase6_export else None,
-                )
+                    repo.update_clip(
+                        clip_id,
+                        status="failed",
+                        credit_status=next_credit_status if is_phase6_export else None,
+                    )
 
             base_pct = 20 if is_phase6_export else 62
             span_pct = 76 if is_phase6_export else 34
             pct = base_pct + int((done_now / max(1, total_clips)) * span_pct)
-            repo.update_job(job_id, progress=min(96, pct))
+            with repo_lock:
+                repo.update_job(job_id, progress=min(96, pct))
 
         # Render up to 2 clips concurrently for ~2x faster multi-clip exports
         max_workers = min(2, max(1, total_clips))
