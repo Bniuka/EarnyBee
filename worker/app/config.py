@@ -31,8 +31,8 @@ class Settings(BaseSettings):
     output_width: int = 1080
     output_height: int = 1920
     output_fps: int = 30
-    ffmpeg_preset: str = "veryfast"
-    ffmpeg_crf: int = 21
+    ffmpeg_preset: str = "superfast"
+    ffmpeg_crf: int = 23
     ffmpeg_path: Optional[str] = None
     temp_work_dir: Optional[str] = None
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 import logging
 import shutil
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,7 +19,10 @@ from app.services.captions import generate_animated_ass_subtitles
 from app.services.ffmpeg_renderer import render_vertical_clip
 from app.services.reframe import compute_9x16_reframe_plan
 from app.services.transcriber import transcribe_with_groq_whisper
-from app.services.youtube_downloader import download_youtube_video
+from app.services.youtube_downloader import (
+    download_youtube_clip_segment,
+    download_youtube_video,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -160,20 +165,100 @@ def process_job(
 
     try:
         local_source = work_dir / f"source{ext}"
+        use_youtube_clip_ranges = use_youtube_download and job_status != "transcribing"
+        full_source_lock = threading.Lock()
+        full_source_ready = False
 
-        if use_youtube_download:
-            logger.info("Job %s (%s): downloading YouTube source %s", job_id, job_status, source_url)
-            download_youtube_video(str(source_url), local_source, settings)
+        job_res = str(job.get("resolution") or "720p").lower()
+        default_yt_height = 1080 if "1080" in job_res else 720
+
+        def _ensure_full_youtube_source(max_height: int) -> Path:
+            nonlocal full_source_ready
+            with full_source_lock:
+                if full_source_ready and local_source.exists():
+                    return local_source
+                logger.info(
+                    "Job %s (%s): downloading full YouTube source (<=%dp) %s",
+                    job_id,
+                    job_status,
+                    max_height,
+                    source_url,
+                )
+
+                def _on_dl_progress(pct: float) -> None:
+                    # Smoothly move progress 12% -> 45% during full download
+                    mapped = 12 + int((pct / 100.0) * 33)
+                    try:
+                        repo.update_job(job_id, progress=min(45, mapped))
+                    except Exception:
+                        pass
+
+                download_youtube_video(
+                    str(source_url),
+                    local_source,
+                    settings,
+                    max_height=max_height,
+                    progress_callback=_on_dl_progress,
+                )
+                full_source_ready = True
+                return local_source
+
+        def _resolve_clip_source(
+            clip_id: str,
+            start_t: float,
+            end_t: float,
+            max_height: int,
+        ) -> Tuple[Path, float, float]:
+            """
+            Returns (video_path, local_start, local_end).
+            For YouTube jobs, downloads ONLY [start_t - 2s, end_t + 2s] (~5-15s)
+            instead of the entire multi-hundred-MB source video.
+            """
+            if not use_youtube_clip_ranges:
+                return local_source, start_t, end_t
+
+            # If we already fell back to a full download, reuse it immediately
+            if full_source_ready and local_source.exists():
+                return local_source, start_t, end_t
+
+            seg_dest = work_dir / f"seg_{clip_id}.mp4"
+            try:
+                seg_path, seg_offset = download_youtube_clip_segment(
+                    str(source_url),
+                    seg_dest,
+                    settings,
+                    start_time=start_t,
+                    end_time=end_t,
+                    max_height=max_height,
+                )
+                rel_start = max(0.0, start_t - seg_offset)
+                rel_end = max(rel_start + 0.5, end_t - seg_offset)
+                return seg_path, rel_start, rel_end
+            except Exception as seg_exc:
+                logger.warning(
+                    "Job %s: clip-range download failed for %s (%s); falling back to full video download.",
+                    job_id,
+                    clip_id,
+                    seg_exc,
+                )
+                full_path = _ensure_full_youtube_source(max_height)
+                return full_path, start_t, end_t
+
+        if not use_youtube_clip_ranges:
+            if use_youtube_download:
+                _ensure_full_youtube_source(default_yt_height)
+            else:
+                logger.info("Job %s (%s): downloading source %s", job_id, job_status, storage_path)
+                repo.download_source_video(str(storage_path), local_source)
+
+            probed_duration = _probe_video_duration_seconds(local_source)
+            duration_seconds = (
+                probed_duration
+                if probed_duration > 0
+                else float(project.get("duration_seconds") or 0.0)
+            )
         else:
-            logger.info("Job %s (%s): downloading source %s", job_id, job_status, storage_path)
-            repo.download_source_video(str(storage_path), local_source)
-
-        probed_duration = _probe_video_duration_seconds(local_source)
-        duration_seconds = (
-            probed_duration
-            if probed_duration > 0
-            else float(project.get("duration_seconds") or 0.0)
-        )
+            duration_seconds = float(project.get("duration_seconds") or 0.0)
 
         if (
             source_type == "upload"
@@ -247,18 +332,24 @@ def process_job(
 
                 try:
                     repo.update_clip(clip_id, preview_status="rendering")
+                    clip_src, rel_start, rel_end = _resolve_clip_source(
+                        clip_id=f"prev_{clip_id}",
+                        start_t=start_t,
+                        end_t=end_t,
+                        max_height=480,
+                    )
                     reframe_plan = compute_9x16_reframe_plan(
-                        video_path=local_source,
-                        start_time=start_t,
-                        end_time=end_t,
+                        video_path=clip_src,
+                        start_time=rel_start,
+                        end_time=rel_end,
                     )
 
                     local_mp4 = work_dir / f"preview_{clip_id}.mp4"
                     local_jpg = work_dir / f"preview_{clip_id}.jpg"
                     render_vertical_clip(
-                        source_video=local_source,
-                        start_time=start_t,
-                        end_time=end_t,
+                        source_video=clip_src,
+                        start_time=rel_start,
+                        end_time=rel_end,
                         reframe_plan=reframe_plan,
                         ass_subtitle_path=None,  # No premium captions/effects on previews
                         output_video_path=local_mp4,
@@ -338,11 +429,17 @@ def process_job(
             progress=20 if is_phase6_export else 62,
         )
 
-        for idx, clip in enumerate(clips):
+        progress_lock = threading.Lock()
+        completed_counter = 0
+
+        def _render_single_export_clip(idx: int, clip: Dict[str, Any]) -> None:
+            nonlocal rendered_count, failed_count, completed_counter
             clip_id = str(clip["id"])
             if clip.get("status") == "done" and clip.get("storage_path"):
-                rendered_count += 1
-                continue
+                with progress_lock:
+                    rendered_count += 1
+                    completed_counter += 1
+                return
 
             start_t = float(clip["start_time"])
             end_t = float(clip["end_time"])
@@ -350,6 +447,7 @@ def process_job(
             is_premium = clip_render_style == "premium"
             clip_resolution = str(clip.get("resolution") or job.get("resolution") or "720p")
             target_w, target_h = _resolve_dimensions(clip_resolution, settings)
+            clip_max_height = 1080 if "1080" in clip_resolution.lower() else 720
             is_watermarked = bool(clip.get("watermarked", job.get("watermarked", False)))
             watermark_text = "CLIPPER" if is_watermarked else None
 
@@ -380,10 +478,17 @@ def process_job(
             try:
                 repo.update_clip(clip_id, status="rendering")
 
+                clip_src, rel_start, rel_end = _resolve_clip_source(
+                    clip_id=clip_id,
+                    start_t=start_t,
+                    end_t=end_t,
+                    max_height=clip_max_height,
+                )
+
                 reframe_plan = compute_9x16_reframe_plan(
-                    video_path=local_source,
-                    start_time=start_t,
-                    end_time=end_t,
+                    video_path=clip_src,
+                    start_time=rel_start,
+                    end_time=rel_end,
                 )
 
                 ass_path: Optional[Path] = None
@@ -414,9 +519,9 @@ def process_job(
                 local_mp4 = work_dir / f"{clip_id}.mp4"
                 local_jpg = work_dir / f"{clip_id}.jpg"
                 render_vertical_clip(
-                    source_video=local_source,
-                    start_time=start_t,
-                    end_time=end_t,
+                    source_video=clip_src,
+                    start_time=rel_start,
+                    end_time=rel_end,
                     reframe_plan=reframe_plan,
                     ass_subtitle_path=ass_path,
                     output_video_path=local_mp4,
@@ -462,11 +567,17 @@ def process_job(
                     exported_at=now_utc.isoformat() if is_phase6_export else None,
                     free_rerender_until=free_until_iso if is_phase6_export else None,
                 )
-                rendered_count += 1
+                with progress_lock:
+                    rendered_count += 1
+                    completed_counter += 1
+                    done_now = completed_counter
             except Exception as clip_exc:
-                failed_count += 1
                 logger.exception("Job %s: clip %s failed: %s", job_id, clip_id, clip_exc)
-                clip_errors.append(f"{clip_id}: {clip_exc}")
+                with progress_lock:
+                    failed_count += 1
+                    completed_counter += 1
+                    done_now = completed_counter
+                    clip_errors.append(f"{clip_id}: {clip_exc}")
 
                 # Phase 6 Step 7: Automatically refund credits for failed clip (exactly once)
                 next_credit_status = clip_credit_status
@@ -495,8 +606,18 @@ def process_job(
 
             base_pct = 20 if is_phase6_export else 62
             span_pct = 76 if is_phase6_export else 34
-            pct = base_pct + int(((idx + 1) / total_clips) * span_pct)
+            pct = base_pct + int((done_now / max(1, total_clips)) * span_pct)
             repo.update_job(job_id, progress=min(96, pct))
+
+        # Render up to 2 clips concurrently for ~2x faster multi-clip exports
+        max_workers = min(2, max(1, total_clips))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [
+                pool.submit(_render_single_export_clip, idx, clip)
+                for idx, clip in enumerate(clips)
+            ]
+            for fut in as_completed(futures):
+                fut.result()
 
         if rendered_count == 0:
             msg = f"All {total_clips} clips failed to render. First error: {clip_errors[0] if clip_errors else 'unknown'}"

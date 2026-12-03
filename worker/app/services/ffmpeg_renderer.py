@@ -160,10 +160,10 @@ def render_vertical_clip(
     output_video_path.parent.mkdir(parents=True, exist_ok=True)
     output_thumbnail_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Video filter chain: speaker-focused 9:16 crop -> target scale -> captions -> optional watermark
+    # Video filter chain: speaker-focused 9:16 crop -> fast bilinear scale -> captions -> optional watermark
     vf_parts = [
         reframe_plan.to_ffmpeg_crop_filter(),
-        f"scale={target_w}:{target_h}:flags=lanczos",
+        f"scale={target_w}:{target_h}:flags=fast_bilinear",
         "setsar=1",
     ]
     if ass_subtitle_path is not None and ass_subtitle_path.exists():
@@ -281,6 +281,8 @@ def render_vertical_clip(
         preset,
         "-crf",
         str(crf),
+        "-threads",
+        "0",
         "-pix_fmt",
         "yuv420p",
         "-c:a",
