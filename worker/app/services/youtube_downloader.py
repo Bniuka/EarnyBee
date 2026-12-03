@@ -149,7 +149,8 @@ def download_youtube_clip_segment(
         "concurrent_fragment_downloads": 8,
         "ffmpeg_location": ffmpeg_bin,
         "download_ranges": download_range_func(None, [(seg_start, seg_end)]),
-        "force_keyframes_at_cuts": False,
+        # Exact cut alignment prevents 0.5-3s keyframe offset between audio and captions
+        "force_keyframes_at_cuts": True,
     }
 
     logger.info(

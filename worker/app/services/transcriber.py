@@ -19,10 +19,14 @@ def transcribe_with_groq_whisper(
     work_dir: Path,
     settings: Settings,
     language: Optional[str] = None,
+    start_time: Optional[float] = None,
+    end_time: Optional[float] = None,
+    audio_stem: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Transcribes a video via Groq's Whisper API with BOTH segment-level and
-    word-level timestamps (`timestamp_granularities[] = segment, word`).
+    Transcribes a video (or a specific clip slice [start_time, end_time]) via
+    Groq's Whisper API with BOTH segment-level and word-level timestamps
+    (`timestamp_granularities[] = segment, word`).
     Returns normalized transcript segments compatible with `public.transcripts.segments`:
       [{ text, start, end, words: [{ word, start, end }] }]
     """
@@ -31,8 +35,15 @@ def transcribe_with_groq_whisper(
             "GROQ_API_KEY is not configured. Add it to worker/.env to enable Whisper/Groq transcription."
         )
 
-    audio_path = work_dir / f"{source_video.stem}_whisper.mp3"
-    extract_audio_for_whisper(source_video, audio_path, settings)
+    stem = audio_stem or source_video.stem
+    audio_path = work_dir / f"{stem}_whisper.mp3"
+    extract_audio_for_whisper(
+        source_video,
+        audio_path,
+        settings,
+        start_time=start_time,
+        end_time=end_time,
+    )
 
     # Groq audio upload limit is 25MB; warn clearly if file exceeds limit
     size_mb = audio_path.stat().st_size / (1024 * 1024)

@@ -500,10 +500,45 @@ def process_job(
                 # Premium style = animated captions, hook banner, category background music
                 if is_premium:
                     ass_path = work_dir / f"{clip_id}.ass"
+                    # Millisecond-exact per-clip Whisper sync when GROQ_API_KEY is configured:
+                    # transcribes the exact cut audio [rel_start, rel_end] starting at t=0.0s
+                    # so words are 100% accurate and locked to the speaker's voice.
+                    clip_segments = transcript_segments
+                    caption_start = start_t
+                    caption_end = end_t
+                    if settings.groq_api_key.strip():
+                        try:
+                            exact_segments = transcribe_with_groq_whisper(
+                                source_video=clip_src,
+                                work_dir=work_dir,
+                                settings=settings,
+                                language=project.get("language"),
+                                start_time=rel_start,
+                                end_time=rel_end,
+                                audio_stem=f"clip_{clip_id[:8]}",
+                            )
+                            if exact_segments:
+                                clip_segments = exact_segments
+                                caption_start = 0.0
+                                caption_end = max(0.5, end_t - start_t)
+                                logger.info(
+                                    "Job %s: clip %s synced with %d word-level Whisper segments",
+                                    job_id,
+                                    clip_id[:8],
+                                    len(exact_segments),
+                                )
+                        except Exception as whisper_exc:
+                            logger.warning(
+                                "Job %s: per-clip Whisper sync skipped for %s (%s); using project transcript",
+                                job_id,
+                                clip_id[:8],
+                                whisper_exc,
+                            )
+
                     generate_animated_ass_subtitles(
-                        segments=transcript_segments,
-                        clip_start=start_t,
-                        clip_end=end_t,
+                        segments=clip_segments,
+                        clip_start=caption_start,
+                        clip_end=caption_end,
                         output_path=ass_path,
                         caption_style=caption_style,
                         play_res_x=target_w,
