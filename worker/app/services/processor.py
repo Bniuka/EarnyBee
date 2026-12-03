@@ -17,6 +17,7 @@ from app.services.captions import generate_animated_ass_subtitles
 from app.services.ffmpeg_renderer import render_vertical_clip
 from app.services.reframe import compute_9x16_reframe_plan
 from app.services.transcriber import transcribe_with_groq_whisper
+from app.services.youtube_downloader import download_youtube_video
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +133,10 @@ def process_job(
         return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
     storage_path = project.get("storage_path")
-    if not storage_path:
+    source_url = project.get("source_url")
+    use_youtube_download = not storage_path and source_type == "youtube" and bool(source_url)
+
+    if not storage_path and not use_youtube_download:
         msg = (
             "No source video file is uploaded in the 'sources' bucket for this project. "
             "Upload the video file you own or have rights to before rendering."
@@ -142,7 +146,7 @@ def process_job(
         repo.update_job(job_id, status="failed", error_message=msg)
         return JobProcessSummary(job_id, project_id, "failed", detail=msg)
 
-    ext = Path(str(storage_path)).suffix.lower() or ".mp4"
+    ext = ".mp4" if use_youtube_download else (Path(str(storage_path)).suffix.lower() or ".mp4")
     if ext not in ALLOWED_VIDEO_EXTENSIONS:
         msg = f"Unsupported video file extension '{ext}'. Allowed formats: MP4, MOV, WebM, MKV."
         if job_status == "exporting":
@@ -157,8 +161,12 @@ def process_job(
     try:
         local_source = work_dir / f"source{ext}"
 
-        logger.info("Job %s (%s): downloading source %s", job_id, job_status, storage_path)
-        repo.download_source_video(str(storage_path), local_source)
+        if use_youtube_download:
+            logger.info("Job %s (%s): downloading YouTube source %s", job_id, job_status, source_url)
+            download_youtube_video(str(source_url), local_source, settings)
+        else:
+            logger.info("Job %s (%s): downloading source %s", job_id, job_status, storage_path)
+            repo.download_source_video(str(storage_path), local_source)
 
         probed_duration = _probe_video_duration_seconds(local_source)
         duration_seconds = (

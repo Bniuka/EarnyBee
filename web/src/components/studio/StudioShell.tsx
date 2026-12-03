@@ -16,7 +16,10 @@ import {
 } from "lucide-react";
 import { BrandLogo } from "@/components/cinematic/BrandLogo";
 import { StudioBackdrop } from "@/components/cinematic/StudioBackdrop";
-import { createBrowserSupabaseClient } from "@/lib/supabase/client";
+import {
+  clearRememberMePreference,
+  createBrowserSupabaseClient,
+} from "@/lib/supabase/client";
 import { BuyCreditsModal } from "./BuyCreditsModal";
 import { formatCredits, formatResetDate, useStudio } from "./StudioContext";
 
@@ -60,6 +63,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const handleSignOut = async () => {
+    clearRememberMePreference();
     const sb = createBrowserSupabaseClient();
     if (sb) {
       await sb.auth.signOut();

@@ -14,7 +14,7 @@ export const GlassCard = React.forwardRef<HTMLDivElement, GlassCardProps>(
           <div
             ref={ref}
             className={cn(
-              "rounded-[calc(1.125rem-1.5px)] bg-[#0b0d16]/95 p-6 backdrop-blur-xl",
+              "rounded-[calc(1.125rem-1.5px)] bg-[#0b0d16]/98 p-6",
               className
             )}
             {...props}

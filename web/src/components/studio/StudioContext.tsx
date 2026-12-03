@@ -14,6 +14,11 @@ import {
   type CreditPack,
   type PricingConfig,
 } from "@/lib/pricing";
+import {
+  clearRememberMePreference,
+  createBrowserSupabaseClient,
+  shouldExpireUnrememberedSession,
+} from "@/lib/supabase/client";
 
 export interface StudioBalance {
   freeCredits: number;
@@ -128,7 +133,52 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    void refreshBalance();
+    let active = true;
+    const sb = createBrowserSupabaseClient();
+
+    const init = async () => {
+      if (sb && shouldExpireUnrememberedSession()) {
+        await sb.auth.signOut();
+        clearRememberMePreference();
+        if (active) {
+          setAuthenticated(false);
+          setLoading(false);
+        }
+        return;
+      }
+      if (active) {
+        await refreshBalance();
+      }
+    };
+
+    void init();
+
+    if (!sb) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const {
+      data: { subscription },
+    } = sb.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === "SIGNED_OUT" || !session) {
+        setAuthenticated(false);
+      } else if (
+        event === "SIGNED_IN" ||
+        event === "TOKEN_REFRESHED" ||
+        event === "USER_UPDATED"
+      ) {
+        setAuthenticated(true);
+        void refreshBalance();
+      }
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, [refreshBalance]);
 
   const setBalanceDirect = useCallback((next: Partial<StudioBalance>) => {

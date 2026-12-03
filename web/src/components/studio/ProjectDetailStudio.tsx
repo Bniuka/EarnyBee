@@ -23,6 +23,7 @@ import {
 } from "@/components/studio/CaptionStylePreview";
 import { type StudioClip } from "@/components/studio/ClipCard";
 import { formatCredits, useStudio } from "@/components/studio/StudioContext";
+import { VideoProcessingStage } from "@/components/studio/VideoProcessingStage";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -748,51 +749,64 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
           </div>
         )}
 
-        {/* 1. LIVE PROGRESS TRACKER WITH GLOWING BEAM (SUPABASE REALTIME) */}
-        <section className="studio-card rounded-2xl p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-mono text-xs font-semibold uppercase tracking-widest text-zinc-300">
-              Pipeline Status:{" "}
-              <span className="text-cyan-300">{jobStatus.replace("_", " ")}</span>
-            </span>
-            <span className="font-mono text-xs font-bold tabular-nums text-white">
-              {jobProgress}%
-            </span>
-          </div>
+        {/* 1. LIVE PROGRESS TRACKER WITH MASCOT STUDIO BOOTH (SUPABASE REALTIME) */}
+        {jobStatus !== "done" && jobStatus !== "failed" ? (
+          <VideoProcessingStage
+            status={jobStatus}
+            progress={jobProgress}
+            mode={
+              jobStatus === "exporting" || jobStatus === "rendering"
+                ? "exporting"
+                : "analyzing"
+            }
+            videoTitle={projectTitle}
+          />
+        ) : (
+          <section className="studio-card rounded-2xl p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-xs font-semibold uppercase tracking-widest text-zinc-300">
+                Pipeline Status:{" "}
+                <span className="text-cyan-300">{jobStatus.replace("_", " ")}</span>
+              </span>
+              <span className="font-mono text-xs font-bold tabular-nums text-white">
+                {jobProgress}%
+              </span>
+            </div>
 
-          {/* Glowing progress line */}
-          <div className="relative mt-4 h-2 overflow-hidden rounded-full bg-white/10">
-            <motion.div
-              animate={{ width: `${Math.max(8, Math.min(100, jobProgress))}%` }}
-              transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-              className="h-full rounded-full bg-gradient-to-r from-[#7C3AED] via-[#EC4899] to-[#22D3EE] shadow-[0_0_22px_rgba(34,211,238,0.85)]"
-            />
-          </div>
+            {/* Glowing progress line */}
+            <div className="relative mt-4 h-2 overflow-hidden rounded-full bg-white/10">
+              <motion.div
+                animate={{ width: `${Math.max(8, Math.min(100, jobProgress))}%` }}
+                transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+                className="h-full rounded-full bg-gradient-to-r from-[#7C3AED] via-[#EC4899] to-[#22D3EE] shadow-[0_0_22px_rgba(34,211,238,0.85)]"
+              />
+            </div>
 
-          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {PIPELINE_STAGES.map((stage, idx) => {
-              const completed = stageIdx > idx;
-              const active = stageIdx === idx;
-              return (
-                <div
-                  key={stage.key}
-                  className={`rounded-xl border px-3 py-2.5 text-xs transition ${
-                    completed
-                      ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
-                      : active
-                        ? "border-violet-400/60 bg-violet-500/18 text-white shadow-[0_0_24px_rgba(124,58,237,0.3)]"
-                        : "border-white/[0.07] bg-white/[0.02] text-zinc-500"
-                  }`}
-                >
-                  <span className="font-mono font-semibold">
-                    {completed ? "✓ " : active ? "● " : `0${idx + 1} `}
-                  </span>
-                  {stage.label}
-                </div>
-              );
-            })}
-          </div>
-        </section>
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {PIPELINE_STAGES.map((stage, idx) => {
+                const completed = stageIdx > idx;
+                const active = stageIdx === idx;
+                return (
+                  <div
+                    key={stage.key}
+                    className={`rounded-xl border px-3 py-2.5 text-xs transition ${
+                      completed
+                        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                        : active
+                          ? "border-violet-400/60 bg-violet-500/18 text-white shadow-[0_0_24px_rgba(124,58,237,0.3)]"
+                          : "border-white/[0.07] bg-white/[0.02] text-zinc-500"
+                    }`}
+                  >
+                    <span className="font-mono font-semibold">
+                      {completed ? "✓ " : active ? "● " : `0${idx + 1} `}
+                    </span>
+                    {stage.label}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* 2. FULL-VIDEO INTERACTIVE TIMELINE WITH GLOWING MARKERS */}
         <VideoTimelineTrack

@@ -194,21 +194,29 @@ const FAQS = [
 export function EarnyBeeLanding() {
   const router = useRouter();
   const reduced = useReducedMotion();
-  const { creditPacks, openBuyCreditsModal } = useStudio();
+  const { creditPacks, openBuyCreditsModal, authenticated } = useStudio();
 
   const [heroUrl, setHeroUrl] = useState("");
+  const [heroSubmitting, setHeroSubmitting] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [showcaseIndex, setShowcaseIndex] = useState(0);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
 
   const handleHeroSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (heroSubmitting) return;
+    setHeroSubmitting(true);
     const trimmed = heroUrl.trim();
-    if (trimmed) {
-      router.push(`/new?url=${encodeURIComponent(trimmed)}`);
-    } else {
-      router.push("/new");
+    const studioTarget = trimmed
+      ? `/new?url=${encodeURIComponent(trimmed)}`
+      : "/new";
+
+    if (!authenticated) {
+      router.push(`/auth?mode=signup&next=${encodeURIComponent(studioTarget)}`);
+      return;
     }
+
+    router.push(studioTarget);
   };
 
   const nextSlide = () =>
@@ -224,7 +232,7 @@ export function EarnyBeeLanding() {
         {/* ================================================================ */}
         {/* FLOATING GLASS NAVBAR                                            */}
         {/* ================================================================ */}
-        <header className="sticky top-0 z-40 border-b border-white/[0.07] bg-[#05060A]/70 backdrop-blur-xl">
+        <header className="sticky top-0 z-40 border-b border-white/[0.07] bg-[#05060A]/92">
           <div className="mx-auto flex h-18 max-w-7xl items-center justify-between px-4 sm:px-6">
             <Link href="/" aria-label="EarnyBee Home">
               <BrandLogo variant="full" size="md" />
@@ -249,37 +257,55 @@ export function EarnyBeeLanding() {
             </nav>
 
             <div className="hidden items-center gap-2.5 lg:flex">
-              <Link href="/dashboard">
-                <Button variant="ghost" size="sm">
-                  Studio
-                </Button>
-              </Link>
-              <Link href="/auth">
-                <Button variant="glass" size="sm">
-                  Log In
-                </Button>
-              </Link>
-              <Link href="/auth?mode=signup">
-                <MagneticButton>
-                  <Button variant="gradient" size="sm">
-                    Sign Up Free
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Button>
-                </MagneticButton>
-              </Link>
+              {authenticated ? (
+                <Link href="/dashboard">
+                  <MagneticButton>
+                    <Button variant="gradient" size="sm">
+                      Open Studio Dashboard
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </MagneticButton>
+                </Link>
+              ) : (
+                <>
+                  <Link href="/auth">
+                    <Button variant="glass" size="sm">
+                      Log In
+                    </Button>
+                  </Link>
+                  <Link href="/auth?mode=signup">
+                    <MagneticButton>
+                      <Button variant="gradient" size="sm">
+                        Sign Up Free
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+                    </MagneticButton>
+                  </Link>
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-2 lg:hidden">
-              <Link href="/auth">
-                <Button variant="glass" size="sm">
-                  Log In
-                </Button>
-              </Link>
-              <Link href="/auth?mode=signup">
-                <Button variant="gradient" size="sm">
-                  Sign Up
-                </Button>
-              </Link>
+              {authenticated ? (
+                <Link href="/dashboard">
+                  <Button variant="gradient" size="sm">
+                    Dashboard
+                  </Button>
+                </Link>
+              ) : (
+                <>
+                  <Link href="/auth">
+                    <Button variant="glass" size="sm">
+                      Log In
+                    </Button>
+                  </Link>
+                  <Link href="/auth?mode=signup">
+                    <Button variant="gradient" size="sm">
+                      Sign Up
+                    </Button>
+                  </Link>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => setMobileNavOpen((v) => !v)}
@@ -292,7 +318,7 @@ export function EarnyBeeLanding() {
           </div>
 
           {mobileNavOpen && (
-            <div className="border-t border-white/10 bg-[#080a12]/95 px-4 py-4 backdrop-blur-xl lg:hidden">
+            <div className="border-t border-white/10 bg-[#080a12]/98 px-4 py-4 lg:hidden">
               <div className="flex flex-col gap-3 text-sm font-medium text-zinc-200">
                 <a href="#how-it-works" onClick={() => setMobileNavOpen(false)}>
                   How it works
@@ -309,26 +335,31 @@ export function EarnyBeeLanding() {
                 <a href="#faq" onClick={() => setMobileNavOpen(false)}>
                   FAQ
                 </a>
-                <div className="mt-2 grid grid-cols-2 gap-2 border-t border-white/10 pt-3">
-                  <Link href="/auth" onClick={() => setMobileNavOpen(false)}>
-                    <Button variant="glass" className="w-full">
-                      Log In
-                    </Button>
-                  </Link>
-                  <Link
-                    href="/auth?mode=signup"
-                    onClick={() => setMobileNavOpen(false)}
-                  >
-                    <Button variant="gradient" className="w-full">
-                      Sign Up Free
-                    </Button>
-                  </Link>
-                </div>
-                <Link href="/dashboard" onClick={() => setMobileNavOpen(false)}>
-                  <Button variant="outline" className="w-full">
-                    Open Studio Dashboard
-                  </Button>
-                </Link>
+                {authenticated ? (
+                  <div className="mt-2 border-t border-white/10 pt-3">
+                    <Link href="/dashboard" onClick={() => setMobileNavOpen(false)}>
+                      <Button variant="gradient" className="w-full">
+                        Open Studio Dashboard
+                      </Button>
+                    </Link>
+                  </div>
+                ) : (
+                  <div className="mt-2 grid grid-cols-2 gap-2 border-t border-white/10 pt-3">
+                    <Link href="/auth" onClick={() => setMobileNavOpen(false)}>
+                      <Button variant="glass" className="w-full">
+                        Log In
+                      </Button>
+                    </Link>
+                    <Link
+                      href="/auth?mode=signup"
+                      onClick={() => setMobileNavOpen(false)}
+                    >
+                      <Button variant="gradient" className="w-full">
+                        Sign Up Free
+                      </Button>
+                    </Link>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -342,7 +373,7 @@ export function EarnyBeeLanding() {
             <div className="mx-auto max-w-7xl px-4 sm:px-6">
               {/* Studio letterbox status pill */}
               <div className="flex justify-center">
-                <div className="inline-flex items-center gap-2.5 rounded-full border border-white/12 bg-white/[0.04] px-4 py-1.5 backdrop-blur-md">
+                <div className="inline-flex items-center gap-2.5 rounded-full border border-white/12 bg-[#0d101b]/90 px-4 py-1.5">
                   <span className="h-2 w-2 animate-pulse rounded-full bg-amber-400 shadow-[0_0_12px_#F59E0B]" />
                   <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-300">
                     EARNYBEE STUDIO · 100 FREE CREDITS EVERY MONTH
@@ -404,10 +435,14 @@ export function EarnyBeeLanding() {
                 <div className="relative">
                   <div
                     aria-hidden="true"
-                    className="pointer-events-none absolute -inset-2 rounded-3xl bg-gradient-to-r from-[#7C3AED]/45 via-[#EC4899]/35 to-[#22D3EE]/45 opacity-75 blur-2xl"
+                    className="pointer-events-none absolute -inset-4 rounded-3xl opacity-80"
+                    style={{
+                      background:
+                        "radial-gradient(60% 80% at 50% 50%, rgba(124,58,237,0.32), rgba(236,72,153,0.16) 50%, transparent 78%)",
+                    }}
                   />
                   <div className="gradient-border-box relative">
-                    <div className="flex flex-col gap-2 rounded-[calc(1.125rem-1.5px)] bg-[#070810]/95 p-2 sm:flex-row sm:items-center">
+                    <div className="flex flex-col gap-2 rounded-[calc(1.125rem-1.5px)] bg-[#070810]/98 p-2 sm:flex-row sm:items-center">
                       <div className="flex flex-1 items-center gap-3 px-3">
                         <Video className="h-5 w-5 shrink-0 text-pink-400" />
                         <input
@@ -424,10 +459,11 @@ export function EarnyBeeLanding() {
                           type="submit"
                           variant="gradient"
                           size="lg"
+                          disabled={heroSubmitting}
                           className="w-full sm:w-auto"
                         >
                           <Sparkles className="h-4 w-4" />
-                          Find Best Moments
+                          {heroSubmitting ? "Opening..." : "Find Best Moments"}
                         </Button>
                       </MagneticButton>
                     </div>
@@ -442,7 +478,7 @@ export function EarnyBeeLanding() {
               </motion.form>
 
               {/* Animated Metrics Strip */}
-              <div className="mx-auto mt-10 grid max-w-2xl grid-cols-3 gap-4 rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-4 text-center backdrop-blur-md">
+              <div className="mx-auto mt-10 grid max-w-2xl grid-cols-3 gap-4 rounded-2xl border border-white/[0.07] bg-[#0b0d17]/90 px-4 py-4 text-center">
                 <div>
                   <AnimatedCounter
                     value={100}
@@ -814,19 +850,32 @@ export function EarnyBeeLanding() {
                       check on any YouTube link in under 5 seconds.
                     </p>
                     <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
-                      <Link href="/auth?mode=signup">
-                        <MagneticButton>
-                          <Button variant="gradient" size="xl">
-                            <Sparkles className="h-4 w-4" />
-                            Create Free Account (100 cr)
-                          </Button>
-                        </MagneticButton>
-                      </Link>
-                      <Link href="/auth">
-                        <Button variant="glass" size="xl">
-                          Log In
-                        </Button>
-                      </Link>
+                      {authenticated ? (
+                        <Link href="/dashboard">
+                          <MagneticButton>
+                            <Button variant="gradient" size="xl">
+                              <Sparkles className="h-4 w-4" />
+                              Open Studio Dashboard
+                            </Button>
+                          </MagneticButton>
+                        </Link>
+                      ) : (
+                        <>
+                          <Link href="/auth?mode=signup">
+                            <MagneticButton>
+                              <Button variant="gradient" size="xl">
+                                <Sparkles className="h-4 w-4" />
+                                Create Free Account (100 cr)
+                              </Button>
+                            </MagneticButton>
+                          </Link>
+                          <Link href="/auth">
+                            <Button variant="glass" size="xl">
+                              Log In
+                            </Button>
+                          </Link>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -838,7 +887,7 @@ export function EarnyBeeLanding() {
         {/* ================================================================ */}
         {/* FOOTER                                                           */}
         {/* ================================================================ */}
-        <footer className="relative z-10 border-t border-white/[0.08] bg-black/50 py-12 backdrop-blur-md">
+        <footer className="relative z-10 border-t border-white/[0.08] bg-black/70 py-12">
           <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-6 px-4 sm:flex-row sm:px-6">
             <div className="flex flex-col items-center gap-2 sm:items-start">
               <BrandLogo variant="full" size="sm" />
@@ -847,12 +896,16 @@ export function EarnyBeeLanding() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-6 text-xs font-medium text-zinc-400">
-              <Link href="/auth" className="hover:text-white">
-                Log In
-              </Link>
-              <Link href="/auth?mode=signup" className="hover:text-white">
-                Sign Up
-              </Link>
+              {!authenticated && (
+                <>
+                  <Link href="/auth" className="hover:text-white">
+                    Log In
+                  </Link>
+                  <Link href="/auth?mode=signup" className="hover:text-white">
+                    Sign Up
+                  </Link>
+                </>
+              )}
               <Link href="/dashboard" className="hover:text-white">
                 Dashboard
               </Link>

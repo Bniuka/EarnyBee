@@ -4,29 +4,53 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
-import { ArrowLeft, ArrowRight, Lock, Mail, Sparkles } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Eye,
+  EyeOff,
+  Lock,
+  Mail,
+  Sparkles,
+  User,
+} from "lucide-react";
 import { BrandLogo } from "@/components/cinematic/BrandLogo";
 import { MagneticButton } from "@/components/cinematic/MagneticButton";
 import { ScoreRing } from "@/components/cinematic/ScoreRing";
 import { StudioBackdrop } from "@/components/cinematic/StudioBackdrop";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { StudioCheckbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { createBrowserSupabaseClient } from "@/lib/supabase/client";
+import {
+  createBrowserSupabaseClient,
+  setRememberMePreference,
+} from "@/lib/supabase/client";
 
 type AuthMode = "signin" | "signup";
 
 export default function AuthPage() {
   const router = useRouter();
   const [mode, setMode] = useState<AuthMode>("signin");
+  const [nextPath, setNextPath] = useState("/dashboard");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(true);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const m = new URLSearchParams(window.location.search).get("mode");
+    const params = new URLSearchParams(window.location.search);
+    const m = params.get("mode");
     if (m === "signup") setMode("signup");
     else if (m === "signin" || m === "login") setMode("signin");
+
+    const nextParam = params.get("next");
+    if (nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")) {
+      setNextPath(nextParam);
+    }
   }, []);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
@@ -44,10 +68,11 @@ export default function AuthPage() {
 
     setGoogleLoading(true);
     try {
+      setRememberMePreference(mode === "signin" ? rememberMe : true);
       const { error: oauthErr } = await supabase.auth.signInWithOAuth({
         provider: "google",
         options: {
-          redirectTo: `${window.location.origin}/dashboard`,
+          redirectTo: `${window.location.origin}${nextPath}`,
         },
       });
       if (oauthErr) {
@@ -72,14 +97,20 @@ export default function AuthPage() {
         const res = await fetch("/api/auth/signup", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: email.trim(), password }),
+          body: JSON.stringify({
+            firstName: firstName.trim(),
+            lastName: lastName.trim(),
+            email: email.trim(),
+            password,
+          }),
         });
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data.message ?? "Signup failed.");
         }
         if (data.emailVerified) {
-          router.push("/dashboard");
+          setRememberMePreference(true);
+          router.push(nextPath);
           router.refresh();
         } else {
           setNotice(
@@ -104,7 +135,8 @@ export default function AuthPage() {
         throw new Error(signInErr.message);
       }
 
-      router.push("/dashboard");
+      setRememberMePreference(rememberMe);
+      router.push(nextPath);
       router.refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Authentication failed.");
@@ -119,7 +151,7 @@ export default function AuthPage() {
 
       <div className="relative z-10 grid w-full lg:grid-cols-2">
         {/* LEFT: Animated Cinematic Studio Showcase */}
-        <div className="relative hidden flex-col justify-between overflow-hidden border-r border-white/[0.08] bg-black/35 p-10 backdrop-blur-md lg:flex xl:p-14">
+        <div className="relative hidden flex-col justify-between overflow-hidden border-r border-white/[0.08] bg-black/45 p-10 lg:flex xl:p-14">
           <div className="flex items-center justify-between">
             <Link href="/" aria-label="EarnyBee Home">
               <BrandLogo variant="full" size="md" />
@@ -211,7 +243,7 @@ export default function AuthPage() {
             </div>
 
             <div className="gradient-border-box">
-              <div className="rounded-[calc(1.125rem-1.5px)] bg-[#090b14]/95 p-6 backdrop-blur-2xl sm:p-8">
+              <div className="rounded-[calc(1.125rem-1.5px)] bg-[#090b14]/98 p-6 sm:p-8">
                 {/* Mode Toggle Tabs */}
                 <div className="grid grid-cols-2 rounded-xl border border-white/10 bg-black/50 p-1 text-xs font-semibold">
                   {(
@@ -281,6 +313,54 @@ export default function AuthPage() {
                 </div>
 
                 <form onSubmit={handleSubmit} className="space-y-4">
+                  {mode === "signup" && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="auth-first-name"
+                          className="mb-1.5 block text-xs font-medium text-zinc-300"
+                        >
+                          First name
+                        </label>
+                        <div className="relative">
+                          <User className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                          <Input
+                            id="auth-first-name"
+                            type="text"
+                            required
+                            autoComplete="given-name"
+                            value={firstName}
+                            onChange={(e) => setFirstName(e.target.value)}
+                            placeholder="Alex"
+                            className="pl-10"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="auth-last-name"
+                          className="mb-1.5 block text-xs font-medium text-zinc-300"
+                        >
+                          Last name
+                        </label>
+                        <div className="relative">
+                          <User className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+                          <Input
+                            id="auth-last-name"
+                            type="text"
+                            required
+                            autoComplete="family-name"
+                            value={lastName}
+                            onChange={(e) => setLastName(e.target.value)}
+                            placeholder="Morgan"
+                            className="pl-10"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <label
                       htmlFor="auth-email"
@@ -314,7 +394,7 @@ export default function AuthPage() {
                       <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-500" />
                       <Input
                         id="auth-password"
-                        type="password"
+                        type={showPassword ? "text" : "password"}
                         required
                         minLength={8}
                         autoComplete={
@@ -323,10 +403,39 @@ export default function AuthPage() {
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="At least 8 characters"
-                        className="pl-10"
+                        className="pr-10 pl-10"
                       />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        aria-pressed={showPassword}
+                        className="absolute top-1/2 right-3 -translate-y-1/2 rounded-md p-1 text-zinc-400 transition-colors hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
                     </div>
                   </div>
+
+                  {mode === "signin" && (
+                    <StudioCheckbox
+                      checked={rememberMe}
+                      onChange={setRememberMe}
+                      className="p-2.5 text-xs"
+                      label={
+                        <span>
+                          <span className="font-medium text-white">Remember me</span>
+                          <span className="block text-[11px] text-zinc-400">
+                            Stay signed in on this device until you sign out
+                          </span>
+                        </span>
+                      }
+                    />
+                  )}
 
                   {error && (
                     <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">

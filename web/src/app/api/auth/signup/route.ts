@@ -4,6 +4,16 @@ import { checkSignupRateLimit, getClientIp } from "@/lib/abuse/protection";
 import { createRequestSupabaseClient } from "@/lib/supabase/server";
 
 const signupSchema = z.object({
+  firstName: z
+    .string()
+    .trim()
+    .min(1, "Please enter your first name.")
+    .max(60, "First name is too long."),
+  lastName: z
+    .string()
+    .trim()
+    .min(1, "Please enter your last name.")
+    .max(60, "Last name is too long."),
   email: z.string().trim().email("Please enter a valid email address."),
   password: z
     .string()
@@ -71,11 +81,17 @@ export async function POST(request: Request) {
   }
 
   const origin = new URL(request.url).origin;
+  const fullName = `${parsed.data.firstName} ${parsed.data.lastName}`.trim();
   const { data, error } = await supabase.auth.signUp({
     email: parsed.data.email,
     password: parsed.data.password,
     options: {
       emailRedirectTo: `${origin}/new`,
+      data: {
+        first_name: parsed.data.firstName,
+        last_name: parsed.data.lastName,
+        full_name: fullName,
+      },
     },
   });
 

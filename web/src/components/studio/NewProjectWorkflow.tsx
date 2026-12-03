@@ -33,6 +33,7 @@ import {
   formatResetDate,
   useStudio,
 } from "./StudioContext";
+import { VideoProcessingStage } from "./VideoProcessingStage";
 
 type SourceTab = "youtube" | "upload" | "google_drive";
 type WorkflowPhase = "configure" | "analyzing" | "select" | "exporting";
@@ -1170,49 +1171,12 @@ export function NewProjectWorkflow() {
       {/* PHASE 2: STEP 5 — ANALYSIS PROGRESS                               */}
       {/* ================================================================= */}
       {phase === "analyzing" && (
-        <section className="studio-card mx-auto max-w-2xl rounded-2xl p-8 text-center">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-violet-500/20 text-2xl text-violet-300 ring-1 ring-violet-400/40">
-            ✦
-          </div>
-          <h2 className="mt-4 text-2xl font-bold text-white">
-            Finding your best moments...
-          </h2>
-          <p className="mt-1 text-sm text-zinc-400">
-            Only the analysis fee was charged. Clip credits will not be reserved
-            until you preview and press Export.
-          </p>
-
-          <div className="mt-6 h-2 overflow-hidden rounded-full bg-white/10">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-violet-500 via-fuchsia-500 to-cyan-400 transition-all duration-500"
-              style={{ width: `${Math.max(12, Math.min(100, jobProgress))}%` }}
-            />
-          </div>
-
-          <div className="mt-6 grid grid-cols-2 gap-3 text-left sm:grid-cols-4">
-            {PROGRESS_STAGES.map((stage, idx) => {
-              const done = idx < activeStageIndex;
-              const current = idx === activeStageIndex;
-              return (
-                <div
-                  key={stage.key}
-                  className={`rounded-xl border p-3 text-xs ${
-                    current
-                      ? "border-violet-400/60 bg-violet-500/15 text-white"
-                      : done
-                        ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
-                        : "border-white/10 bg-white/[0.02] text-zinc-500"
-                  }`}
-                >
-                  <div className="font-semibold">
-                    {done ? "✓ " : current ? "● " : ""}
-                    {stage.label}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+        <VideoProcessingStage
+          status={jobStatus}
+          progress={jobProgress}
+          mode="analyzing"
+          videoTitle={quickCheck?.title}
+        />
       )}
 
       {/* ================================================================= */}
@@ -1305,6 +1269,17 @@ export function NewProjectWorkflow() {
               </button>
             </div>
           </div>
+
+          {/* Live Mascot Export Stage while clips render */}
+          {phase === "exporting" && jobStatus !== "done" && (
+            <VideoProcessingStage
+              status={jobStatus}
+              progress={jobProgress}
+              mode="exporting"
+              videoTitle={quickCheck?.title}
+              compact
+            />
+          )}
 
           {/* Clip Cards Grid */}
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
