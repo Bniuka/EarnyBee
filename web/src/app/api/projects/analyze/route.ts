@@ -68,6 +68,11 @@ const analyzeRequestSchema = z.object({
       "neon_cyan",
       "electric_green",
       "minimal_white",
+      "fire_punch",
+      "cinematic_gold",
+      "karaoke_box",
+      "glitch_rgb",
+      "word_by_word",
     ])
     .default("default"),
   language: z.string().trim().min(2).max(12).default("auto"),
