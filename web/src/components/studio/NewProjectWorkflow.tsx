@@ -1043,12 +1043,18 @@ export function NewProjectWorkflow() {
                           </button>
                         )}
                       </div>
-                      <div className="mt-2 grid grid-cols-2 gap-3">
+                      <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-3">
                         {CLIP_RESOLUTIONS.map((resOpt) => {
                           const selected = resolution === resOpt;
                           const addon = pricingConfig.resolutionAddons[resOpt];
                           const locked =
                             resOpt === "1080p" && !balance.canUnlock1080p;
+                          const subtitle =
+                            resOpt === "480p"
+                              ? "⚡ 2-3× faster render"
+                              : resOpt === "720p"
+                                ? "Balanced HD quality"
+                                : "Crisp Full HD";
                           return (
                             <button
                               key={resOpt}
@@ -1070,6 +1076,9 @@ export function NewProjectWorkflow() {
                                     : `+${formatCredits(addon)} cr/clip`}
                                 </span>
                               </div>
+                              <p className="mt-1 text-[11px] text-zinc-400">
+                                {subtitle}
+                              </p>
                               {locked && (
                                 <p className="mt-1 text-[11px] text-amber-300">
                                   🔒 Requires purchased credits

@@ -64,16 +64,22 @@ describe("calculatePrice — all 12 duration × style × resolution combinations
     `${ClipDurationSeconds}-${ClipStyle}-${ClipResolution}`,
     number
   > = {
+    "20-normal-480p": 5.0,
     "20-normal-720p": 5.0,
     "20-normal-1080p": 6.0,
+    "20-premium-480p": 7.5,
     "20-premium-720p": 7.5,
     "20-premium-1080p": 8.5,
+    "40-normal-480p": 7.5,
     "40-normal-720p": 7.5,
     "40-normal-1080p": 8.5,
+    "40-premium-480p": 10.0,
     "40-premium-720p": 10.0,
     "40-premium-1080p": 11.0,
+    "60-normal-480p": 10.0,
     "60-normal-720p": 10.0,
     "60-normal-1080p": 11.0,
+    "60-premium-480p": 12.5,
     "60-premium-720p": 12.5,
     "60-premium-1080p": 13.5,
   };

@@ -326,8 +326,8 @@ def render_vertical_clip(
     else:
         fc_parts.append("[voice_mix]alimiter=limit=0.95[aout]")
 
-    max_bitrate = "4500k" if target_w >= 1080 else "2500k"
-    buf_size = "9000k" if target_w >= 1080 else "5000k"
+    max_bitrate = "4500k" if target_w >= 1080 else ("1400k" if target_w <= 480 else "2500k")
+    buf_size = "9000k" if target_w >= 1080 else ("2800k" if target_w <= 480 else "5000k")
 
     cmd += [
         "-t",

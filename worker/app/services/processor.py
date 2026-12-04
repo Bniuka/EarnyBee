@@ -57,6 +57,8 @@ def _probe_video_duration_seconds(video_path: Path) -> float:
 
 
 def _resolve_dimensions(resolution: str, settings: Settings) -> Tuple[int, int]:
+    if resolution == "480p":
+        return (480, 854)
     if resolution == "720p":
         return (720, 1280)
     if resolution == "1080p":
@@ -188,7 +190,7 @@ def process_job(
         )
 
         job_res = str(job.get("resolution") or "720p").lower()
-        default_yt_height = 1080 if "1080" in job_res else 720
+        default_yt_height = 1080 if "1080" in job_res else (480 if "480" in job_res else 720)
 
         def _ensure_full_youtube_source(max_height: int) -> Path:
             nonlocal full_source_ready
@@ -467,7 +469,12 @@ def process_job(
             is_premium = clip_render_style == "premium"
             clip_resolution = str(clip.get("resolution") or job.get("resolution") or "720p")
             target_w, target_h = _resolve_dimensions(clip_resolution, settings)
-            clip_max_height = 1080 if "1080" in clip_resolution.lower() else 720
+            clip_max_height = (
+                1080
+                if "1080" in clip_resolution.lower()
+                else (480 if "480" in clip_resolution.lower() else 720)
+            )
+            clip_ffmpeg_preset = "ultrafast" if "480" in clip_resolution.lower() else None
             is_watermarked = bool(clip.get("watermarked", job.get("watermarked", False)))
             watermark_text = "CLIPPER" if is_watermarked else None
 
@@ -586,6 +593,7 @@ def process_job(
                     audio_bundle=audio_bundle,
                     output_width=target_w,
                     output_height=target_h,
+                    ffmpeg_preset=clip_ffmpeg_preset,
                     watermark_text=watermark_text,
                     enable_audio_fx=is_premium,
                 )

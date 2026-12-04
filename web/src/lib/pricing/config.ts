@@ -18,7 +18,7 @@ export type PresetClipCount = (typeof CLIP_COUNTS)[number];
 export const CLIP_STYLES = ["normal", "premium"] as const;
 export type ClipStyle = (typeof CLIP_STYLES)[number];
 
-export const CLIP_RESOLUTIONS = ["720p", "1080p"] as const;
+export const CLIP_RESOLUTIONS = ["480p", "720p", "1080p"] as const;
 export type ClipResolution = (typeof CLIP_RESOLUTIONS)[number];
 
 export const MOMENT_TYPES = [
@@ -167,6 +167,16 @@ export const PRICING_RULES_SEED: readonly PricingRuleRow[] = [
     numeric_value: 5.0,
     unit: "credits_per_clip",
     metadata: { style: "premium" },
+    is_active: true,
+  },
+  {
+    rule_key: "resolution.480p",
+    category: "resolution",
+    label: "480p Fast resolution",
+    description: "Fast 480p export (2-3x quicker download & render)",
+    numeric_value: 0.0,
+    unit: "credits_per_clip",
+    metadata: { resolution: "480p" },
     is_active: true,
   },
   {
@@ -365,6 +375,7 @@ export function buildPricingConfigFromRules(
   };
 
   const resolutionAddons: Record<ClipResolution, number> = {
+    "480p": 0.0,
     "720p": 0.0,
     "1080p": 1.0,
   };
@@ -400,7 +411,11 @@ export function buildPricingConfigFromRules(
       }
       case "resolution": {
         const resolution = String(meta.resolution ?? row.rule_key.split(".")[1]);
-        if (resolution === "720p" || resolution === "1080p") {
+        if (
+          resolution === "480p" ||
+          resolution === "720p" ||
+          resolution === "1080p"
+        ) {
           resolutionAddons[resolution] = value;
         }
         break;
