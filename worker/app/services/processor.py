@@ -418,7 +418,8 @@ def process_job(
         clip_errors: List[str] = []
 
         music_enabled = bool(project.get("music_enabled", True))
-        sfx_enabled = False
+        # Enable 5-stage cinematic sound layering (hook boom + reveal whoosh + ending impact) on Premium clips
+        sfx_enabled = music_enabled
         hook_banner_enabled = bool(project.get("hook_banner_enabled", True))
         project_caption_style = str(project.get("caption_style") or "default")
         export_reservation_id = job.get("export_reservation_id")

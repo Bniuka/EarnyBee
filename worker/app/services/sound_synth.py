@@ -238,3 +238,91 @@ def synthesize_whoosh_sfx(output_path: Path) -> Path:
     sig = (0.55 * smooth_noise + sub) * env
 
     return _write_stereo_wav(output_path, sig)
+
+
+def synthesize_cinematic_boom_sfx(output_path: Path) -> Path:
+    """
+    Deep movie-trailer hook boom (~1.1s):
+    Warm 115 Hz -> 34 Hz sub-bass pitch drop + subtle atmospheric shimmer tail.
+    Designed to grab attention in seconds 0-3 without harsh high frequencies.
+    """
+    dur = 1.15
+    n = int(dur * SAMPLE_RATE)
+    t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float64)
+
+    # Exponential pitch drop for chesty cinema impact
+    freq = 34.0 + 82.0 * np.exp(-9.5 * t)
+    phase = 2.0 * np.pi * np.cumsum(freq) / SAMPLE_RATE
+    attack = np.minimum(1.0, t / 0.012)
+    decay = np.exp(-3.4 * t)
+    sub_boom = (0.82 * np.sin(phase) + 0.24 * np.sin(2.0 * phase)) * attack * decay
+
+    # Subtle filtered atmospheric air tail
+    rng = np.random.default_rng(101)
+    noise = rng.standard_normal(n)
+    kernel = np.ones(45, dtype=np.float64) / 45.0
+    air = np.convolve(noise, kernel, mode="same") * 0.22 * np.exp(-2.6 * t) * attack
+
+    mono = np.tanh((sub_boom + air) * 1.15) * 0.85
+    # Slight stereo depth
+    shift = int(0.004 * SAMPLE_RATE)
+    stereo = np.stack([mono, np.roll(mono, shift)], axis=1)
+    return _write_stereo_wav(output_path, stereo)
+
+
+def synthesize_riser_whoosh_sfx(output_path: Path) -> Path:
+    """
+    Cinematic build-up riser + transition whoosh (~1.05s) for the main reveal beat.
+    Soft rising breath that peaks smoothly at 82% and releases cleanly.
+    """
+    dur = 1.05
+    n = int(dur * SAMPLE_RATE)
+    t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float64)
+    u = t / dur
+
+    rng = np.random.default_rng(202)
+    noise = rng.standard_normal(n)
+    kernel = np.ones(26, dtype=np.float64) / 26.0
+    silky_air = np.convolve(noise, kernel, mode="same")
+
+    # Swell up to u=0.82, then clean fast whoosh release
+    rise_env = np.where(
+        u < 0.82,
+        (u / 0.82) ** 2.2,
+        np.maximum(0.0, 1.0 - ((u - 0.82) / 0.18)) ** 1.4,
+    )
+    # Gentle rising harmonic sweep (120 Hz -> 420 Hz)
+    sweep_freq = 120.0 + 300.0 * (u ** 2.0)
+    sweep_phase = 2.0 * np.pi * np.cumsum(sweep_freq) / SAMPLE_RATE
+    tone = 0.28 * np.sin(sweep_phase)
+
+    mono = (0.72 * silky_air + tone) * rise_env * 0.82
+    shift = int(0.006 * SAMPLE_RATE)
+    stereo = np.stack([mono, np.roll(mono, shift)], axis=1)
+    return _write_stereo_wav(output_path, stereo)
+
+
+def synthesize_ending_impact_sfx(output_path: Path) -> Path:
+    """
+    Clean cinematic ending hit (~0.95s) paired with the closing fade-out.
+    Slightly tighter & smoother than the opening hook boom.
+    """
+    dur = 0.95
+    n = int(dur * SAMPLE_RATE)
+    t = np.linspace(0.0, dur, n, endpoint=False, dtype=np.float64)
+
+    freq = 40.0 + 68.0 * np.exp(-11.0 * t)
+    phase = 2.0 * np.pi * np.cumsum(freq) / SAMPLE_RATE
+    attack = np.minimum(1.0, t / 0.015)
+    decay = np.exp(-4.2 * t)
+    hit = (0.76 * np.sin(phase) + 0.20 * np.sin(2.0 * phase)) * attack * decay
+
+    rng = np.random.default_rng(303)
+    noise = rng.standard_normal(n)
+    kernel = np.ones(52, dtype=np.float64) / 52.0
+    tail = np.convolve(noise, kernel, mode="same") * 0.18 * np.exp(-3.5 * t) * attack
+
+    mono = np.tanh((hit + tail) * 1.05) * 0.78
+    shift = int(0.005 * SAMPLE_RATE)
+    stereo = np.stack([mono, np.roll(mono, shift)], axis=1)
+    return _write_stereo_wav(output_path, stereo)

@@ -184,11 +184,25 @@ def render_vertical_clip(
         and audio_bundle.music_path
         and audio_bundle.music_path.exists()
     )
-    has_sfx = bool(
+    has_hook_sfx = bool(
         enable_audio_fx
         and audio_bundle
         and audio_bundle.hook_sfx_path
         and audio_bundle.hook_sfx_path.exists()
+    )
+    has_transition_sfx = bool(
+        enable_audio_fx
+        and duration >= 12.0
+        and audio_bundle
+        and audio_bundle.transition_sfx_path
+        and audio_bundle.transition_sfx_path.exists()
+    )
+    has_ending_sfx = bool(
+        enable_audio_fx
+        and duration >= 8.0
+        and audio_bundle
+        and audio_bundle.ending_sfx_path
+        and audio_bundle.ending_sfx_path.exists()
     )
 
     # Build FFmpeg inputs
@@ -203,43 +217,70 @@ def render_vertical_clip(
 
     next_input_idx = 1
     music_idx: Optional[int] = None
-    sfx_idx: Optional[int] = None
+    hook_sfx_idx: Optional[int] = None
+    transition_sfx_idx: Optional[int] = None
+    ending_sfx_idx: Optional[int] = None
 
     if has_music and audio_bundle and audio_bundle.music_path:
         music_idx = next_input_idx
         next_input_idx += 1
         cmd += ["-stream_loop", "-1", "-i", str(audio_bundle.music_path)]
 
-    if has_sfx and audio_bundle and audio_bundle.hook_sfx_path:
-        sfx_idx = next_input_idx
+    if has_hook_sfx and audio_bundle and audio_bundle.hook_sfx_path:
+        hook_sfx_idx = next_input_idx
         next_input_idx += 1
         cmd += ["-i", str(audio_bundle.hook_sfx_path)]
 
-    # Build filter_complex: video + broadcast voice + sidechain-ducked music + hook SFX
+    if has_transition_sfx and audio_bundle and audio_bundle.transition_sfx_path:
+        transition_sfx_idx = next_input_idx
+        next_input_idx += 1
+        cmd += ["-i", str(audio_bundle.transition_sfx_path)]
+
+    if has_ending_sfx and audio_bundle and audio_bundle.ending_sfx_path:
+        ending_sfx_idx = next_input_idx
+        next_input_idx += 1
+        cmd += ["-i", str(audio_bundle.ending_sfx_path)]
+
+    # Build filter_complex: 5-stage cinematic audio architecture
+    #  Stage 1 (0-3s Hook): Deep cinematic boom + smooth 1.5s music fade-in
+    #  Stage 2 (Build-up): Rhythmic category music ducked cleanly under voice
+    #  Stage 3 (~38% Main Reveal): Riser + transition whoosh on reveal beat
+    #  Stage 4 (Showcase): Full energetic music ducked dynamically under voice
+    #  Stage 5 (Final ~2s Ending): Final cinematic impact + smooth 2.0s fade-out
     fc_parts: list[str] = [f"[0:v]{vf_chain}[vout]"]
 
-    # Normalize voice track to stereo 44.1kHz, remove low rumble, EBU R128 loudness normalize
+    # Voiceover: 85-100% broadcast clarity (44.1kHz stereo, 80Hz highpass, -16 LUFS)
+    voice_vol = audio_bundle.voice_volume if audio_bundle else 0.96
     voice_base = (
         "aformat=sample_rates=44100:channel_layouts=stereo,"
         "highpass=f=80,"
-        "loudnorm=I=-16:TP=-1.5:LRA=11"
+        "loudnorm=I=-16:TP=-1.5:LRA=11,"
+        f"volume={voice_vol:.3f}"
     )
 
     if music_idx is not None:
         fc_parts.append(f"[0:a]{voice_base},asplit=2[voice_mix][voice_sc]")
-        fade_out_start = max(0.2, duration - 1.2)
-        fade_out_dur = min(1.2, max(0.2, duration * 0.25))
-        music_vol = audio_bundle.music_volume if audio_bundle else 0.11
+        fade_in_dur = min(
+            audio_bundle.fade_in_seconds if audio_bundle else 1.5,
+            max(0.4, duration * 0.12),
+        )
+        fade_out_dur = min(
+            audio_bundle.fade_out_seconds if audio_bundle else 2.0,
+            max(0.6, duration * 0.18),
+        )
+        fade_out_start = max(fade_in_dur + 0.2, duration - fade_out_dur)
+        music_vol = audio_bundle.music_volume if audio_bundle else 0.15
+
         fc_parts.append(
             f"[{music_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
             f"atrim=0:{duration:.3f},asetpts=PTS-STARTPTS,"
             f"volume={music_vol:.3f},"
-            f"afade=t=in:st=0:d=0.6,"
-            f"afade=t=out:st={fade_out_start:.3f}:d={fade_out_dur:.3f}[music_bed]"
+            f"afade=t=in:st=0:d={fade_in_dur:.2f},"
+            f"afade=t=out:st={fade_out_start:.3f}:d={fade_out_dur:.2f}[music_bed]"
         )
         # Sidechain-duck background music automatically whenever the speaker talks
         fc_parts.append(
-            "[music_bed][voice_sc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=350[music_ducked]"
+            "[music_bed][voice_sc]sidechaincompress=threshold=0.02:ratio=5.5:attack=25:release=350[music_ducked]"
         )
     else:
         fc_parts.append(f"[0:a]{voice_base}[voice_mix]")
@@ -248,13 +289,34 @@ def render_vertical_clip(
     if music_idx is not None:
         mix_labels.append("[music_ducked]")
 
-    if sfx_idx is not None:
-        sfx_vol = audio_bundle.hook_sfx_volume if audio_bundle else 0.35
+    # Stage 1: Opening Hook Boom (t = 40ms, 40-70% impact level)
+    if hook_sfx_idx is not None:
+        hook_vol = audio_bundle.hook_sfx_volume if audio_bundle else 0.48
         fc_parts.append(
-            f"[{sfx_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-            f"adelay=50|50,volume={sfx_vol:.3f}[sfx_hook]"
+            f"[{hook_sfx_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"adelay=40|40,volume={hook_vol:.3f}[sfx_hook]"
         )
         mix_labels.append("[sfx_hook]")
+
+    # Stage 3: Main Reveal Riser + Whoosh (~36% into clip, e.g. ~7.2s on 20s / ~14.4s on 40s)
+    if transition_sfx_idx is not None:
+        trans_vol = audio_bundle.transition_sfx_volume if audio_bundle else 0.32
+        reveal_ms = int(round(max(3.5, duration * 0.36) * 1000))
+        fc_parts.append(
+            f"[{transition_sfx_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"adelay={reveal_ms}|{reveal_ms},volume={trans_vol:.3f}[sfx_reveal]"
+        )
+        mix_labels.append("[sfx_reveal]")
+
+    # Stage 5: Ending Cinematic Impact (~1.6s before clip ends, paired with fade-out)
+    if ending_sfx_idx is not None:
+        end_vol = audio_bundle.ending_sfx_volume if audio_bundle else 0.44
+        end_ms = int(round(max(2.0, duration - 1.6) * 1000))
+        fc_parts.append(
+            f"[{ending_sfx_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"adelay={end_ms}|{end_ms},volume={end_vol:.3f}[sfx_end]"
+        )
+        mix_labels.append("[sfx_end]")
 
     if len(mix_labels) > 1:
         fc_parts.append(

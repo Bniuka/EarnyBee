@@ -8,24 +8,91 @@ from typing import Dict, List, Optional, Sequence
 
 from app.services.sound_synth import (
     synthesize_category_music_bed,
+    synthesize_cinematic_boom_sfx,
+    synthesize_ending_impact_sfx,
     synthesize_hook_pop_sfx,
+    synthesize_riser_whoosh_sfx,
     synthesize_whoosh_sfx,
 )
 
 logger = logging.getLogger(__name__)
 
-# Category -> music volume bed (relative to normalized voice) and preferred SFX cue
+# Category -> tuned audio mix profile following cinematic broadcast ranges:
+#   - Voiceover: 85-100% (normalized -16 LUFS)
+#   - Background music: 10-20% (sidechain-ducked when speaker talks)
+#   - Sound effects (risers / whooshes): 25-50%
+#   - Cinematic impacts (hook boom / ending hit): 40-70%
 CATEGORY_AUDIO_PROFILES: Dict[str, Dict[str, object]] = {
-    "exciting": {"music_volume": 0.13, "sfx": "whoosh"},
-    "surprising": {"music_volume": 0.12, "sfx": "whoosh"},
-    "emotional": {"music_volume": 0.11, "sfx": "pop"},
-    "emotional_life_lesson": {"music_volume": 0.11, "sfx": "pop"},
-    "hard_life_lesson": {"music_volume": 0.11, "sfx": "whoosh"},
-    "moral_lesson": {"music_volume": 0.11, "sfx": "pop"},
-    "story": {"music_volume": 0.10, "sfx": "pop"},
-    "funny": {"music_volume": 0.12, "sfx": "pop"},
-    "insight": {"music_volume": 0.10, "sfx": "pop"},
-    "normal": {"music_volume": 0.09, "sfx": "pop"},
+    "exciting": {
+        "music_volume": 0.18,
+        "hook_impact_volume": 0.54,
+        "transition_sfx_volume": 0.36,
+        "ending_impact_volume": 0.48,
+        "sfx": "boom",
+    },
+    "surprising": {
+        "music_volume": 0.17,
+        "hook_impact_volume": 0.52,
+        "transition_sfx_volume": 0.35,
+        "ending_impact_volume": 0.46,
+        "sfx": "boom",
+    },
+    "hard_life_lesson": {
+        "music_volume": 0.16,
+        "hook_impact_volume": 0.50,
+        "transition_sfx_volume": 0.34,
+        "ending_impact_volume": 0.46,
+        "sfx": "boom",
+    },
+    "emotional_life_lesson": {
+        "music_volume": 0.15,
+        "hook_impact_volume": 0.44,
+        "transition_sfx_volume": 0.28,
+        "ending_impact_volume": 0.42,
+        "sfx": "boom",
+    },
+    "emotional": {
+        "music_volume": 0.15,
+        "hook_impact_volume": 0.44,
+        "transition_sfx_volume": 0.28,
+        "ending_impact_volume": 0.42,
+        "sfx": "boom",
+    },
+    "moral_lesson": {
+        "music_volume": 0.15,
+        "hook_impact_volume": 0.46,
+        "transition_sfx_volume": 0.30,
+        "ending_impact_volume": 0.44,
+        "sfx": "boom",
+    },
+    "story": {
+        "music_volume": 0.14,
+        "hook_impact_volume": 0.42,
+        "transition_sfx_volume": 0.28,
+        "ending_impact_volume": 0.40,
+        "sfx": "boom",
+    },
+    "funny": {
+        "music_volume": 0.16,
+        "hook_impact_volume": 0.42,
+        "transition_sfx_volume": 0.34,
+        "ending_impact_volume": 0.40,
+        "sfx": "pop",
+    },
+    "insight": {
+        "music_volume": 0.14,
+        "hook_impact_volume": 0.45,
+        "transition_sfx_volume": 0.32,
+        "ending_impact_volume": 0.42,
+        "sfx": "boom",
+    },
+    "normal": {
+        "music_volume": 0.12,
+        "hook_impact_volume": 0.40,
+        "transition_sfx_volume": 0.26,
+        "ending_impact_volume": 0.38,
+        "sfx": "boom",
+    },
 }
 
 # Category -> relative folder paths inside `<repo>/Music/` (and `worker/assets/audio/music/`)
@@ -62,8 +129,15 @@ SUPPORTED_AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
 class ClipAudioBundle:
     music_path: Optional[Path]
     music_volume: float
-    hook_sfx_path: Optional[Path]
-    hook_sfx_volume: float = 0.35
+    voice_volume: float = 0.96
+    fade_in_seconds: float = 1.5
+    fade_out_seconds: float = 2.0
+    hook_sfx_path: Optional[Path] = None
+    hook_sfx_volume: float = 0.48
+    transition_sfx_path: Optional[Path] = None
+    transition_sfx_volume: float = 0.32
+    ending_sfx_path: Optional[Path] = None
+    ending_sfx_volume: float = 0.44
 
 
 def get_assets_root() -> Path:
@@ -129,18 +203,35 @@ def _pick_category_music_track(cat: str, music_roots: Sequence[Path]) -> Optiona
     return None
 
 
+def _resolve_sfx_asset(
+    stem: str,
+    sfx_roots: Sequence[Path],
+    gen_dir: Path,
+    synth_fn,
+) -> Path:
+    for root in sfx_roots:
+        found = _find_custom_asset(root, stem)
+        if found:
+            return found
+    fallback = gen_dir / "sfx" / f"{stem}.wav"
+    if not fallback.exists():
+        synth_fn(fallback)
+    return fallback
+
+
 def resolve_clip_audio_bundle(
     category: Optional[str],
     *,
     music_enabled: bool = True,
-    sfx_enabled: bool = False,
+    sfx_enabled: bool = True,
     cache_dir: Optional[Path] = None,
 ) -> ClipAudioBundle:
     """
-    Resolves background music and hook SFX for a clip's category:
-      1. Picks a random track from `<repo>/Music/{category_folder}/` (or `worker/assets/audio/music/`).
-      2. Falls back to built-in 100% original procedural beds & crisp pop/whoosh SFX
-         cached under `cache_dir` (or `worker/assets/audio/_generated/`).
+    Resolves full 5-stage cinematic audio bundle for a clip's category:
+      - Curated background music from `<repo>/Music/{category_folder}/` (10-20% bed)
+      - Stage 1 Hook Impact (`hook_boom` or `hook_pop`, 40-70%)
+      - Stage 3 Reveal Riser + Transition Whoosh (`transition_whoosh`, 25-50%)
+      - Stage 5 Ending Cinematic Impact (`ending_impact`, 40-70%)
     """
     cat = (category or "normal").strip().lower()
     if cat not in CATEGORY_AUDIO_PROFILES:
@@ -150,7 +241,7 @@ def resolve_clip_audio_bundle(
     assets_root = get_assets_root()
     repo_music_dir = get_repo_music_root()
     worker_music_dir = assets_root / "music"
-    sfx_dir = assets_root / "sfx"
+    sfx_roots = (repo_music_dir / "sfx", assets_root / "sfx")
     gen_dir = cache_dir or (assets_root / "_generated")
 
     music_path: Optional[Path] = None
@@ -170,23 +261,41 @@ def resolve_clip_audio_bundle(
             music_path = fallback_wav
 
     hook_sfx_path: Optional[Path] = None
+    transition_sfx_path: Optional[Path] = None
+    ending_sfx_path: Optional[Path] = None
+
     if sfx_enabled:
         sfx_kind = str(profile["sfx"])
-        hook_sfx_path = _find_custom_asset(sfx_dir, f"hook_{sfx_kind}") or _find_custom_asset(
-            sfx_dir, "hook_pop"
+        if sfx_kind == "pop":
+            hook_sfx_path = _resolve_sfx_asset(
+                "hook_pop", sfx_roots, gen_dir, synthesize_hook_pop_sfx
+            )
+        elif sfx_kind == "whoosh":
+            hook_sfx_path = _resolve_sfx_asset(
+                "hook_whoosh", sfx_roots, gen_dir, synthesize_whoosh_sfx
+            )
+        else:
+            hook_sfx_path = _resolve_sfx_asset(
+                "hook_boom", sfx_roots, gen_dir, synthesize_cinematic_boom_sfx
+            )
+
+        transition_sfx_path = _resolve_sfx_asset(
+            "transition_whoosh", sfx_roots, gen_dir, synthesize_riser_whoosh_sfx
         )
-        if hook_sfx_path is None:
-            fallback_sfx = gen_dir / "sfx" / f"hook_{sfx_kind}.wav"
-            if not fallback_sfx.exists():
-                if sfx_kind == "whoosh":
-                    synthesize_whoosh_sfx(fallback_sfx)
-                else:
-                    synthesize_hook_pop_sfx(fallback_sfx)
-            hook_sfx_path = fallback_sfx
+        ending_sfx_path = _resolve_sfx_asset(
+            "ending_impact", sfx_roots, gen_dir, synthesize_ending_impact_sfx
+        )
 
     return ClipAudioBundle(
         music_path=music_path,
         music_volume=float(profile["music_volume"]),
+        voice_volume=0.96,
+        fade_in_seconds=1.5,
+        fade_out_seconds=2.0,
         hook_sfx_path=hook_sfx_path,
-        hook_sfx_volume=0.35,
+        hook_sfx_volume=float(profile["hook_impact_volume"]),
+        transition_sfx_path=transition_sfx_path,
+        transition_sfx_volume=float(profile["transition_sfx_volume"]),
+        ending_sfx_path=ending_sfx_path,
+        ending_sfx_volume=float(profile["ending_impact_volume"]),
     )
