@@ -18,10 +18,13 @@ CATEGORY_AUDIO_PROFILES: Dict[str, Dict[str, object]] = {
     "exciting": {"music_volume": 0.13, "sfx": "whoosh"},
     "surprising": {"music_volume": 0.12, "sfx": "whoosh"},
     "emotional": {"music_volume": 0.11, "sfx": "pop"},
+    "emotional_life_lesson": {"music_volume": 0.11, "sfx": "pop"},
+    "hard_life_lesson": {"music_volume": 0.11, "sfx": "whoosh"},
     "moral_lesson": {"music_volume": 0.11, "sfx": "pop"},
     "story": {"music_volume": 0.10, "sfx": "pop"},
     "funny": {"music_volume": 0.12, "sfx": "pop"},
     "insight": {"music_volume": 0.10, "sfx": "pop"},
+    "normal": {"music_volume": 0.09, "sfx": "pop"},
 }
 
 SUPPORTED_AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg")

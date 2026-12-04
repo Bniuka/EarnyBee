@@ -154,6 +154,39 @@ def synthesize_category_music_bed(category: str, output_path: Path) -> Path:
             1.0,
             0.26,
         ),
+        # Warm heart-centered emotional life lesson bed (Am9 -> Fmaj7 -> Cmaj7 -> G6)
+        "emotional_life_lesson": (
+            [
+                (220.0, 261.63, 329.63, 246.94),
+                (174.61, 220.0, 261.63, 329.63),
+                (261.63, 329.63, 392.0, 246.94),
+                (196.0, 246.94, 293.66, 329.63),
+            ],
+            0.65,
+            0.34,
+        ),
+        # Focused driven hard life lesson bed (Em -> C -> G -> D)
+        "hard_life_lesson": (
+            [
+                (164.81, 196.0, 246.94),
+                (130.81, 196.0, 261.63),
+                (196.0, 246.94, 293.66),
+                (146.83, 220.0, 293.66),
+            ],
+            1.6,
+            0.32,
+        ),
+        # Subtle neutral lo-fi background bed for normal highlights
+        "normal": (
+            [
+                (261.63, 329.63, 392.0),
+                (220.0, 261.63, 329.63),
+                (174.61, 220.0, 261.63),
+                (196.0, 246.94, 293.66),
+            ],
+            0.5,
+            0.22,
+        ),
     }
 
     chords, pulse_hz, warmth = progressions.get(cat, progressions["insight"])

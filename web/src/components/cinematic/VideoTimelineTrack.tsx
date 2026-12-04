@@ -5,12 +5,15 @@ import type { StudioClip } from "@/components/studio/ClipCard";
 
 const CATEGORY_COLORS: Record<string, { hex: string; label: string }> = {
   exciting: { hex: "#F59E0B", label: "Exciting" },
+  emotional_life_lesson: { hex: "#EC4899", label: "Emotional Life Lesson" },
+  hard_life_lesson: { hex: "#7C3AED", label: "Hard Life Lesson" },
   moral_lesson: { hex: "#7C3AED", label: "Life Lesson" },
-  emotional: { hex: "#EC4899", label: "Emotional" },
+  emotional: { hex: "#F43F5E", label: "Emotional" },
   funny: { hex: "#22D3EE", label: "Funny" },
   surprising: { hex: "#06B6D4", label: "Surprising" },
   story: { hex: "#6366F1", label: "Story" },
   insight: { hex: "#10B981", label: "Insight" },
+  normal: { hex: "#94A3B8", label: "Normal" },
 };
 
 const WAVE_BARS = Array.from({ length: 96 }, (_, i) => {

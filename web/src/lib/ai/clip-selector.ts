@@ -4,12 +4,14 @@ import type { ClipDurationSeconds, MomentType } from "@/lib/pricing";
 
 export const CLIP_CATEGORIES = [
   "exciting",
-  "moral_lesson",
+  "emotional_life_lesson",
+  "hard_life_lesson",
   "emotional",
   "funny",
   "surprising",
   "story",
   "insight",
+  "normal",
 ] as const;
 
 export type ClipCategory = (typeof CLIP_CATEGORIES)[number];
@@ -165,12 +167,14 @@ const GEMINI_CLIPS_JSON_SCHEMA: Record<string, unknown> = {
 const RANKING_CRITERIA_AND_HARD_RULES = `
 WHAT COUNTS AS A BEST MOMENT (rank by these):
 1. exciting: high energy, a big reveal, a dramatic turn, conflict, a shocking fact
-2. moral_lesson: a clear takeaway, wisdom, a life lesson, "here is what I learned" moments
-3. emotional: vulnerable, inspiring, or powerful personal stories
-4. surprising: a bold claim, myth-busting, contrarian or unexpected opinion
-5. story: a mini story with setup, tension, and payoff
-6. funny: strong punchlines and memorable jokes
-7. insight: a specific tip or how-to that gives instant practical value
+2. emotional_life_lesson: a life lesson about humanity, life, relationships, family, empathy, healing, or heart-centered wisdom
+3. hard_life_lesson: a life lesson about business, psychology, biology, science, technical mastery, discipline, money, strategy, or hard truths
+4. emotional: vulnerable, inspiring, or powerful personal stories
+5. surprising: a bold claim, myth-busting, contrarian or unexpected opinion
+6. story: a mini story with setup, tension, and payoff
+7. funny: strong punchlines and memorable jokes
+8. insight: a specific tip or how-to that gives instant practical value
+9. normal: fallback category when a strong clip does not clearly fit any of the specialized categories above
 
 HARD RULES (STRICTLY ENFORCED):
 - Each clip must make complete sense on its own, with zero missing context.
@@ -564,12 +568,18 @@ export async function selectClips(
     switch (momentType) {
       case "exciting":
         return "MOMENT FOCUS: Strongly prioritize high-energy, exciting, shocking, bold-claim, or dramatic reveal moments (`exciting` / `surprising`).";
+      case "emotional_life_lesson":
+        return "MOMENT FOCUS: Strongly prioritize life lessons about humanity, relationships, family, empathy, and heart-centered wisdom (`emotional_life_lesson`).";
+      case "hard_life_lesson":
+        return "MOMENT FOCUS: Strongly prioritize hard life lessons about business, psychology, biology, science, technical mastery, discipline, and strategy (`hard_life_lesson`).";
       case "life_lessons":
-        return "MOMENT FOCUS: Strongly prioritize wisdom, life lessons, mindset shifts, actionable frameworks, and memorable takeaways (`moral_lesson` / `insight`).";
+        return "MOMENT FOCUS: Strongly prioritize wisdom and life lessons (`emotional_life_lesson` and `hard_life_lesson`).";
       case "emotional":
         return "MOMENT FOCUS: Strongly prioritize heartfelt, vulnerable, inspiring, and deeply moving personal stories (`emotional` / `story`).";
       case "funny":
         return "MOMENT FOCUS: Strongly prioritize comedic stories, witty banter, sharp punchlines, and genuinely laugh-out-loud moments (`funny`).";
+      case "normal":
+        return "MOMENT FOCUS: Select clean, natural, well-paced standalone highlights (`normal`) even if they are not overly dramatic.";
       default:
         return null;
     }

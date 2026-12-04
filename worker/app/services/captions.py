@@ -8,13 +8,16 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 # Category -> (Short uppercase badge label, ASS accent BGR color)
 CATEGORY_BANNER_BADGES: Dict[str, Tuple[str, str]] = {
-    "exciting": ("BIG REVEAL", "&H0000EAFF"),       # Vibrant yellow
-    "moral_lesson": ("LIFE LESSON", "&H0055D4FF"),  # Warm gold
-    "emotional": ("MUST HEAR", "&H008080FF"),       # Soft coral/rose
-    "surprising": ("PLOT TWIST", "&H00FFF200"),     # Electric cyan
-    "story": ("STORYTIME", "&H00FFB464"),           # Sky blue
-    "funny": ("WAIT FOR IT", "&H004CFF00"),         # Lime green
-    "insight": ("PRO TIP", "&H00FFF200"),           # Electric cyan
+    "exciting": ("BIG REVEAL", "&H0000EAFF"),                # Vibrant yellow
+    "emotional_life_lesson": ("LIFE & HEART", "&H00B480FF"), # Warm rose-gold
+    "hard_life_lesson": ("HARD TRUTH", "&H0055D4FF"),        # Bold gold
+    "moral_lesson": ("LIFE LESSON", "&H0055D4FF"),           # Warm gold (legacy)
+    "emotional": ("MUST HEAR", "&H008080FF"),                # Soft coral/rose
+    "surprising": ("PLOT TWIST", "&H00FFF200"),              # Electric cyan
+    "story": ("STORYTIME", "&H00FFB464"),                    # Sky blue
+    "funny": ("WAIT FOR IT", "&H004CFF00"),                  # Lime green
+    "insight": ("PRO TIP", "&H00FFF200"),                    # Electric cyan
+    "normal": ("HIGHLIGHT", "&H00FFFFFF"),                   # Clean crisp white
 }
 
 

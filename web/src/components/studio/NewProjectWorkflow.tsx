@@ -59,9 +59,19 @@ const MOMENT_OPTIONS: ReadonlyArray<{
 }> = [
   { id: "all", label: "All moments", hint: "Balanced mix of top viral hooks" },
   { id: "exciting", label: "Exciting", hint: "Bold reveals & high energy" },
-  { id: "life_lessons", label: "Life lessons", hint: "Wisdom, mindset & morals" },
+  {
+    id: "emotional_life_lesson",
+    label: "Emotional Life Lesson",
+    hint: "Humanity, life, relationships & heart-centered wisdom",
+  },
+  {
+    id: "hard_life_lesson",
+    label: "Hard Life Lesson",
+    hint: "Business, psychology, biology, tech & hard truths",
+  },
   { id: "emotional", label: "Emotional", hint: "Vulnerable & moving stories" },
   { id: "funny", label: "Funny", hint: "Wit, punchlines & laughs" },
+  { id: "normal", label: "Normal", hint: "Natural standalone highlights" },
 ];
 
 const LANGUAGES = [

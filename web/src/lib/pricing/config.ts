@@ -24,9 +24,12 @@ export type ClipResolution = (typeof CLIP_RESOLUTIONS)[number];
 export const MOMENT_TYPES = [
   "all",
   "exciting",
+  "emotional_life_lesson",
+  "hard_life_lesson",
   "life_lessons",
   "emotional",
   "funny",
+  "normal",
 ] as const;
 export type MomentType = (typeof MOMENT_TYPES)[number];
 

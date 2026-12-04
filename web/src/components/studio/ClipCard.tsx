@@ -39,6 +39,14 @@ const CATEGORY_STYLES: Record<string, { label: string; badge: string }> = {
     label: "Exciting",
     badge: "border-orange-400/40 bg-orange-500/15 text-orange-200",
   },
+  emotional_life_lesson: {
+    label: "Emotional Life Lesson",
+    badge: "border-pink-400/40 bg-pink-500/15 text-pink-200",
+  },
+  hard_life_lesson: {
+    label: "Hard Life Lesson",
+    badge: "border-violet-400/40 bg-violet-500/15 text-violet-200",
+  },
   moral_lesson: {
     label: "Life Lesson",
     badge: "border-violet-400/40 bg-violet-500/15 text-violet-200",
@@ -62,6 +70,10 @@ const CATEGORY_STYLES: Record<string, { label: string; badge: string }> = {
   insight: {
     label: "Insight",
     badge: "border-emerald-400/40 bg-emerald-500/15 text-emerald-200",
+  },
+  normal: {
+    label: "Normal",
+    badge: "border-zinc-400/35 bg-zinc-500/15 text-zinc-200",
   },
 };
 

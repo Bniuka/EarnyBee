@@ -47,9 +47,11 @@ const PIPELINE_STAGES = [
 const FILTER_CATEGORIES = [
   { id: "all", label: "All" },
   { id: "exciting", label: "Exciting" },
-  { id: "moral_lesson", label: "Life Lesson" },
+  { id: "emotional_life_lesson", label: "Emotional Life Lesson" },
+  { id: "hard_life_lesson", label: "Hard Life Lesson" },
   { id: "emotional", label: "Emotional" },
   { id: "funny", label: "Funny" },
+  { id: "normal", label: "Normal" },
 ] as const;
 
 function mapStatusToStageIndex(status: string): number {
@@ -81,14 +83,20 @@ function getCategoryMeta(cat: string | null): {
   switch (cat) {
     case "exciting":
       return { label: "Exciting", variant: "amber", hex: "#F59E0B" };
+    case "emotional_life_lesson":
+      return { label: "Emotional Life Lesson", variant: "magenta", hex: "#EC4899" };
+    case "hard_life_lesson":
+      return { label: "Hard Life Lesson", variant: "violet", hex: "#7C3AED" };
     case "moral_lesson":
       return { label: "Life Lesson", variant: "violet", hex: "#7C3AED" };
     case "emotional":
       return { label: "Emotional", variant: "magenta", hex: "#EC4899" };
     case "funny":
       return { label: "Funny", variant: "cyan", hex: "#22D3EE" };
+    case "normal":
+      return { label: "Normal", variant: "glass", hex: "#94A3B8" };
     default:
-      return { label: cat ?? "Highlight", variant: "glass", hex: "#7C3AED" };
+      return { label: cat ?? "Normal", variant: "glass", hex: "#94A3B8" };
   }
 }
 
