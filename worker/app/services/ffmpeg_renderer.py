@@ -278,9 +278,9 @@ def render_vertical_clip(
             f"afade=t=in:st=0:d={fade_in_dur:.2f},"
             f"afade=t=out:st={fade_out_start:.3f}:d={fade_out_dur:.2f}[music_bed]"
         )
-        # Sidechain-duck background music automatically whenever the speaker talks
+        # Sidechain-duck background music smoothly whenever the speaker talks
         fc_parts.append(
-            "[music_bed][voice_sc]sidechaincompress=threshold=0.02:ratio=5.5:attack=25:release=350[music_ducked]"
+            "[music_bed][voice_sc]sidechaincompress=threshold=0.025:ratio=3.5:attack=25:release=350[music_ducked]"
         )
     else:
         fc_parts.append(f"[0:a]{voice_base}[voice_mix]")
