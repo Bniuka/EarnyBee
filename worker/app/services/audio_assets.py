@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import logging
+import random
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional, Sequence
 
 from app.services.sound_synth import (
     synthesize_category_music_bed,
@@ -27,6 +28,33 @@ CATEGORY_AUDIO_PROFILES: Dict[str, Dict[str, object]] = {
     "normal": {"music_volume": 0.09, "sfx": "pop"},
 }
 
+# Category -> relative folder paths inside `<repo>/Music/` (and `worker/assets/audio/music/`)
+CATEGORY_MUSIC_FOLDERS: Dict[str, Sequence[str]] = {
+    "emotional": ("emotional",),
+    "exciting": ("exciting",),
+    "surprising": ("exciting", "normal"),
+    "funny": ("funny",),
+    "emotional_life_lesson": (
+        "Life lessons/emotional life lesson",
+        "Life lessons/emotinal life lesson",
+        "emotional_life_lesson",
+        "emotional",
+    ),
+    "hard_life_lesson": (
+        "Life lessons/hard life lesson",
+        "hard_life_lesson",
+        "exciting",
+    ),
+    "moral_lesson": (
+        "Life lessons/hard life lesson",
+        "Life lessons/emotional life lesson",
+        "Life lessons/emotinal life lesson",
+    ),
+    "story": ("emotional", "normal"),
+    "insight": ("Life lessons/hard life lesson", "normal"),
+    "normal": ("normal",),
+}
+
 SUPPORTED_AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
 
 
@@ -42,11 +70,62 @@ def get_assets_root() -> Path:
     return Path(__file__).resolve().parents[2] / "assets" / "audio"
 
 
+def get_repo_music_root() -> Path:
+    """Returns `<repo>/Music` where curated multi-track category folders live."""
+    return Path(__file__).resolve().parents[3] / "Music"
+
+
 def _find_custom_asset(folder: Path, stem: str) -> Optional[Path]:
     for ext in SUPPORTED_AUDIO_EXTS:
         candidate = folder / f"{stem}{ext}"
         if candidate.exists() and candidate.stat().st_size > 0:
             return candidate
+    return None
+
+
+def _collect_tracks_in_dir(folder: Path) -> List[Path]:
+    if not folder.exists() or not folder.is_dir():
+        return []
+    return [
+        p
+        for p in sorted(folder.iterdir())
+        if p.is_file()
+        and p.suffix.lower() in SUPPORTED_AUDIO_EXTS
+        and p.stat().st_size > 0
+    ]
+
+
+def _pick_category_music_track(cat: str, music_roots: Sequence[Path]) -> Optional[Path]:
+    """
+    Looks up curated tracks for `cat` across:
+      1. Category subfolders (e.g. `Music/Life lessons/hard life lesson/*.mp3`) -> picks a random track
+      2. Single-file category override (e.g. `worker/assets/audio/music/{cat}.mp3`)
+      3. Fallback `normal/` folder or `default.mp3`
+    """
+    folder_candidates = CATEGORY_MUSIC_FOLDERS.get(cat, ("normal",))
+
+    # 1. Multi-track category folder (random track per clip for fresh variety)
+    for rel_folder in folder_candidates:
+        for root in music_roots:
+            tracks = _collect_tracks_in_dir(root / rel_folder)
+            if tracks:
+                return random.choice(tracks)
+
+    # 2. Single named file override (`{cat}.mp3`)
+    for root in music_roots:
+        single = _find_custom_asset(root, cat)
+        if single:
+            return single
+
+    # 3. Fallback to `normal/` folder or `default.mp3`
+    for root in music_roots:
+        normal_tracks = _collect_tracks_in_dir(root / "normal")
+        if normal_tracks:
+            return random.choice(normal_tracks)
+        default_track = _find_custom_asset(root, "default")
+        if default_track:
+            return default_track
+
     return None
 
 
@@ -58,28 +137,32 @@ def resolve_clip_audio_bundle(
     cache_dir: Optional[Path] = None,
 ) -> ClipAudioBundle:
     """
-    Resolves copyright-safe background music and hook SFX for a clip's category:
-      1. Checks `worker/assets/audio/music/{category}.(mp3|wav|...)` first so you can
-         drop in custom royalty-free / licensed tracks anytime without code changes.
+    Resolves background music and hook SFX for a clip's category:
+      1. Picks a random track from `<repo>/Music/{category_folder}/` (or `worker/assets/audio/music/`).
       2. Falls back to built-in 100% original procedural beds & crisp pop/whoosh SFX
          cached under `cache_dir` (or `worker/assets/audio/_generated/`).
     """
-    cat = (category or "insight").strip().lower()
+    cat = (category or "normal").strip().lower()
     if cat not in CATEGORY_AUDIO_PROFILES:
-        cat = "insight"
+        cat = "normal"
 
     profile = CATEGORY_AUDIO_PROFILES[cat]
     assets_root = get_assets_root()
-    music_dir = assets_root / "music"
+    repo_music_dir = get_repo_music_root()
+    worker_music_dir = assets_root / "music"
     sfx_dir = assets_root / "sfx"
     gen_dir = cache_dir or (assets_root / "_generated")
 
     music_path: Optional[Path] = None
     if music_enabled:
-        music_path = _find_custom_asset(music_dir, cat) or _find_custom_asset(
-            music_dir, "default"
-        )
-        if music_path is None:
+        music_path = _pick_category_music_track(cat, (repo_music_dir, worker_music_dir))
+        if music_path is not None:
+            logger.info(
+                "Selected custom music track for '%s': %s",
+                cat,
+                music_path.name,
+            )
+        else:
             fallback_wav = gen_dir / "music" / f"{cat}.wav"
             if not fallback_wav.exists():
                 logger.info("Synthesizing built-in copyright-free music bed for '%s'", cat)
