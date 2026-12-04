@@ -164,10 +164,28 @@ def process_job(
     )
 
     try:
-        local_source = work_dir / f"source{ext}"
-        use_youtube_clip_ranges = use_youtube_download and job_status != "transcribing"
+        # Cache downloaded YouTube source by project_id so follow-up clips / re-renders download in 0s
+        cache_dir = settings.resolve_temp_dir() / "_source_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cached_yt_source = cache_dir / f"{project_id}.mp4"
+        local_source = cached_yt_source if use_youtube_download else (work_dir / f"source{ext}")
+
+        known_duration = float(project.get("duration_seconds") or 0.0)
+        # Smart hybrid strategy:
+        #  - Videos <= 20 min (or already cached): full yt-dlp download ONCE (500-1700 KiB/s) + 0s reuse
+        #  - Long videos > 20 min: clip-only range download (~1.5 MB per clip instead of 650 MB)
+        use_youtube_clip_ranges = (
+            use_youtube_download
+            and job_status != "transcribing"
+            and not (cached_yt_source.exists() and cached_yt_source.stat().st_size > 0)
+            and known_duration > 1200.0
+        )
         full_source_lock = threading.Lock()
-        full_source_ready = False
+        full_source_ready = (
+            use_youtube_download
+            and cached_yt_source.exists()
+            and cached_yt_source.stat().st_size > 0
+        )
 
         job_res = str(job.get("resolution") or "720p").lower()
         default_yt_height = 1080 if "1080" in job_res else 720

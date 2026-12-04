@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import httpx
 from supabase import Client, create_client
 
 from app.config import Settings
@@ -283,10 +285,44 @@ class WorkerRepository:
     def upload_clip_artifact(
         self, local_path: Path, storage_path: str, content_type: str
     ) -> str:
+        """
+        Uploads a clip MP4/JPEG to Supabase Storage over HTTP/1.1 with generous
+        write timeouts (180s) and 3 retries to prevent `httpx.WriteTimeout` on
+        larger video files over slower home uplinks.
+        """
         data = local_path.read_bytes()
-        self.client.storage.from_(self.settings.clips_bucket).upload(
-            path=storage_path,
-            file=data,
-            file_options={"content-type": content_type, "upsert": "true"},
+        clean_path = storage_path.lstrip("/")
+        url = (
+            f"{self.settings.supabase_url.rstrip('/')}"
+            f"/storage/v1/object/{self.settings.clips_bucket}/{clean_path}"
         )
-        return storage_path
+        headers = {
+            "Authorization": f"Bearer {self.settings.supabase_service_role_key}",
+            "apikey": self.settings.supabase_service_role_key,
+            "Content-Type": content_type,
+            "x-upsert": "true",
+        }
+        timeout = httpx.Timeout(connect=20.0, read=120.0, write=180.0, pool=20.0)
+
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, 4):
+            try:
+                with httpx.Client(http2=False, timeout=timeout) as client:
+                    resp = client.post(url, headers=headers, content=data)
+                if resp.status_code in (200, 201):
+                    return storage_path
+                raise RuntimeError(
+                    f"Storage upload failed (HTTP {resp.status_code}): {resp.text[:250]}"
+                )
+            except Exception as exc:
+                last_exc = exc
+                logger.warning(
+                    "Storage upload attempt %d/3 failed for %s (%s)",
+                    attempt,
+                    storage_path,
+                    exc,
+                )
+                if attempt < 3:
+                    time.sleep(1.5 * attempt)
+
+        raise RuntimeError(f"Upload failed after 3 attempts: {last_exc}")

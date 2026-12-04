@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import shutil
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -8,6 +10,36 @@ from app.config import Settings
 from app.services.ffmpeg_renderer import resolve_ffmpeg_binary
 
 logger = logging.getLogger(__name__)
+
+
+def _ensure_ytdlp_ffmpeg_location(settings: Settings) -> str:
+    """
+    yt-dlp requires the binary inside `ffmpeg_location` to literally be named
+    `ffmpeg.exe` (Windows) or `ffmpeg` (POSIX). `imageio-ffmpeg` ships a
+    versioned filename like `ffmpeg-win-x86_64-v9.0.2.exe`, which causes
+    yt-dlp to abort `download_ranges` with "ffmpeg is not installed".
+    This creates a tiny cached `ffmpeg.exe` copy once inside `.worker_tmp/_bin`.
+    """
+    ffmpeg_bin = Path(resolve_ffmpeg_binary(settings))
+    expected_name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    if ffmpeg_bin.name.lower() == expected_name:
+        return str(ffmpeg_bin.parent)
+
+    shim_dir = settings.resolve_temp_dir() / "_bin"
+    shim_dir.mkdir(parents=True, exist_ok=True)
+    shim_exe = shim_dir / expected_name
+
+    if not shim_exe.exists() or shim_exe.stat().st_size != ffmpeg_bin.stat().st_size:
+        shutil.copy2(ffmpeg_bin, shim_exe)
+        logger.info("Created yt-dlp ffmpeg shim at %s", shim_exe)
+
+    # yt-dlp's FFmpegFD.available() checks PATH directly, not only ffmpeg_location
+    shim_str = str(shim_dir)
+    current_path = os.environ.get("PATH", "")
+    if shim_str not in current_path.split(os.pathsep):
+        os.environ["PATH"] = f"{shim_str}{os.pathsep}{current_path}"
+
+    return shim_str
 
 
 def _build_format_selector(max_height: int) -> str:
@@ -56,7 +88,7 @@ def download_youtube_video(
         ) from exc
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    ffmpeg_bin = resolve_ffmpeg_binary(settings)
+    ffmpeg_loc = _ensure_ytdlp_ffmpeg_location(settings)
     outtmpl = str(dest_path.with_suffix("")) + ".%(ext)s"
 
     last_reported = {"pct": -1.0}
@@ -83,7 +115,9 @@ def download_youtube_video(
         "socket_timeout": 30,
         "retries": 3,
         "concurrent_fragment_downloads": 8,
-        "ffmpeg_location": ffmpeg_bin,
+        "http_chunk_size": 10 * 1024 * 1024,
+        "js_runtimes": {"node": {}},
+        "ffmpeg_location": ffmpeg_loc,
         "progress_hooks": [_hook],
     }
 
@@ -131,7 +165,7 @@ def download_youtube_clip_segment(
         ) from exc
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    ffmpeg_bin = resolve_ffmpeg_binary(settings)
+    ffmpeg_loc = _ensure_ytdlp_ffmpeg_location(settings)
     outtmpl = str(dest_path.with_suffix("")) + ".%(ext)s"
 
     seg_start = max(0.0, float(start_time) - pad_seconds)
@@ -147,10 +181,11 @@ def download_youtube_clip_segment(
         "socket_timeout": 30,
         "retries": 3,
         "concurrent_fragment_downloads": 8,
-        "ffmpeg_location": ffmpeg_bin,
+        "js_runtimes": {"node": {}},
+        "ffmpeg_location": ffmpeg_loc,
         "download_ranges": download_range_func(None, [(seg_start, seg_end)]),
-        # Exact cut alignment prevents 0.5-3s keyframe offset between audio and captions
-        "force_keyframes_at_cuts": True,
+        # Stream-copy range download avoids FFmpeg re-encode errors over live HTTPS streams
+        "force_keyframes_at_cuts": False,
     }
 
     logger.info(

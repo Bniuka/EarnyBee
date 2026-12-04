@@ -326,6 +326,9 @@ def render_vertical_clip(
     else:
         fc_parts.append("[voice_mix]alimiter=limit=0.95[aout]")
 
+    max_bitrate = "4500k" if target_w >= 1080 else "2500k"
+    buf_size = "9000k" if target_w >= 1080 else "5000k"
+
     cmd += [
         "-t",
         f"{duration:.3f}",
@@ -343,6 +346,10 @@ def render_vertical_clip(
         preset,
         "-crf",
         str(crf),
+        "-maxrate",
+        max_bitrate,
+        "-bufsize",
+        buf_size,
         "-threads",
         "0",
         "-pix_fmt",
