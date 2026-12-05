@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import logging
 import random
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
+import httpx
+
+from app.config import get_settings
 from app.services.sound_synth import (
     synthesize_category_music_bed,
     synthesize_cinematic_boom_sfx,
@@ -123,6 +127,113 @@ CATEGORY_MUSIC_FOLDERS: Dict[str, Sequence[str]] = {
 }
 
 SUPPORTED_AUDIO_EXTS = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
+
+# Category -> ordered folder prefixes inside Supabase Storage bucket `music`
+SUPABASE_MUSIC_PREFIXES: Dict[str, Sequence[str]] = {
+    "emotional": ("emotional",),
+    "exciting": ("exciting",),
+    "surprising": ("exciting", "normal"),
+    "funny": ("funny",),
+    "emotional_life_lesson": ("emotional_life_lesson", "emotional"),
+    "hard_life_lesson": ("hard_life_lesson", "exciting"),
+    "moral_lesson": ("hard_life_lesson", "emotional_life_lesson"),
+    "story": ("emotional", "normal"),
+    "insight": ("hard_life_lesson", "normal"),
+    "normal": ("normal",),
+}
+
+_REMOTE_LIST_CACHE: Dict[str, Tuple[float, List[str]]] = {}
+_REMOTE_LIST_TTL_SECONDS = 600.0
+
+
+def _list_supabase_music_folder(prefix: str) -> List[str]:
+    """Lists audio filenames in Supabase Storage `music/{prefix}` with a 10-min cache."""
+    now = time.monotonic()
+    cached = _REMOTE_LIST_CACHE.get(prefix)
+    if cached and (now - cached[0]) < _REMOTE_LIST_TTL_SECONDS:
+        return cached[1]
+
+    settings = get_settings()
+    if not settings.is_supabase_configured:
+        return []
+
+    url = f"{settings.supabase_url.rstrip('/')}/storage/v1/object/list/music"
+    headers = {
+        "Authorization": f"Bearer {settings.supabase_service_role_key}",
+        "apikey": settings.supabase_service_role_key,
+        "Content-Type": "application/json",
+    }
+    try:
+        with httpx.Client(http2=False, timeout=15.0) as client:
+            resp = client.post(
+                url,
+                headers=headers,
+                json={"prefix": prefix, "limit": 200, "offset": 0},
+            )
+        if resp.status_code != 200:
+            return []
+        items = resp.json() if isinstance(resp.json(), list) else []
+        names = [
+            f"{prefix}/{item['name']}"
+            for item in items
+            if isinstance(item, dict)
+            and item.get("name")
+            and Path(str(item["name"])).suffix.lower() in SUPPORTED_AUDIO_EXTS
+        ]
+        _REMOTE_LIST_CACHE[prefix] = (now, names)
+        return names
+    except Exception as exc:
+        logger.warning("Could not list Supabase music/%s: %s", prefix, exc)
+        return []
+
+
+def _download_supabase_music_track(cat: str, cache_root: Path) -> Optional[Path]:
+    """
+    Picks a random curated track for `cat` from Supabase Storage bucket `music`
+    and caches it on local disk so Railway only downloads each MP3 once.
+    """
+    settings = get_settings()
+    if not settings.is_supabase_configured:
+        return None
+
+    prefixes = list(SUPABASE_MUSIC_PREFIXES.get(cat, ("normal",)))
+    if "normal" not in prefixes:
+        prefixes.append("normal")
+
+    chosen_remote: Optional[str] = None
+    for prefix in prefixes:
+        tracks = _list_supabase_music_folder(prefix)
+        if tracks:
+            chosen_remote = random.choice(tracks)
+            break
+
+    if not chosen_remote:
+        return None
+
+    local_dest = cache_root / "supabase_music" / chosen_remote
+    if local_dest.exists() and local_dest.stat().st_size > 0:
+        return local_dest
+
+    local_dest.parent.mkdir(parents=True, exist_ok=True)
+    url = f"{settings.supabase_url.rstrip('/')}/storage/v1/object/authenticated/music/{chosen_remote}"
+    headers = {
+        "Authorization": f"Bearer {settings.supabase_service_role_key}",
+        "apikey": settings.supabase_service_role_key,
+    }
+    try:
+        with httpx.Client(http2=False, timeout=45.0) as client:
+            resp = client.get(url, headers=headers)
+        if resp.status_code == 200 and len(resp.content) > 0:
+            local_dest.write_bytes(resp.content)
+            return local_dest
+        logger.warning(
+            "Failed downloading Supabase music/%s (HTTP %s)",
+            chosen_remote,
+            resp.status_code,
+        )
+    except Exception as exc:
+        logger.warning("Failed downloading Supabase music/%s: %s", chosen_remote, exc)
+    return None
 
 
 @dataclass
@@ -249,16 +360,24 @@ def resolve_clip_audio_bundle(
         music_path = _pick_category_music_track(cat, (repo_music_dir, worker_music_dir))
         if music_path is not None:
             logger.info(
-                "Selected custom music track for '%s': %s",
+                "Selected local custom music track for '%s': %s",
                 cat,
                 music_path.name,
             )
         else:
-            fallback_wav = gen_dir / "music" / f"{cat}.wav"
-            if not fallback_wav.exists():
-                logger.info("Synthesizing built-in copyright-free music bed for '%s'", cat)
-                synthesize_category_music_bed(cat, fallback_wav)
-            music_path = fallback_wav
+            music_path = _download_supabase_music_track(cat, gen_dir)
+            if music_path is not None:
+                logger.info(
+                    "Selected cloud Supabase music track for '%s': %s",
+                    cat,
+                    music_path.name,
+                )
+            else:
+                fallback_wav = gen_dir / "music" / f"{cat}.wav"
+                if not fallback_wav.exists():
+                    logger.info("Synthesizing built-in copyright-free music bed for '%s'", cat)
+                    synthesize_category_music_bed(cat, fallback_wav)
+                music_path = fallback_wav
 
     hook_sfx_path: Optional[Path] = None
     transition_sfx_path: Optional[Path] = None
