@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import tempfile
 import threading
@@ -166,15 +167,20 @@ def process_job(
     )
 
     try:
-        # Cache downloaded YouTube source by project_id so follow-up clips / re-renders download in 0s
+        # Cache downloaded YouTube source by YouTube video ID + resolution so
+        # repeat projects or re-exports from the same video download in 0 seconds
         cache_dir = settings.resolve_temp_dir() / "_source_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
-        cached_yt_source = cache_dir / f"{project_id}.mp4"
+        job_res = str(job.get("resolution") or "720p").lower()
+        default_yt_height = 1080 if "1080" in job_res else (480 if "480" in job_res else 720)
+        yt_id_match = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", str(source_url or ""))
+        cache_key = f"yt_{yt_id_match.group(1)}_{default_yt_height}p" if yt_id_match else project_id
+        cached_yt_source = cache_dir / f"{cache_key}.mp4"
         local_source = cached_yt_source if use_youtube_download else (work_dir / f"source{ext}")
 
         known_duration = float(project.get("duration_seconds") or 0.0)
         # Smart hybrid strategy:
-        #  - Videos <= 20 min (or already cached): full yt-dlp download ONCE (500-1700 KiB/s) + 0s reuse
+        #  - Videos <= 20 min (or already cached): full yt-dlp download ONCE (1-3 MiB/s) + 0s reuse
         #  - Long videos > 20 min: clip-only range download (~1.5 MB per clip instead of 650 MB)
         use_youtube_clip_ranges = (
             use_youtube_download
@@ -188,9 +194,6 @@ def process_job(
             and cached_yt_source.exists()
             and cached_yt_source.stat().st_size > 0
         )
-
-        job_res = str(job.get("resolution") or "720p").lower()
-        default_yt_height = 1080 if "1080" in job_res else (480 if "480" in job_res else 720)
 
         def _ensure_full_youtube_source(max_height: int) -> Path:
             nonlocal full_source_ready
@@ -444,10 +447,11 @@ def process_job(
         project_caption_style = str(project.get("caption_style") or "default")
         export_reservation_id = job.get("export_reservation_id")
 
+        # Never reset progress backward after download (download moves 12% -> 45%)
         repo.update_job(
             job_id,
             status="exporting" if is_phase6_export else "rendering",
-            progress=20 if is_phase6_export else 62,
+            progress=48 if is_phase6_export else 62,
         )
 
         progress_lock = threading.Lock()
@@ -672,8 +676,8 @@ def process_job(
                         credit_status=next_credit_status if is_phase6_export else None,
                     )
 
-            base_pct = 20 if is_phase6_export else 62
-            span_pct = 76 if is_phase6_export else 34
+            base_pct = 48 if is_phase6_export else 62
+            span_pct = 48 if is_phase6_export else 34
             pct = base_pct + int((done_now / max(1, total_clips)) * span_pct)
             with repo_lock:
                 repo.update_job(job_id, progress=min(96, pct))

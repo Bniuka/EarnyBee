@@ -199,7 +199,7 @@ export function VideoProcessingStage({
     const base = Math.max(8, Math.min(96, progress));
     setSmoothProgress((prev) => Math.max(prev, base));
 
-    const stageCap = Math.min(96, Math.max(base + 14, (stageIdx + 1) * 23));
+    const stageCap = Math.min(96, Math.max(base + 18, (stageIdx + 1) * 24));
     const id = window.setInterval(() => {
       setSmoothProgress((prev) => {
         if (prev >= stageCap) return prev;
