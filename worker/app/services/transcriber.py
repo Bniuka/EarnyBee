@@ -60,14 +60,13 @@ def transcribe_with_groq_whisper(
     )
 
     headers = {"Authorization": f"Bearer {settings.groq_api_key.strip()}"}
-    form_data: List[tuple[str, str]] = [
-        ("model", settings.groq_whisper_model),
-        ("response_format", "verbose_json"),
-        ("timestamp_granularities[]", "word"),
-        ("timestamp_granularities[]", "segment"),
-    ]
+    form_data: Dict[str, Any] = {
+        "model": settings.groq_whisper_model,
+        "response_format": "verbose_json",
+        "timestamp_granularities[]": ["word", "segment"],
+    }
     if language and len(language.strip()) == 2:
-        form_data.append(("language", language.strip().lower()))
+        form_data["language"] = language.strip().lower()
 
     with audio_path.open("rb") as f:
         files = {"file": (audio_path.name, f, "audio/mpeg")}
