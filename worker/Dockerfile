@@ -1,12 +1,15 @@
 FROM python:3.12-slim
 
+# Install official Deno 2.x binary (yt-dlp's recommended JS runtime for YouTube EJS challenges;
+# Debian Bookworm's apt nodejs is v18 which yt-dlp rejects as too old)
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-# Install FFmpeg, Node.js (for yt-dlp JS challenges), fontconfig, and fonts for ASS caption burning
+# Install FFmpeg, fontconfig, and fonts for ASS caption burning
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
-    nodejs \
     libgl1 \
     libglib2.0-0 \
     fontconfig \
