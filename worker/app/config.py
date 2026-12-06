@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_whisper_model: str = "whisper-large-v3-turbo"
 
+    # Optional yt-dlp YouTube cookie authentication (needed on cloud datacenter IPs)
+    ytdlp_cookies_file: Optional[str] = None
+    ytdlp_cookies_b64: str = ""
+
     # Poller configuration
     poll_interval_seconds: float = 5.0
     enable_poller: bool = True

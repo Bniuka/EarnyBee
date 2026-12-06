@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import shutil
@@ -10,6 +11,41 @@ from app.config import Settings
 from app.services.ffmpeg_renderer import resolve_ffmpeg_binary
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_ytdlp_cookiefile(settings: Settings) -> Optional[str]:
+    """
+    Resolves a Netscape-format cookies.txt file for yt-dlp authentication:
+      1. `YTDLP_COOKIES_FILE` if pointing to an existing non-empty file.
+      2. `YTDLP_COOKIES_B64` (base64-encoded cookies.txt, convenient for Railway/Render),
+         decoded once into `<temp_dir>/_ytdlp_cookies.txt`.
+    """
+    if settings.ytdlp_cookies_file:
+        p = Path(settings.ytdlp_cookies_file).expanduser()
+        if p.is_file() and p.stat().st_size > 0:
+            return str(p)
+        logger.warning("YTDLP_COOKIES_FILE is set but missing/empty: %s", p)
+
+    raw_b64 = (settings.ytdlp_cookies_b64 or "").strip()
+    if raw_b64:
+        try:
+            decoded = base64.b64decode("".join(raw_b64.split()))
+        except Exception as exc:
+            logger.warning("Failed to base64-decode YTDLP_COOKIES_B64: %s", exc)
+            return None
+        if not decoded:
+            return None
+        cookie_path = settings.resolve_temp_dir() / "_ytdlp_cookies.txt"
+        if not cookie_path.exists() or cookie_path.read_bytes() != decoded:
+            cookie_path.write_bytes(decoded)
+            try:
+                os.chmod(cookie_path, 0o600)
+            except OSError:
+                pass
+            logger.info("Wrote decoded yt-dlp cookies file to %s", cookie_path)
+        return str(cookie_path)
+
+    return None
 
 
 def _ensure_ytdlp_ffmpeg_location(settings: Settings) -> str:
@@ -120,6 +156,9 @@ def download_youtube_video(
         "ffmpeg_location": ffmpeg_loc,
         "progress_hooks": [_hook],
     }
+    cookiefile = _resolve_ytdlp_cookiefile(settings)
+    if cookiefile:
+        ydl_opts["cookiefile"] = cookiefile
 
     logger.info(
         "Downloading full YouTube source (<=%dp, 8 threads) %s -> %s",
@@ -187,6 +226,9 @@ def download_youtube_clip_segment(
         # Stream-copy range download avoids FFmpeg re-encode errors over live HTTPS streams
         "force_keyframes_at_cuts": False,
     }
+    cookiefile = _resolve_ytdlp_cookiefile(settings)
+    if cookiefile:
+        ydl_opts["cookiefile"] = cookiefile
 
     logger.info(
         "Fast-downloading YouTube clip segment [%.1fs-%.1fs] (<=%dp) -> %s",
