@@ -82,7 +82,9 @@ def _build_format_selector(max_height: int) -> str:
     h = max(360, int(max_height))
     return (
         f"bestvideo[height<={h}][ext=mp4]+bestaudio[ext=m4a]/"
-        f"best[height<={h}][ext=mp4]/best[height<={h}]/best"
+        f"bestvideo[height<={h}]+bestaudio/"
+        f"best[height<={h}][ext=mp4]/best[height<={h}]/"
+        f"bestvideo+bestaudio/best"
     )
 
 
@@ -147,12 +149,13 @@ def download_youtube_video(
         "outtmpl": outtmpl,
         "noplaylist": True,
         "quiet": True,
-        "no_warnings": True,
+        "no_warnings": False,
         "socket_timeout": 30,
         "retries": 3,
         "concurrent_fragment_downloads": 8,
         "http_chunk_size": 10 * 1024 * 1024,
         "js_runtimes": {"node": {}},
+        "remote_components": ["ejs:github"],
         "ffmpeg_location": ffmpeg_loc,
         "progress_hooks": [_hook],
     }
@@ -216,11 +219,12 @@ def download_youtube_clip_segment(
         "outtmpl": outtmpl,
         "noplaylist": True,
         "quiet": True,
-        "no_warnings": True,
+        "no_warnings": False,
         "socket_timeout": 30,
         "retries": 3,
         "concurrent_fragment_downloads": 8,
         "js_runtimes": {"node": {}},
+        "remote_components": ["ejs:github"],
         "ffmpeg_location": ffmpeg_loc,
         "download_ranges": download_range_func(None, [(seg_start, seg_end)]),
         # Stream-copy range download avoids FFmpeg re-encode errors over live HTTPS streams
