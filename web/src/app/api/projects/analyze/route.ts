@@ -62,18 +62,7 @@ const analyzeRequestSchema = z.object({
   resolution: z.enum(CLIP_RESOLUTIONS).default("720p"),
   moment_type: z.enum(MOMENT_TYPES).default("all"),
   caption_style: z
-    .enum([
-      "default",
-      "bold_yellow",
-      "neon_cyan",
-      "electric_green",
-      "minimal_white",
-      "fire_punch",
-      "cinematic_gold",
-      "karaoke_box",
-      "glitch_rgb",
-      "word_by_word",
-    ])
+    .enum(["default", "bold_yellow", "word_by_word"])
     .default("default"),
   language: z.string().trim().min(2).max(12).default("auto"),
   music_enabled: z.boolean().default(true),

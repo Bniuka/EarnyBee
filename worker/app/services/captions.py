@@ -43,7 +43,7 @@ class CaptionStylePreset:
     border_style: int = 1  # 1 = outline + shadow, 3 = opaque box
     uppercase: bool = True
     italic: bool = False
-    animation: str = "pop"  # pop | slam | glow | bounce | fade | fire_slam | cinema_spread | karaoke_box | glitch_snap | single_word
+    animation: str = "pop"  # pop | slam | single_word
     max_words: int = 3
     max_chars: int = 18
 
@@ -78,113 +78,6 @@ CAPTION_PRESETS: Dict[str, CaptionStylePreset] = {
         animation="slam",
         max_words=3,
         max_chars=16,
-    ),
-    "neon_cyan": CaptionStylePreset(
-        font_name="DejaVu Sans",
-        font_size_1080=62,
-        base_color="&H00FFFFFF",
-        highlight_color="&H00FFF200",  # Electric cyan (BGR: FF F2 00)
-        outline_color="&H00201000",
-        back_color="&H80000000",
-        outline_1080=5,
-        shadow_1080=3,
-        margin_v_1080=350,
-        uppercase=True,
-        animation="glow",
-        max_words=3,
-        max_chars=18,
-    ),
-    "electric_green": CaptionStylePreset(
-        font_name="DejaVu Sans",
-        font_size_1080=64,
-        base_color="&H00FFFFFF",
-        highlight_color="&H004CFF00",  # Vivid lime green
-        outline_color="&H00000000",
-        back_color="&H88000000",
-        outline_1080=6,
-        shadow_1080=3,
-        margin_v_1080=355,
-        uppercase=True,
-        animation="bounce",
-        max_words=3,
-        max_chars=17,
-    ),
-    "minimal_white": CaptionStylePreset(
-        font_name="DejaVu Sans",
-        font_size_1080=54,
-        base_color="&H00E2E2E2",
-        highlight_color="&H00FFFFFF",
-        outline_color="&H00000000",
-        back_color="&H64000000",
-        outline_1080=3,
-        shadow_1080=2,
-        margin_v_1080=320,
-        uppercase=False,
-        animation="fade",
-        max_words=4,
-        max_chars=22,
-    ),
-    "fire_punch": CaptionStylePreset(
-        font_name="DejaVu Sans",
-        font_size_1080=66,
-        base_color="&H00FFFFFF",
-        highlight_color="&H001E5BFF",  # Fiery orange-red (BGR: 1E 5B FF)
-        outline_color="&H00000000",
-        back_color="&H96000000",
-        outline_1080=6,
-        shadow_1080=4,
-        margin_v_1080=360,
-        uppercase=True,
-        animation="fire_slam",
-        max_words=3,
-        max_chars=16,
-    ),
-    "cinematic_gold": CaptionStylePreset(
-        font_name="DejaVu Sans",
-        font_size_1080=56,
-        base_color="&H00F2F2F2",
-        highlight_color="&H0055D4FF",  # Warm cinema gold (BGR: 55 D4 FF)
-        outline_color="&H000A0A0A",
-        back_color="&H80000000",
-        outline_1080=4,
-        shadow_1080=3,
-        margin_v_1080=330,
-        uppercase=True,
-        animation="cinema_spread",
-        max_words=3,
-        max_chars=18,
-    ),
-    "karaoke_box": CaptionStylePreset(
-        font_name="DejaVu Sans",
-        font_size_1080=58,
-        base_color="&H00FFFFFF",
-        highlight_color="&H009948EC",  # Neon magenta-pink (BGR: 99 48 EC)
-        outline_color="&H5505060A",    # Dark translucent pill box
-        back_color="&H5505060A",
-        outline_1080=14,
-        shadow_1080=0,
-        margin_v_1080=345,
-        border_style=3,
-        uppercase=True,
-        animation="karaoke_box",
-        max_words=3,
-        max_chars=18,
-    ),
-    "glitch_rgb": CaptionStylePreset(
-        font_name="DejaVu Sans",
-        font_size_1080=64,
-        base_color="&H00FFFFFF",
-        highlight_color="&H00FF3BFA",  # Electric cyber pink-magenta
-        outline_color="&H00260A18",
-        back_color="&H80000000",
-        outline_1080=5,
-        shadow_1080=4,
-        margin_v_1080=355,
-        uppercase=True,
-        italic=True,
-        animation="glitch_snap",
-        max_words=3,
-        max_chars=17,
     ),
     "word_by_word": CaptionStylePreset(
         font_name="DejaVu Sans",
@@ -383,41 +276,6 @@ def _active_word_tag(preset: CaptionStylePreset) -> Tuple[str, str]:
             f"{{\\1c{hi}&\\fscx124\\fscy124\\t(0,85,\\fscx100\\fscy100)}}",
             f"{{\\1c{base}&\\fscx100\\fscy100}}",
         )
-    if anim == "glow":
-        return (
-            f"{{\\1c{hi}&\\blur3\\fscx114\\fscy114\\t(0,110,\\fscx102\\fscy102\\blur1)}}",
-            f"{{\\1c{base}&\\fscx100\\fscy100\\blur0}}",
-        )
-    if anim == "bounce":
-        return (
-            f"{{\\1c{hi}&\\fscx92\\fscy122\\t(0,70,\\fscx112\\fscy96)\\t(70,140,\\fscx100\\fscy100)}}",
-            f"{{\\1c{base}&\\fscx100\\fscy100}}",
-        )
-    if anim == "fade":
-        return (
-            f"{{\\1c{hi}&\\alpha&H40&\\t(0,120,\\alpha&H00&)}}",
-            f"{{\\1c{base}&\\alpha&H00&}}",
-        )
-    if anim == "fire_slam":
-        return (
-            f"{{\\1c{hi}&\\fscx132\\fscy132\\frz-2\\t(0,75,\\fscx104\\fscy104\\frz1)\\t(75,130,\\fscx100\\fscy100\\frz0)}}",
-            f"{{\\1c{base}&\\fscx100\\fscy100\\frz0}}",
-        )
-    if anim == "cinema_spread":
-        return (
-            f"{{\\1c{hi}&\\fsp0\\t(0,180,\\fsp3)}}",
-            f"{{\\1c{base}&\\fsp0}}",
-        )
-    if anim == "karaoke_box":
-        return (
-            f"{{\\1c{hi}&\\fscx116\\fscy116\\t(0,95,\\fscx104\\fscy104)}}",
-            f"{{\\1c{base}&\\fscx100\\fscy100}}",
-        )
-    if anim == "glitch_snap":
-        return (
-            f"{{\\1c{hi}&\\frz-4\\fscx120\\fscy112\\t(0,65,\\frz2\\fscx102\\fscy102)\\t(65,120,\\frz0\\fscx100\\fscy100)}}",
-            f"{{\\1c{base}&\\frz0\\fscx100\\fscy100}}",
-        )
     if anim == "single_word":
         return (
             f"{{\\1c{hi}&\\fscx130\\fscy130\\t(0,90,\\fscx100\\fscy100)}}",
@@ -434,10 +292,6 @@ def _line_entry_prefix(preset: CaptionStylePreset, is_first_word_of_group: bool)
     """Optional per-line cinematic entrance override on the first word of a phrase."""
     if not is_first_word_of_group:
         return ""
-    if preset.animation == "fade":
-        return r"{\fad(90,60)}"
-    if preset.animation == "cinema_spread":
-        return r"{\fad(110,70)\fscx96\fscy96\t(0,140,\fscx100\fscy100)}"
     if preset.animation == "single_word":
         return r"{\fad(35,35)}"
     return ""

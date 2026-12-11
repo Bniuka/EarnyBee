@@ -29,18 +29,7 @@ const commonFields = {
   sfx_enabled: z.boolean().default(false),
   hook_banner_enabled: z.boolean().default(true),
   caption_style: z
-    .enum([
-      "default",
-      "bold_yellow",
-      "neon_cyan",
-      "electric_green",
-      "minimal_white",
-      "fire_punch",
-      "cinematic_gold",
-      "karaoke_box",
-      "glitch_rgb",
-      "word_by_word",
-    ])
+    .enum(["default", "bold_yellow", "word_by_word"])
     .default("default"),
 };
 

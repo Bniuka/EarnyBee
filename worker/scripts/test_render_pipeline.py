@@ -112,7 +112,7 @@ def main() -> None:
         # Test two distinct categories: exciting & emotional (music + hook banner + captions, no text pop-up SFX)
         for category, hook_title, style in [
             ("exciting", "Why 5 AM Waking Ruins Careers", "bold_yellow"),
-            ("emotional", "Your Net Worth Is Never Your Self-Worth", "neon_cyan"),
+            ("emotional", "Your Net Worth Is Never Your Self-Worth", "word_by_word"),
         ]:
             bundle = resolve_clip_audio_bundle(
                 category=category,
