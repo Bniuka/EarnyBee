@@ -27,7 +27,7 @@ const exportRequestSchema = z.object({
   clip_style: z.enum(CLIP_STYLES).optional(),
   resolution: z.enum(CLIP_RESOLUTIONS).optional(),
   caption_style: z
-    .enum(["default", "bold_yellow", "word_by_word"])
+    .enum(["default", "bold_yellow", "word_by_word", "kinetic_editorial"])
     .optional(),
 });
 

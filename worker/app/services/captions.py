@@ -43,7 +43,7 @@ class CaptionStylePreset:
     border_style: int = 1  # 1 = outline + shadow, 3 = opaque box
     uppercase: bool = True
     italic: bool = False
-    animation: str = "pop"  # pop | slam | single_word
+    animation: str = "pop"  # pop | slam | single_word | kinetic_editorial
     max_words: int = 3
     max_chars: int = 18
 
@@ -94,7 +94,53 @@ CAPTION_PRESETS: Dict[str, CaptionStylePreset] = {
         max_words=1,
         max_chars=14,
     ),
+    "kinetic_editorial": CaptionStylePreset(
+        font_name="Liberation Sans",
+        font_size_1080=112,
+        base_color="&H00FFFFFF",       # Pure crisp white
+        highlight_color="&H0038B8F5",  # Warm editorial gold (BGR: 38 B8 F5)
+        outline_color="&H96000000",    # Soft translucent edge (no cartoon stroke)
+        back_color="&H78000000",       # Subtle After Effects drop shadow
+        outline_1080=1,
+        shadow_1080=4,
+        margin_v_1080=380,
+        uppercase=False,
+        animation="kinetic_editorial",
+        max_words=5,
+        max_chars=26,
+    ),
 }
+
+# Power-word lexicons for "kinetic_editorial" selective color accents
+_KINETIC_RED_WORDS = frozenset({
+    "fear", "fears", "fail", "failed", "failing", "failure", "lose", "losing", "lost",
+    "pain", "stop", "never", "die", "dead", "dying", "quit", "quitting", "worst", "worse",
+    "break", "broken", "kill", "killed", "wrong", "trap", "hate", "fake", "war", "hell",
+    "burn", "risk", "mistake", "mistakes", "regret", "doubt", "stress", "scared", "afraid",
+    "weak", "broke", "hurt", "panic", "anxiety", "anxious", "lie", "lies", "danger",
+    "problem", "problems", "enemy", "struggle", "suffer", "destroy", "ruin", "ruins",
+})
+
+_KINETIC_GOLD_WORDS = frozenset({
+    "scenario", "scenarios", "mind", "dream", "dreams", "money", "power", "truth",
+    "secret", "secrets", "freedom", "success", "future", "million", "billion", "vision",
+    "empire", "victory", "courage", "energy", "wealth", "legend", "change", "focus",
+    "win", "winning", "great", "best", "real", "life", "gold", "create", "overcome",
+    "disappear", "master", "peak", "purpose", "strength", "control", "action", "choice",
+})
+
+_KINETIC_STOPWORDS = frozenset({
+    "a", "an", "the", "to", "of", "in", "on", "at", "by", "for", "from", "with", "into",
+    "and", "or", "but", "so", "as", "if", "is", "are", "was", "were", "be", "been", "being",
+    "have", "has", "had", "do", "does", "did", "will", "would", "can", "could", "should",
+    "that", "this", "these", "those", "it", "its", "you", "your", "yours", "i", "me", "my",
+    "we", "us", "our", "they", "them", "their", "he", "him", "his", "she", "her", "all",
+    "how", "what", "when", "where", "who", "why", "than", "then", "just", "very", "too",
+    "up", "out", "off", "over", "about", "there", "here", "one", "some", "any",
+})
+
+_KINETIC_RED_COLOR = "&H002626E8"   # Editorial crimson red (BGR: 26 26 E8 -> #E82626)
+_KINETIC_GOLD_COLOR = "&H0038B8F5"  # Warm editorial gold (BGR: 38 B8 F5 -> #F5B838)
 
 
 def _format_ass_time(seconds: float) -> str:
@@ -297,6 +343,242 @@ def _line_entry_prefix(preset: CaptionStylePreset, is_first_word_of_group: bool)
     return ""
 
 
+def _clean_kinetic_token(text: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9'-]+", "", text).strip("'-").lower()
+
+
+def _group_kinetic_phrases(words: Sequence[TimedWord]) -> List[List[TimedWord]]:
+    """
+    Groups timed words into rhythmic editorial lockups (1-5 words):
+      - Dramatic sentence-ending words or long pauses stand cleanly on their own.
+      - Red/gold power words anchor stacked 2-line / 3-line kinetic lockups.
+    """
+    groups: List[List[TimedWord]] = []
+    current: List[TimedWord] = []
+    current_chars = 0
+
+    for w in words:
+        word_len = len(w.text)
+        starts_new = False
+
+        if current:
+            gap = w.start - current[-1].end
+            prev_ended_sentence = current[-1].text.endswith((".", "!", "?"))
+            prev_ended_clause = current[-1].text.endswith((",", ";", ":"))
+            clean_curr = _clean_kinetic_token(w.text)
+            is_power_word = (
+                clean_curr in _KINETIC_RED_WORDS or clean_curr in _KINETIC_GOLD_WORDS
+            )
+            if (
+                prev_ended_sentence
+                or gap > 0.42
+                or len(current) >= 5
+                or (current_chars + word_len + 1) > 26
+                or (prev_ended_clause and len(current) >= 2)
+                or (is_power_word and len(current) >= 3)
+            ):
+                starts_new = True
+
+        if starts_new:
+            groups.append(current)
+            current = [w]
+            current_chars = word_len
+        else:
+            current.append(w)
+            current_chars += word_len + (1 if len(current) > 1 else 0)
+
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _pick_kinetic_hero_index(group: Sequence[TimedWord]) -> int:
+    best_idx = len(group) - 1
+    best_score = -1
+    for idx, w in enumerate(group):
+        clean = _clean_kinetic_token(w.text)
+        if clean in _KINETIC_RED_WORDS:
+            score = 120 + len(clean)
+        elif clean in _KINETIC_GOLD_WORDS:
+            score = 90 + len(clean)
+        elif clean and clean not in _KINETIC_STOPWORDS:
+            score = 30 + min(len(clean), 14)
+        else:
+            score = len(clean)
+        # Prefer later word on ties so the visual punch lands on the rhythm beat
+        if score >= best_score:
+            best_score = score
+            best_idx = idx
+    return best_idx
+
+
+def _fit_kinetic_font_size(
+    text: str,
+    base_fs: int,
+    max_width_px: float,
+    char_width_ratio: float,
+    min_fs: int,
+) -> int:
+    est_width = max(1, len(text)) * base_fs * char_width_ratio
+    if est_width <= max_width_px:
+        return base_fs
+    fitted = int(max_width_px / (max(1, len(text)) * char_width_ratio))
+    return max(min_fs, min(base_fs, fitted))
+
+
+def _build_kinetic_editorial_events(
+    words: Sequence[TimedWord],
+    play_res_x: int,
+    play_res_y: int,
+    scale: float,
+) -> List[str]:
+    """
+    Builds multi-layer After Effects-style kinetic typography lockups:
+      - Tight-tracked Helvetica/Liberation Sans mixed-case typography
+      - Extreme weight/scale contrast (regular small lines stacked tightly against giant bold hero words)
+      - Progressive row reveals synced to speech with Gaussian blur-to-sharp & ease-out glide
+      - Selective editorial Crimson Red (tension) and Warm Gold (emphasis) hero accents
+    """
+    groups = _group_kinetic_phrases(words)
+    if not groups:
+        return []
+
+    events: List[str] = []
+    cx = play_res_x // 2
+    center_y = int(round(play_res_y * 0.72))
+    max_w = play_res_x * 0.84
+
+    hero_solo_fs = max(40, int(round(140 * scale)))
+    hero_stack_fs = max(38, int(round(124 * scale)))
+    sub_base_fs = max(22, int(round(54 * scale)))
+    row_gap = max(2, int(round(3 * scale)))
+
+    hero_fsp = round(-5.0 * scale, 1)
+    sub_fsp = round(-1.6 * scale, 1)
+
+    last_accent: Optional[str] = None
+
+    for g_idx, group in enumerate(groups):
+        hero_idx = _pick_kinetic_hero_index(group)
+
+        # Build rows: list of (role: "hero" | "sub", words_slice, position_rel_to_hero: -1 | 0 | 1)
+        rows: List[Tuple[str, List[TimedWord], int]] = []
+        if len(group) == 1:
+            rows.append(("hero", list(group), 0))
+        elif len(group) == 2:
+            combined_txt = " ".join(w.text for w in group)
+            cleans = [_clean_kinetic_token(w.text) for w in group]
+            has_power = any(
+                c in _KINETIC_RED_WORDS or c in _KINETIC_GOLD_WORDS for c in cleans
+            )
+            short_connector = any(c in _KINETIC_STOPWORDS and len(c) <= 4 for c in cleans)
+            if not has_power and short_connector and len(combined_txt) <= 11:
+                # Punchy 2-word bold lockup like "deal with"
+                rows.append(("hero", list(group), 0))
+            else:
+                if hero_idx == 1:
+                    rows.append(("sub", [group[0]], -1))
+                    rows.append(("hero", [group[1]], 0))
+                else:
+                    rows.append(("hero", [group[0]], 0))
+                    rows.append(("sub", [group[1]], 1))
+        else:
+            before = list(group[:hero_idx])
+            hero_word = [group[hero_idx]]
+            after = list(group[hero_idx + 1 :])
+            if before:
+                rows.append(("sub", before, -1))
+            rows.append(("hero", hero_word, 0))
+            if after:
+                rows.append(("sub", after, 1))
+
+        # Compute per-row text, fitted font size, and visual cap height for tight vertical stacking
+        row_specs: List[Tuple[str, List[TimedWord], int, str, int, float]] = []
+        for role, r_words, rel_pos in rows:
+            raw_txt = " ".join(w.text for w in r_words)
+            safe_txt = _escape_ass_text(raw_txt)
+            if role == "hero":
+                base_fs = hero_solo_fs if len(rows) == 1 and len(r_words) == 1 else hero_stack_fs
+                fs = _fit_kinetic_font_size(
+                    raw_txt, base_fs, max_w, char_width_ratio=0.54, min_fs=max(26, int(52 * scale))
+                )
+                vis_h = fs * 0.78
+            else:
+                fs = _fit_kinetic_font_size(
+                    raw_txt, sub_base_fs, max_w, char_width_ratio=0.49, min_fs=max(18, int(30 * scale))
+                )
+                vis_h = fs * 0.90
+            row_specs.append((role, r_words, rel_pos, safe_txt, fs, vis_h))
+
+        total_h = sum(spec[5] for spec in row_specs) + row_gap * max(0, len(row_specs) - 1)
+        cursor_y = center_y - (total_h / 2.0)
+
+        # Phrase end clamped before the next phrase starts so stacks never visually collide
+        last_row_start = row_specs[-1][1][0].start
+        phrase_end = max(group[-1].end + 0.08, last_row_start + 0.20)
+        if g_idx + 1 < len(groups):
+            next_start = groups[g_idx + 1][0].start
+            if next_start > last_row_start + 0.12:
+                phrase_end = min(phrase_end, next_start - 0.02)
+            else:
+                phrase_end = max(last_row_start + 0.10, next_start - 0.01)
+
+        # Determine accent color for this phrase's hero row
+        hero_accent: Optional[str] = None
+        hero_color_tag = ""
+        for role, r_words, *_ in row_specs:
+            if role != "hero":
+                continue
+            r_cleans = [_clean_kinetic_token(w.text) for w in r_words]
+            if any(c in _KINETIC_RED_WORDS for c in r_cleans):
+                hero_accent = "red"
+                hero_color_tag = f"\\1c{_KINETIC_RED_COLOR}&"
+            elif any(c in _KINETIC_GOLD_WORDS for c in r_cleans) and last_accent != "gold":
+                hero_accent = "gold"
+                hero_color_tag = f"\\1c{_KINETIC_GOLD_COLOR}&"
+            break
+        last_accent = hero_accent
+
+        for role, r_words, rel_pos, safe_txt, fs, vis_h in row_specs:
+            row_y = int(round(cursor_y + vis_h / 2.0))
+            cursor_y += vis_h + row_gap
+
+            row_start = min(r_words[0].start, max(0.0, phrase_end - 0.08))
+            ev_dur_ms = max(100, int(round((phrase_end - row_start) * 1000)))
+            move_ms = min(165, max(55, int(ev_dur_ms * 0.55)))
+            blur_ms = min(150, max(50, int(ev_dur_ms * 0.50)))
+            fade_out_ms = min(115, max(30, int(ev_dur_ms * 0.22)))
+
+            if role == "hero":
+                y_from = row_y + max(8, int(round(22 * scale)))
+                tag = (
+                    f"\\an5\\move({cx},{y_from},{cx},{row_y},0,{move_ms})"
+                    f"\\fs{fs}\\fsp{hero_fsp}{hero_color_tag}"
+                    f"\\fscx108\\fscy108\\blur14\\alpha&HFF&"
+                    f"\\t(0,{blur_ms},0.35,\\fscx100\\fscy100\\blur0.6\\alpha&H00&)"
+                    f"\\fad(0,{fade_out_ms})"
+                )
+                style_name = "KineticHero"
+            else:
+                # Top sub-row glides gently down toward the hero; bottom sub-row glides up into place
+                dy = -max(5, int(round(12 * scale))) if rel_pos < 0 else max(6, int(round(14 * scale)))
+                y_from = row_y + dy
+                tag = (
+                    f"\\an5\\move({cx},{y_from},{cx},{row_y},0,{move_ms})"
+                    f"\\fs{fs}\\fsp{sub_fsp}"
+                    f"\\blur10\\alpha&HFF&"
+                    f"\\t(0,{blur_ms},0.4,\\blur0.5\\alpha&H00&)"
+                    f"\\fad(0,{fade_out_ms})"
+                )
+                style_name = "KineticSub"
+
+            events.append(
+                f"Dialogue: 0,{_format_ass_time(row_start)},{_format_ass_time(phrase_end)},{style_name},,0,0,0,,{{{tag}}}{safe_txt}"
+            )
+
+    return events
+
+
 def generate_animated_ass_subtitles(
     segments: Sequence[Dict[str, Any]],
     clip_start: float,
@@ -314,7 +596,7 @@ def generate_animated_ass_subtitles(
       1. Proportional scaling across 540p / 720p / 1080p + WrapStyle: 0 + safe horizontal margins
          so text NEVER overflows out of the 9:16 frame.
       2. Optional animated Top Hook Title Pop-Up Banner + Category Badge (0.05s - 3.2s).
-      3. 10 viral & cinematic word-by-word animation presets.
+      3. Curated viral & kinetic word-by-word animation presets.
     """
     preset = CAPTION_PRESETS.get(caption_style or "default", CAPTION_PRESETS["default"])
     words = extract_clip_words(segments, clip_start, clip_end)
@@ -328,10 +610,19 @@ def generate_animated_ass_subtitles(
     # Scale all typography, outlines, and margins proportionally to the actual 9:16 resolution
     scale = max(0.45, play_res_x / 1080.0)
     font_size = max(24, int(round(preset.font_size_1080 * scale)))
-    outline = max(2, int(round(preset.outline_1080 * scale)))
+    outline = (
+        max(0, int(round(preset.outline_1080 * scale)))
+        if preset.animation == "kinetic_editorial"
+        else max(2, int(round(preset.outline_1080 * scale)))
+    )
     shadow = max(0, int(round(preset.shadow_1080 * scale)))
     margin_v = max(120, int(round(preset.margin_v_1080 * scale)))
     margin_lr = max(48, int(round(play_res_x * 0.085)))  # 8.5% safe margin each side
+
+    kinetic_hero_fs = max(34, int(round(112 * scale)))
+    kinetic_sub_fs = max(20, int(round(48 * scale)))
+    kinetic_outline = round(max(0.5, 0.8 * scale), 1)
+    kinetic_shadow = max(2, int(round(4 * scale)))
 
     badge_font = max(16, int(round(30 * scale)))
     badge_outline = max(4, int(round(10 * scale)))
@@ -359,6 +650,8 @@ WrapStyle: 0
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Default,{preset.font_name},{font_size},{preset.base_color},{preset.highlight_color},{preset.outline_color},{preset.back_color},-1,{italic_flag},0,0,100,100,0,0,{preset.border_style},{outline},{shadow},2,{margin_lr},{margin_lr},{margin_v},1
+Style: KineticHero,{preset.font_name},{kinetic_hero_fs},&H00FFFFFF,&H0038B8F5,&H96000000,&H78000000,-1,0,0,0,100,100,0,0,1,{kinetic_outline},{kinetic_shadow},5,{margin_lr},{margin_lr},0,1
+Style: KineticSub,{preset.font_name},{kinetic_sub_fs},&H00F4F4F4,&H00FFFFFF,&H96000000,&H78000000,0,0,0,0,100,100,0,0,1,{kinetic_outline},{kinetic_shadow},5,{margin_lr},{margin_lr},0,1
 Style: CategoryBadge,{preset.font_name},{badge_font},&H00000000,&H00000000,{badge_color},&H00000000,-1,0,0,0,100,100,2,0,3,{badge_outline},0,8,{hook_margin_lr},{hook_margin_lr},{badge_margin_v},1
 Style: HookBanner,{preset.font_name},{hook_font},&H00FFFFFF,{badge_color},&H32000000,&H32000000,-1,0,0,0,100,100,0,0,3,{hook_outline},0,8,{hook_margin_lr},{hook_margin_lr},{hook_margin_v},1
 
@@ -386,38 +679,48 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             f"Dialogue: 1,{_format_ass_time(banner_start)},{_format_ass_time(banner_end)},HookBanner,,0,0,0,,{{{pop_anim}}} {wrapped_title} "
         )
 
-    # 2. Word-by-word animated captions
-    open_tag, reset_tag = _active_word_tag(preset)
-
-    for group in groups:
-        for active_idx, active_word in enumerate(group):
-            ev_start = active_word.start
-            if active_idx + 1 < len(group):
-                ev_end = max(ev_start + 0.06, group[active_idx + 1].start)
-            else:
-                ev_end = max(ev_start + 0.12, active_word.end)
-
-            # Extra safety: dynamically shrink font slightly if a single very long word appears
-            longest_word = max((len(t.text) for t in group), default=1)
-            line_scale_tag = ""
-            if longest_word >= 13:
-                line_scale_tag = f"{{\\fs{max(20, int(font_size * 0.82))}}}"
-
-            entry_prefix = _line_entry_prefix(preset, active_idx == 0)
-
-            rendered_tokens: List[str] = []
-            for idx, token in enumerate(group):
-                raw_txt = token.text.upper() if preset.uppercase else token.text
-                safe_txt = _escape_ass_text(raw_txt)
-                if idx == active_idx:
-                    rendered_tokens.append(f"{open_tag}{safe_txt}{reset_tag}")
-                else:
-                    rendered_tokens.append(safe_txt)
-
-            line_text = f"{entry_prefix}{line_scale_tag}" + " ".join(rendered_tokens)
-            dialogue_lines.append(
-                f"Dialogue: 0,{_format_ass_time(ev_start)},{_format_ass_time(ev_end)},Default,,0,0,0,,{line_text}"
+    # 2. Animated captions
+    if preset.animation == "kinetic_editorial":
+        dialogue_lines.extend(
+            _build_kinetic_editorial_events(
+                words=words,
+                play_res_x=play_res_x,
+                play_res_y=play_res_y,
+                scale=scale,
             )
+        )
+    else:
+        open_tag, reset_tag = _active_word_tag(preset)
+
+        for group in groups:
+            for active_idx, active_word in enumerate(group):
+                ev_start = active_word.start
+                if active_idx + 1 < len(group):
+                    ev_end = max(ev_start + 0.06, group[active_idx + 1].start)
+                else:
+                    ev_end = max(ev_start + 0.12, active_word.end)
+
+                # Extra safety: dynamically shrink font slightly if a single very long word appears
+                longest_word = max((len(t.text) for t in group), default=1)
+                line_scale_tag = ""
+                if longest_word >= 13:
+                    line_scale_tag = f"{{\\fs{max(20, int(font_size * 0.82))}}}"
+
+                entry_prefix = _line_entry_prefix(preset, active_idx == 0)
+
+                rendered_tokens: List[str] = []
+                for idx, token in enumerate(group):
+                    raw_txt = token.text.upper() if preset.uppercase else token.text
+                    safe_txt = _escape_ass_text(raw_txt)
+                    if idx == active_idx:
+                        rendered_tokens.append(f"{open_tag}{safe_txt}{reset_tag}")
+                    else:
+                        rendered_tokens.append(safe_txt)
+
+                line_text = f"{entry_prefix}{line_scale_tag}" + " ".join(rendered_tokens)
+                dialogue_lines.append(
+                    f"Dialogue: 0,{_format_ass_time(ev_start)},{_format_ass_time(ev_end)},Default,,0,0,0,,{line_text}"
+                )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(header + "\n".join(dialogue_lines) + "\n", encoding="utf-8")

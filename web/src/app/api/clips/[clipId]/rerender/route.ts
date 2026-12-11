@@ -12,7 +12,7 @@ const UUID_REGEX =
 
 const rerenderSchema = z.object({
   caption_style: z
-    .enum(["default", "bold_yellow", "word_by_word"])
+    .enum(["default", "bold_yellow", "word_by_word", "kinetic_editorial"])
     .optional(),
   clip_style: z.enum(CLIP_STYLES).optional(),
   hook_title: z.string().trim().min(1).max(160).optional(),

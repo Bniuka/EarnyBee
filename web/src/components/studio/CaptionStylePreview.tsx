@@ -6,6 +6,7 @@ export const CAPTION_STYLE_IDS = [
   "default",
   "bold_yellow",
   "word_by_word",
+  "kinetic_editorial",
 ] as const;
 
 export type CaptionStylePreset = (typeof CAPTION_STYLE_IDS)[number];
@@ -13,13 +14,14 @@ export type CaptionStylePreset = (typeof CAPTION_STYLE_IDS)[number];
 interface PresetMeta {
   id: CaptionStylePreset;
   name: string;
-  tag: "Viral";
+  tag: "Viral" | "Kinetic";
   animLabel: string;
   vibe: string;
   baseClass: string;
   highlightClass: string;
   badgeBg: string;
   singleWord?: boolean;
+  kineticStack?: boolean;
 }
 
 export const CAPTION_PRESETS: readonly PresetMeta[] = [
@@ -54,9 +56,37 @@ export const CAPTION_PRESETS: readonly PresetMeta[] = [
     badgeBg: "bg-amber-400/20 text-amber-200 border-amber-400/40",
     singleWord: true,
   },
+  {
+    id: "kinetic_editorial",
+    name: "Kinetic Edit",
+    tag: "Kinetic",
+    animLabel: "Kinetic Stack",
+    vibe: "Stacked Helvetica motion + red/gold hits",
+    baseClass: "text-white font-bold tracking-[-0.05em] drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]",
+    highlightClass: "text-amber-300",
+    badgeBg: "bg-red-500/20 text-red-200 border-red-400/40",
+    kineticStack: true,
+  },
 ];
 
 const DEMO_WORDS = ["PROTECT", "YOUR", "PEAK", "HOURS"];
+
+const KINETIC_DEMO_FRAMES: readonly {
+  top?: string;
+  hero: string;
+  bottom?: string;
+  heroClass: string;
+}[] = [
+  { top: "All the", hero: "what-if's", heroClass: "text-white" },
+  { top: "overcome", hero: "fear.", heroClass: "text-red-500" },
+  {
+    top: "All the",
+    hero: "scenarios",
+    bottom: "that you create",
+    heroClass: "text-amber-400",
+  },
+  { hero: "inside", bottom: "your own mind", heroClass: "text-white" },
+];
 
 interface CaptionStylePreviewProps {
   value: CaptionStylePreset;
@@ -76,11 +106,12 @@ export function CaptionStylePreview({
 
   useEffect(() => {
     if (disabled) return;
+    const ms = active.kineticStack ? 1200 : 680;
     const id = window.setInterval(() => {
       setWordIdx((prev) => (prev + 1) % DEMO_WORDS.length);
-    }, 680);
+    }, ms);
     return () => window.clearInterval(id);
-  }, [disabled]);
+  }, [disabled, active.kineticStack]);
 
   return (
     <div className="grid gap-4 sm:grid-cols-[1fr_176px]">
@@ -136,7 +167,34 @@ export function CaptionStylePreview({
 
         {/* Live animated caption preview */}
         <div className="mb-4 px-1 text-center text-xs leading-snug">
-          {active.singleWord ? (
+          {active.kineticStack ? (
+            (() => {
+              const frame =
+                KINETIC_DEMO_FRAMES[wordIdx % KINETIC_DEMO_FRAMES.length];
+              return (
+                <div
+                  key={wordIdx}
+                  className="flex flex-col items-center justify-center leading-none transition-all duration-300"
+                >
+                  {frame.top && (
+                    <span className="text-[10px] font-normal tracking-tight text-zinc-100 drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)]">
+                      {frame.top}
+                    </span>
+                  )}
+                  <span
+                    className={`-my-0.5 text-[22px] font-bold leading-[0.95] tracking-[-0.06em] drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)] ${frame.heroClass}`}
+                  >
+                    {frame.hero}
+                  </span>
+                  {frame.bottom && (
+                    <span className="mt-0.5 text-[10px] font-normal tracking-tight text-zinc-100 drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)]">
+                      {frame.bottom}
+                    </span>
+                  )}
+                </div>
+              );
+            })()
+          ) : active.singleWord ? (
             <span
               className={`inline-block transition-all duration-150 ${active.baseClass} ${active.highlightClass}`}
             >
