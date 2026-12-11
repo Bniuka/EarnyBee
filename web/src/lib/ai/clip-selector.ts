@@ -140,7 +140,8 @@ const GEMINI_CLIPS_JSON_SCHEMA: Record<string, unknown> = {
           },
           hook_title: {
             type: "string",
-            description: "Punchy short-form title (5-10 words) for the clip.",
+            description:
+              "Viral short-form headline (5-11 words) describing the exact dramatic, funny, or high-stakes moment in concrete language so it works both as a top video headline AND when read aloud by an AI narrator (e.g. 'Streamer Gets Punched In The Face' or 'Millionaire Gives 9-5 Worker The Deal of a Lifetime'). No emojis or hashtags.",
           },
           moral_summary: {
             type: ["string", "null"],
@@ -186,6 +187,7 @@ HARD RULES (STRICTLY ENFORCED):
 - SKIP intros, outros, "welcome back", sponsor reads, ad breaks, small talk, and filler.
 - Return fewer clips rather than padding with weak moments if not enough strong material exists.
 - Mix categories where possible, but quality ALWAYS comes before variety.
+- Write every hook_title like a top viral clipping creator (5-11 words, plain concrete action/payoff with instant curiosity gap, e.g. "Streamer Gets Punched In The Face" or "Watch This Millionaire Give A 9-5 Worker The Deal Of A Lifetime"). Make it sound natural both as an on-screen headline and spoken aloud by a narrator; avoid hashtags, quotes, or emojis.
 `.trim();
 
 function formatTranscriptForPrompt(segments: TranscriptSegmentInput[]): string {

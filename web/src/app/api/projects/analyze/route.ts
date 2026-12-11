@@ -67,6 +67,7 @@ const analyzeRequestSchema = z.object({
   language: z.string().trim().min(2).max(12).default("auto"),
   music_enabled: z.boolean().default(true),
   hook_banner_enabled: z.boolean().default(true),
+  hook_voiceover_enabled: z.boolean().default(false),
 });
 
 /**
@@ -232,6 +233,8 @@ export async function POST(request: Request) {
         sfx_enabled: false,
         hook_banner_enabled:
           input.clip_style === "premium" ? input.hook_banner_enabled : false,
+        hook_voiceover_enabled:
+          input.clip_style === "premium" ? input.hook_voiceover_enabled : false,
         language: input.language === "auto" ? "en" : input.language,
       })
       .eq("id", projectId)
@@ -326,6 +329,8 @@ export async function POST(request: Request) {
         sfx_enabled: false,
         hook_banner_enabled:
           input.clip_style === "premium" ? input.hook_banner_enabled : false,
+        hook_voiceover_enabled:
+          input.clip_style === "premium" ? input.hook_voiceover_enabled : false,
         caption_style: input.caption_style,
       })
       .select("id")

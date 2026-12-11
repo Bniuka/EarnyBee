@@ -29,6 +29,8 @@ const exportRequestSchema = z.object({
   caption_style: z
     .enum(["default", "bold_yellow", "word_by_word", "kinetic_editorial"])
     .optional(),
+  hook_banner_enabled: z.boolean().optional(),
+  hook_voiceover_enabled: z.boolean().optional(),
 });
 
 /**
@@ -288,6 +290,29 @@ export async function POST(
         .eq("job_id", jobId)
     )
   );
+
+  // Persist optional intro hook preferences onto the parent project before worker render
+  if (
+    parsed.data.hook_banner_enabled !== undefined ||
+    parsed.data.hook_voiceover_enabled !== undefined
+  ) {
+    const hookUpdate: Record<string, boolean> = {};
+    if (parsed.data.hook_banner_enabled !== undefined) {
+      hookUpdate.hook_banner_enabled =
+        effectiveStyle === "premium" ? parsed.data.hook_banner_enabled : false;
+    }
+    if (parsed.data.hook_voiceover_enabled !== undefined) {
+      hookUpdate.hook_voiceover_enabled =
+        effectiveStyle === "premium" ? parsed.data.hook_voiceover_enabled : false;
+    }
+    if (Object.keys(hookUpdate).length > 0) {
+      await adminSupabase
+        .from("projects")
+        .update(hookUpdate)
+        .eq("id", job.project_id)
+        .eq("user_id", user.id);
+    }
+  }
 
   // 7. Link reservation & transition job -> 'exporting' (picked up by Python worker)
   await adminSupabase

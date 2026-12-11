@@ -20,6 +20,11 @@ from app.services.captions import generate_animated_ass_subtitles
 from app.services.ffmpeg_renderer import render_vertical_clip
 from app.services.reframe import compute_9x16_reframe_plan
 from app.services.transcriber import transcribe_with_groq_whisper
+from app.services.voiceover import (
+    NARRATOR_START_DELAY_SECONDS,
+    HookVoiceoverResult,
+    synthesize_hook_voiceover,
+)
 from app.services.youtube_downloader import (
     download_youtube_clip_segment,
     download_youtube_video,
@@ -444,6 +449,7 @@ def process_job(
         # Enable 5-stage cinematic sound layering (hook boom + reveal whoosh + ending impact) on Premium clips
         sfx_enabled = music_enabled
         hook_banner_enabled = bool(project.get("hook_banner_enabled", True))
+        hook_voiceover_enabled = bool(project.get("hook_voiceover_enabled", False))
         project_caption_style = str(project.get("caption_style") or "default")
         export_reservation_id = job.get("export_reservation_id")
 
@@ -525,10 +531,30 @@ def process_job(
 
                 ass_path: Optional[Path] = None
                 audio_bundle = None
+                narrator_vo: Optional[HookVoiceoverResult] = None
+                narrator_end_time: Optional[float] = None
 
                 # Normal style = video clip only (no text, no sound design)
-                # Premium style = animated captions, hook banner, category background music
+                # Premium style = animated captions, hook banner / AI narrator voiceover, category background music
                 if is_premium:
+                    if (
+                        hook_voiceover_enabled
+                        and clip_hook_title
+                        and str(clip_hook_title).strip()
+                    ):
+                        narrator_mp3 = work_dir / f"narrator_{clip_id}.mp3"
+                        narrator_vo = synthesize_hook_voiceover(
+                            headline_text=str(clip_hook_title),
+                            output_path=narrator_mp3,
+                            language=project.get("language"),
+                        )
+                        if narrator_vo is not None:
+                            clip_dur = max(0.5, end_t - start_t)
+                            narrator_end_time = min(
+                                narrator_vo.duration_seconds,
+                                max(0.8, clip_dur - 0.5),
+                            )
+
                     ass_path = work_dir / f"{clip_id}.ass"
                     # Millisecond-exact per-clip Whisper sync when GROQ_API_KEY is configured:
                     # transcribes the exact cut audio [rel_start, rel_end] starting at t=0.0s
@@ -576,6 +602,8 @@ def process_job(
                         hook_title=str(clip_hook_title) if clip_hook_title else None,
                         category=str(clip_category) if clip_category else None,
                         hook_banner_enabled=hook_banner_enabled,
+                        narrator_words=narrator_vo.words if narrator_vo else None,
+                        narrator_end_time=narrator_end_time,
                     )
                     audio_bundle = resolve_clip_audio_bundle(
                         category=str(clip_category) if clip_category else None,
@@ -600,6 +628,9 @@ def process_job(
                     ffmpeg_preset=clip_ffmpeg_preset,
                     watermark_text=watermark_text,
                     enable_audio_fx=is_premium,
+                    narrator_audio_path=narrator_vo.audio_path if narrator_vo else None,
+                    narrator_duration=narrator_end_time,
+                    narrator_delay_seconds=NARRATOR_START_DELAY_SECONDS,
                 )
 
                 remote_mp4 = f"{user_id}/{project_id}/{clip_id}.mp4"

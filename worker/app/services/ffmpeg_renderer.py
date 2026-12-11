@@ -144,6 +144,9 @@ def render_vertical_clip(
     ffmpeg_crf: Optional[int] = None,
     watermark_text: Optional[str] = None,
     enable_audio_fx: bool = True,
+    narrator_audio_path: Optional[Path] = None,
+    narrator_duration: Optional[float] = None,
+    narrator_delay_seconds: float = 0.06,
 ) -> RenderedClipArtifacts:
     """
     Cuts [start_time, end_time], reframes to 9:16 at the requested resolution
@@ -204,6 +207,11 @@ def render_vertical_clip(
         and audio_bundle.ending_sfx_path
         and audio_bundle.ending_sfx_path.exists()
     )
+    has_narrator = bool(
+        narrator_audio_path
+        and narrator_audio_path.exists()
+        and narrator_audio_path.stat().st_size > 0
+    )
 
     # Build FFmpeg inputs
     cmd = [
@@ -220,6 +228,7 @@ def render_vertical_clip(
     hook_sfx_idx: Optional[int] = None
     transition_sfx_idx: Optional[int] = None
     ending_sfx_idx: Optional[int] = None
+    narrator_idx: Optional[int] = None
 
     if has_music and audio_bundle and audio_bundle.music_path:
         music_idx = next_input_idx
@@ -241,8 +250,13 @@ def render_vertical_clip(
         next_input_idx += 1
         cmd += ["-i", str(audio_bundle.ending_sfx_path)]
 
+    if has_narrator and narrator_audio_path:
+        narrator_idx = next_input_idx
+        next_input_idx += 1
+        cmd += ["-i", str(narrator_audio_path)]
+
     # Build filter_complex: 5-stage cinematic audio architecture
-    #  Stage 1 (0-3s Hook): Deep cinematic boom + smooth 1.5s music fade-in
+    #  Stage 1 (0-3s Hook): Optional AI Narrator voiceover (ducks original speaker) + boom + music fade-in
     #  Stage 2 (Build-up): Rhythmic category music ducked cleanly under voice
     #  Stage 3 (~38% Main Reveal): Riser + transition whoosh on reveal beat
     #  Stage 4 (Showcase): Full energetic music ducked dynamically under voice
@@ -258,8 +272,42 @@ def render_vertical_clip(
         f"volume={voice_vol:.3f}"
     )
 
+    if narrator_idx is not None:
+        # Smoothly duck original speaker audio to 12% while deep male AI narrator delivers the headline,
+        # then smoothly ramp back to 100% over 0.35s so the speaker enters seamlessly.
+        duck_end = min(
+            max(0.6, float(narrator_duration or 3.0)),
+            max(0.6, duration - 0.35),
+        )
+        ramp_dur = 0.35
+        ramp_end = min(duration, duck_end + ramp_dur)
+        eff_ramp = max(0.05, ramp_end - duck_end)
+        duck_expr = (
+            f"if(lt(t,{duck_end:.3f}),0.12,"
+            f"if(lt(t,{ramp_end:.3f}),0.12+0.88*(t-{duck_end:.3f})/{eff_ramp:.3f},1.0))"
+        )
+        fc_parts.append(
+            f"[0:a]{voice_base},volume='{duck_expr}':eval=frame[orig_voice]"
+        )
+
+        delay_ms = max(0, int(round(max(0.0, narrator_delay_seconds) * 1000)))
+        fc_parts.append(
+            f"[{narrator_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+            "highpass=f=65,bass=g=2.5:f=110,"
+            "loudnorm=I=-15:TP=-1.5:LRA=9,"
+            f"adelay={delay_ms}|{delay_ms},"
+            f"atrim=0:{duration:.3f},asetpts=PTS-STARTPTS,"
+            "volume=1.08[narrator_voice]"
+        )
+        fc_parts.append(
+            "[orig_voice][narrator_voice]amix=inputs=2:duration=first:"
+            "dropout_transition=0:normalize=0[speech_bus]"
+        )
+    else:
+        fc_parts.append(f"[0:a]{voice_base}[speech_bus]")
+
     if music_idx is not None:
-        fc_parts.append(f"[0:a]{voice_base},asplit=2[voice_mix][voice_sc]")
+        fc_parts.append("[speech_bus]asplit=2[voice_mix][voice_sc]")
         fade_in_dur = min(
             audio_bundle.fade_in_seconds if audio_bundle else 1.5,
             max(0.4, duration * 0.12),
@@ -278,20 +326,21 @@ def render_vertical_clip(
             f"afade=t=in:st=0:d={fade_in_dur:.2f},"
             f"afade=t=out:st={fade_out_start:.3f}:d={fade_out_dur:.2f}[music_bed]"
         )
-        # Sidechain-duck background music smoothly whenever the speaker talks
+        # Sidechain-duck background music smoothly whenever narrator or speaker talks
         fc_parts.append(
             "[music_bed][voice_sc]sidechaincompress=threshold=0.025:ratio=3.5:attack=25:release=350[music_ducked]"
         )
     else:
-        fc_parts.append(f"[0:a]{voice_base}[voice_mix]")
+        fc_parts.append("[speech_bus]anull[voice_mix]")
 
     mix_labels = ["[voice_mix]"]
     if music_idx is not None:
         mix_labels.append("[music_ducked]")
 
-    # Stage 1: Opening Hook Boom (t = 40ms, 40-70% impact level)
+    # Stage 1: Opening Hook Boom (t = 40ms, softened slightly if narrator opens immediately)
     if hook_sfx_idx is not None:
-        hook_vol = audio_bundle.hook_sfx_volume if audio_bundle else 0.48
+        base_hook_vol = audio_bundle.hook_sfx_volume if audio_bundle else 0.48
+        hook_vol = base_hook_vol * 0.70 if narrator_idx is not None else base_hook_vol
         fc_parts.append(
             f"[{hook_sfx_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
             f"adelay=40|40,volume={hook_vol:.3f}[sfx_hook]"

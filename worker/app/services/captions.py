@@ -171,7 +171,7 @@ def _escape_ass_text(text: str) -> str:
     )
 
 
-def _wrap_hook_title(text: str, max_chars_per_line: int = 24, max_lines: int = 2) -> str:
+def _wrap_hook_title(text: str, max_chars_per_line: int = 24, max_lines: int = 3) -> str:
     """
     Wraps a Hook Banner title into at most `max_lines` balanced lines using ASS `\\N`
     so long titles never clip off the edges of a 9:16 frame.
@@ -183,12 +183,12 @@ def _wrap_hook_title(text: str, max_chars_per_line: int = 24, max_lines: int = 2
     current: List[str] = []
     curr_len = 0
 
-    for w in words:
+    for idx, w in enumerate(words):
         if current and curr_len + 1 + len(w) > max_chars_per_line:
             lines.append(" ".join(current))
             if len(lines) >= max_lines - 1:
                 # Put remaining words on the last line, truncated cleanly if huge
-                rest = " ".join([w] + words[words.index(w) + 1 :])
+                rest = " ".join(words[idx:])
                 if len(rest) > max_chars_per_line + 4:
                     rest = rest[: max_chars_per_line + 1].rstrip() + "..."
                 lines.append(rest)
@@ -579,6 +579,71 @@ def _build_kinetic_editorial_events(
     return events
 
 
+def _build_narrator_caption_events(
+    narrator_words: Sequence[Tuple[str, float, float]],
+    narrator_end: float,
+    play_res_x: int,
+    play_res_y: int,
+    scale: float,
+) -> List[str]:
+    """
+    Builds viral short-form AI Narrator intro captions:
+      - Bright yellow/gold `Narrator:` speaker tag stacked cleanly above
+      - Crisp bold white 1-2 word pop phrases synced word-for-word to the AI voiceover.
+    """
+    timed: List[TimedWord] = []
+    for raw_text, w_start, w_end in narrator_words:
+        txt = str(raw_text or "").strip()
+        if not txt:
+            continue
+        s = max(0.0, float(w_start))
+        if s >= narrator_end:
+            continue
+        e = min(narrator_end, max(s + 0.08, float(w_end)))
+        timed.append(TimedWord(text=txt, start=s, end=e))
+
+    if not timed:
+        return []
+
+    groups = _group_words_into_lines(
+        timed,
+        max_words_per_line=2,
+        max_chars_per_line=14,
+        max_pause_gap=0.45,
+    )
+
+    cx = play_res_x // 2
+    label_y = int(round(play_res_y * 0.535))
+    text_y = int(round(play_res_y * 0.588))
+    base_fs = max(28, int(round(68 * scale)))
+    small_fs = max(24, int(round(56 * scale)))
+
+    label_start = max(0.0, timed[0].start - 0.04)
+    label_end = min(narrator_end, max(timed[-1].end + 0.12, label_start + 0.5))
+
+    events: List[str] = [
+        f"Dialogue: 2,{_format_ass_time(label_start)},{_format_ass_time(label_end)},NarratorLabel,,0,0,0,,"
+        f"{{\\an5\\pos({cx},{label_y})\\fad(80,140)}}Narrator:"
+    ]
+
+    for g_idx, group in enumerate(groups):
+        ev_start = group[0].start
+        if g_idx + 1 < len(groups):
+            ev_end = max(ev_start + 0.10, groups[g_idx + 1][0].start)
+        else:
+            ev_end = min(narrator_end, max(ev_start + 0.16, group[-1].end + 0.10))
+
+        phrase = " ".join(w.text for w in group)
+        safe_phrase = _escape_ass_text(phrase)
+        fs_tag = f"\\fs{small_fs}" if len(phrase) >= 13 else f"\\fs{base_fs}"
+        anim_tag = f"\\an5\\pos({cx},{text_y}){fs_tag}\\fscx114\\fscy114\\t(0,80,\\fscx100\\fscy100)"
+        events.append(
+            f"Dialogue: 2,{_format_ass_time(ev_start)},{_format_ass_time(ev_end)},NarratorText,,0,0,0,,{{{anim_tag}}}{safe_phrase}"
+        )
+
+    return events
+
+
 def generate_animated_ass_subtitles(
     segments: Sequence[Dict[str, Any]],
     clip_start: float,
@@ -590,22 +655,49 @@ def generate_animated_ass_subtitles(
     hook_title: Optional[str] = None,
     category: Optional[str] = None,
     hook_banner_enabled: bool = True,
+    narrator_words: Optional[Sequence[Tuple[str, float, float]]] = None,
+    narrator_end_time: Optional[float] = None,
 ) -> Path:
     """
     Generates a resolution-aware 9:16 ASS subtitle file with:
-      1. Proportional scaling across 540p / 720p / 1080p + WrapStyle: 0 + safe horizontal margins
+      1. Proportional scaling across 480p / 720p / 1080p + WrapStyle: 0 + safe horizontal margins
          so text NEVER overflows out of the 9:16 frame.
       2. Optional animated Top Hook Title Pop-Up Banner + Category Badge (0.05s - 3.2s).
-      3. Curated viral & kinetic word-by-word animation presets.
+      3. Optional deep-male AI Narrator intro captions (`Narrator:` + synced phrases) while
+         preventing overlap with the original speaker's captions during the narrator window.
+      4. Curated viral & kinetic word-by-word animation presets.
     """
     preset = CAPTION_PRESETS.get(caption_style or "default", CAPTION_PRESETS["default"])
+    clip_dur = max(0.5, clip_end - clip_start)
+
+    has_narrator = bool(narrator_words)
+    effective_narrator_end = 0.0
+    if has_narrator and narrator_words:
+        inferred_end = max(float(w[2]) for w in narrator_words) + 0.14
+        raw_end = float(narrator_end_time) if narrator_end_time is not None else inferred_end
+        effective_narrator_end = min(max(0.5, raw_end), max(0.5, clip_dur - 0.3))
+
     words = extract_clip_words(segments, clip_start, clip_end)
+    if has_narrator and effective_narrator_end > 0.0:
+        # Suppress original speaker captions while the AI narrator owns the intro window
+        filtered_words: List[TimedWord] = []
+        for w in words:
+            if w.end <= effective_narrator_end + 0.04:
+                continue
+            if w.start < effective_narrator_end + 0.04:
+                clamped_start = effective_narrator_end + 0.04
+                if w.end - clamped_start < 0.08:
+                    continue
+                filtered_words.append(TimedWord(text=w.text, start=clamped_start, end=w.end))
+            else:
+                filtered_words.append(w)
+        words = filtered_words
+
     groups = _group_words_into_lines(
         words,
         max_words_per_line=preset.max_words,
         max_chars_per_line=preset.max_chars,
     )
-    clip_dur = max(0.5, clip_end - clip_start)
 
     # Scale all typography, outlines, and margins proportionally to the actual 9:16 resolution
     scale = max(0.45, play_res_x / 1080.0)
@@ -623,6 +715,12 @@ def generate_animated_ass_subtitles(
     kinetic_sub_fs = max(20, int(round(48 * scale)))
     kinetic_outline = round(max(0.5, 0.8 * scale), 1)
     kinetic_shadow = max(2, int(round(4 * scale)))
+
+    narrator_label_fs = max(18, int(round(38 * scale)))
+    narrator_label_outline = max(2, int(round(4 * scale)))
+    narrator_text_fs = max(28, int(round(68 * scale)))
+    narrator_text_outline = max(3, int(round(6 * scale)))
+    narrator_shadow = max(2, int(round(3 * scale)))
 
     badge_font = max(16, int(round(30 * scale)))
     badge_outline = max(4, int(round(10 * scale)))
@@ -652,6 +750,8 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
 Style: Default,{preset.font_name},{font_size},{preset.base_color},{preset.highlight_color},{preset.outline_color},{preset.back_color},-1,{italic_flag},0,0,100,100,0,0,{preset.border_style},{outline},{shadow},2,{margin_lr},{margin_lr},{margin_v},1
 Style: KineticHero,{preset.font_name},{kinetic_hero_fs},&H00FFFFFF,&H0038B8F5,&H96000000,&H78000000,-1,0,0,0,100,100,0,0,1,{kinetic_outline},{kinetic_shadow},5,{margin_lr},{margin_lr},0,1
 Style: KineticSub,{preset.font_name},{kinetic_sub_fs},&H00F4F4F4,&H00FFFFFF,&H96000000,&H78000000,0,0,0,0,100,100,0,0,1,{kinetic_outline},{kinetic_shadow},5,{margin_lr},{margin_lr},0,1
+Style: NarratorLabel,DejaVu Sans,{narrator_label_fs},&H0000D7FF,&H0000D7FF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,{narrator_label_outline},{narrator_shadow},5,{margin_lr},{margin_lr},0,1
+Style: NarratorText,DejaVu Sans,{narrator_text_fs},&H00FFFFFF,&H0000EAFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,{narrator_text_outline},{narrator_shadow},5,{margin_lr},{margin_lr},0,1
 Style: CategoryBadge,{preset.font_name},{badge_font},&H00000000,&H00000000,{badge_color},&H00000000,-1,0,0,0,100,100,2,0,3,{badge_outline},0,8,{hook_margin_lr},{hook_margin_lr},{badge_margin_v},1
 Style: HookBanner,{preset.font_name},{hook_font},&H00FFFFFF,{badge_color},&H32000000,&H32000000,-1,0,0,0,100,100,0,0,3,{hook_outline},0,8,{hook_margin_lr},{hook_margin_lr},{hook_margin_v},1
 
@@ -661,14 +761,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     dialogue_lines: List[str] = []
 
-    # 1. Animated Top Hook Title Pop-Up Banner (first ~3.2s to stop the scroll)
+    # 1. Animated Top Hook Title Pop-Up Banner (first ~3.2s, or synced with narrator end if both enabled)
     if hook_banner_enabled and hook_title and hook_title.strip():
         banner_start = 0.05
-        banner_end = min(3.2, max(1.6, clip_dur - 0.3))
+        target_banner_end = max(3.2, effective_narrator_end) if has_narrator else 3.2
+        banner_end = min(target_banner_end, max(1.6, clip_dur - 0.3))
         wrapped_title = _wrap_hook_title(
             _escape_ass_text(hook_title.strip().upper()),
-            max_chars_per_line=22,
-            max_lines=2,
+            max_chars_per_line=26,
+            max_lines=3,
         )
         pop_anim = r"\fad(100,260)\fscx86\fscy86\t(0,130,\fscx104\fscy104)\t(130,210,\fscx100\fscy100)"
 
@@ -677,6 +778,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         )
         dialogue_lines.append(
             f"Dialogue: 1,{_format_ass_time(banner_start)},{_format_ass_time(banner_end)},HookBanner,,0,0,0,,{{{pop_anim}}} {wrapped_title} "
+        )
+
+    # 2. Optional AI Narrator intro captions (yellow "Narrator:" label + bold white synced phrases)
+    if has_narrator and narrator_words:
+        dialogue_lines.extend(
+            _build_narrator_caption_events(
+                narrator_words=narrator_words,
+                narrator_end=effective_narrator_end,
+                play_res_x=play_res_x,
+                play_res_y=play_res_y,
+                scale=scale,
+            )
         )
 
     # 2. Animated captions

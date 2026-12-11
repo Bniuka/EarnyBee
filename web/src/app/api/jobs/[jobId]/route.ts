@@ -65,7 +65,7 @@ export async function GET(
     supabase
       .from("projects")
       .select(
-        "id, title, source_type, source_url, thumbnail_url, channel_name, duration_seconds, language, caption_style, music_enabled, hook_banner_enabled"
+        "id, title, source_type, source_url, thumbnail_url, channel_name, duration_seconds, language, caption_style, music_enabled, hook_banner_enabled, hook_voiceover_enabled"
       )
       .eq("id", job.project_id)
       .eq("user_id", user.id)

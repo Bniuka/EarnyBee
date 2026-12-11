@@ -37,6 +37,38 @@ import { VideoProcessingStage } from "./VideoProcessingStage";
 
 type SourceTab = "youtube" | "upload" | "google_drive";
 type WorkflowPhase = "configure" | "analyzing" | "select" | "exporting";
+type IntroHookMode = "banner" | "voiceover" | "both" | "none";
+
+const INTRO_HOOK_OPTIONS: ReadonlyArray<{
+  id: IntroHookMode;
+  label: string;
+  badge?: string;
+  hint: string;
+}> = [
+  {
+    id: "banner",
+    label: "Viral Headline",
+    badge: "Classic",
+    hint: "Punchy pop-up title at the top of the video.",
+  },
+  {
+    id: "voiceover",
+    label: "AI Voiceover",
+    badge: "Deep Male",
+    hint: "Deep male AI narrator reads the headline with Narrator: captions.",
+  },
+  {
+    id: "both",
+    label: "Headline + Voiceover",
+    badge: "Max Hook",
+    hint: "Top viral headline banner AND deep male AI narrator intro.",
+  },
+  {
+    id: "none",
+    label: "No Intro Hook",
+    hint: "Jump straight into the original speaker audio.",
+  },
+];
 
 interface QuickCheckSummary {
   sourceType: SourceTab;
@@ -163,12 +195,20 @@ export function NewProjectWorkflow() {
   const [clipCount, setClipCount] = useState<PresetClipCount>(10);
   const [clipDuration, setClipDuration] = useState<ClipDurationSeconds>(40);
   const [clipStyle, setClipStyle] = useState<ClipStyle>("premium");
+  const [introHookMode, setIntroHookMode] = useState<IntroHookMode>("banner");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [resolution, setResolution] = useState<ClipResolution>("480p");
   const [momentType, setMomentType] = useState<MomentType>("all");
   const [captionStyle, setCaptionStyle] =
     useState<CaptionStylePreset>("default");
   const [language, setLanguage] = useState("auto");
+
+  const hookBannerEnabled =
+    clipStyle === "premium" &&
+    (introHookMode === "banner" || introHookMode === "both");
+  const hookVoiceoverEnabled =
+    clipStyle === "premium" &&
+    (introHookMode === "voiceover" || introHookMode === "both");
 
   // STEP 5-8: Active Job & Clips state
   const [submittingAnalysis, setSubmittingAnalysis] = useState(false);
@@ -318,6 +358,8 @@ export function NewProjectWorkflow() {
         formData.append("duration_seconds", String(Math.max(1, Math.round(durSec || 60))));
         formData.append("clips_requested", String(clipCount));
         formData.append("caption_style", captionStyle);
+        formData.append("hook_banner_enabled", String(hookBannerEnabled));
+        formData.append("hook_voiceover_enabled", String(hookVoiceoverEnabled));
 
         const uploadRes = await fetch("/api/projects/upload", {
           method: "POST",
@@ -349,6 +391,8 @@ export function NewProjectWorkflow() {
           moment_type: momentType,
           caption_style: captionStyle,
           language,
+          hook_banner_enabled: hookBannerEnabled,
+          hook_voiceover_enabled: hookVoiceoverEnabled,
         }),
       });
       const data = await res.json();
@@ -485,6 +529,8 @@ export function NewProjectWorkflow() {
           clip_style: clipStyle,
           resolution,
           caption_style: captionStyle,
+          hook_banner_enabled: hookBannerEnabled,
+          hook_voiceover_enabled: hookVoiceoverEnabled,
         }),
       });
       const data = await res.json();
@@ -996,13 +1042,64 @@ export function NewProjectWorkflow() {
                         <p className="mt-1.5 text-xs text-zinc-400">
                           {st === "normal"
                             ? "Clean vertical 9:16 video clip only — no text, no sound design."
-                            : "Animated word-by-word captions, hook text banner, ducked category music & effects."}
+                            : "Animated word-by-word captions, viral headline or deep male AI narrator intro, ducked category music & effects."}
                         </p>
                       </button>
                     );
                   })}
                 </div>
               </div>
+
+              {/* Intro Hook Option (Viral Headline vs Deep Male AI Voiceover) */}
+              {clipStyle === "premium" && (
+                <div className="mt-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                      Intro Hook
+                    </label>
+                    <span className="text-[11px] text-zinc-400">
+                      Included free with Premium style
+                    </span>
+                  </div>
+                  <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
+                    {INTRO_HOOK_OPTIONS.map((opt) => {
+                      const selected = introHookMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setIntroHookMode(opt.id)}
+                          className={`rounded-xl border p-3.5 text-left transition ${
+                            selected
+                              ? "border-violet-400/70 bg-violet-500/15 ring-1 ring-violet-400/40"
+                              : "border-white/10 bg-white/[0.02] hover:border-white/20"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-semibold text-white">
+                              {opt.label}
+                            </span>
+                            {opt.badge && (
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  opt.id === "voiceover" || opt.id === "both"
+                                    ? "bg-amber-400/15 text-amber-300 ring-1 ring-amber-400/30"
+                                    : "bg-white/10 text-zinc-300"
+                                }`}
+                              >
+                                {opt.badge}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+                            {opt.hint}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Collapsible Advanced Toggle */}
               <div className="mt-6 border-t border-white/[0.08] pt-4">
@@ -1347,6 +1444,27 @@ export function NewProjectWorkflow() {
                     {formatCredits(balance.totalCredits)} cr
                   </span>
                 </p>
+                {clipStyle === "premium" && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-zinc-400">
+                      Intro Hook:
+                    </span>
+                    {INTRO_HOOK_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setIntroHookMode(opt.id)}
+                        className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold transition ${
+                          introHookMode === opt.id
+                            ? "bg-violet-500/25 text-violet-100 ring-1 ring-violet-400/50"
+                            : "bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-3">

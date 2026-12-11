@@ -9,3 +9,4 @@ numpy>=2.1.0
 imageio-ffmpeg>=0.5.1
 python-dotenv>=1.0.1
 yt-dlp[default]>=2025.11.12
+edge-tts>=7.0.0

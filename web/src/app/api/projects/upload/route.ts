@@ -28,6 +28,7 @@ const commonFields = {
   music_enabled: z.boolean().default(true),
   sfx_enabled: z.boolean().default(false),
   hook_banner_enabled: z.boolean().default(true),
+  hook_voiceover_enabled: z.boolean().default(false),
   caption_style: z
     .enum(["default", "bold_yellow", "word_by_word", "kinetic_editorial"])
     .default("default"),
@@ -182,6 +183,7 @@ export async function POST(request: Request) {
         music_enabled: body.music_enabled,
         sfx_enabled: body.sfx_enabled,
         hook_banner_enabled: body.hook_banner_enabled,
+        hook_voiceover_enabled: body.hook_voiceover_enabled,
         caption_style: body.caption_style,
       })
       .select()
@@ -282,6 +284,7 @@ export async function POST(request: Request) {
       music_enabled: body.music_enabled,
       sfx_enabled: body.sfx_enabled,
       hook_banner_enabled: body.hook_banner_enabled,
+      hook_voiceover_enabled: body.hook_voiceover_enabled,
       caption_style: body.caption_style,
     })
     .select()
