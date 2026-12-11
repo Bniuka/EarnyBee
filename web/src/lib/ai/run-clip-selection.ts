@@ -162,7 +162,7 @@ export async function runClipSelectionForJob(
       virality_reasons: clip.virality_reasons,
       caption_style: project.caption_style ?? "default",
       clip_style: job.clip_style ?? "premium",
-      resolution: job.resolution ?? "720p",
+      resolution: job.resolution ?? "480p",
       preview_status: clip.preview_status,
       selected_for_export: !usePreviewWorkflow,
       status: "queued",

@@ -171,7 +171,7 @@ def process_job(
         # repeat projects or re-exports from the same video download in 0 seconds
         cache_dir = settings.resolve_temp_dir() / "_source_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
-        job_res = str(job.get("resolution") or "720p").lower()
+        job_res = str(job.get("resolution") or "480p").lower()
         default_yt_height = 1080 if "1080" in job_res else (480 if "480" in job_res else 720)
         yt_id_match = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", str(source_url or ""))
         cache_key = f"yt_{yt_id_match.group(1)}_{default_yt_height}p" if yt_id_match else project_id
@@ -471,7 +471,7 @@ def process_job(
             end_t = float(clip["end_time"])
             clip_render_style = str(clip.get("clip_style") or job.get("clip_style") or "premium")
             is_premium = clip_render_style == "premium"
-            clip_resolution = str(clip.get("resolution") or job.get("resolution") or "720p")
+            clip_resolution = str(clip.get("resolution") or job.get("resolution") or "480p")
             target_w, target_h = _resolve_dimensions(clip_resolution, settings)
             clip_max_height = (
                 1080

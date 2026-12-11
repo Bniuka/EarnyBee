@@ -164,7 +164,7 @@ export function NewProjectWorkflow() {
   const [clipDuration, setClipDuration] = useState<ClipDurationSeconds>(40);
   const [clipStyle, setClipStyle] = useState<ClipStyle>("premium");
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [resolution, setResolution] = useState<ClipResolution>("720p");
+  const [resolution, setResolution] = useState<ClipResolution>("480p");
   const [momentType, setMomentType] = useState<MomentType>("all");
   const [captionStyle, setCaptionStyle] =
     useState<CaptionStylePreset>("default");

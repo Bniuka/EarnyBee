@@ -59,7 +59,7 @@ const analyzeRequestSchema = z.object({
     ])
     .default(40),
   clip_style: z.enum(CLIP_STYLES).default("premium"),
-  resolution: z.enum(CLIP_RESOLUTIONS).default("720p"),
+  resolution: z.enum(CLIP_RESOLUTIONS).default("480p"),
   moment_type: z.enum(MOMENT_TYPES).default("all"),
   caption_style: z
     .enum(["default", "bold_yellow", "word_by_word", "kinetic_editorial"])

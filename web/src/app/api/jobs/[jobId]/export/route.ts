@@ -156,7 +156,7 @@ export async function POST(
   }
 
   const effectiveStyle = parsed.data.clip_style ?? job.clip_style ?? "premium";
-  const effectiveResolution = parsed.data.resolution ?? job.resolution ?? "720p";
+  const effectiveResolution = parsed.data.resolution ?? job.resolution ?? "480p";
   const effectiveDuration = (
     job.clip_duration_seconds === 20 ||
     job.clip_duration_seconds === 40 ||
