@@ -617,8 +617,8 @@ def _build_kinetic_editorial_events(
                 tag = (
                     f"\\an5\\move({cx},{y_from},{cx},{row_y},0,{move_ms})"
                     f"\\fs{fs}\\fsp{hero_fsp}{hero_color_tag}"
-                    f"\\fscx108\\fscy108\\blur14\\alpha&HFF&"
-                    f"\\t(0,{blur_ms},0.35,\\fscx100\\fscy100\\blur0.6\\alpha&H00&)"
+                    f"\\fscx108\\fscy108\\blur4\\alpha&HFF&"
+                    f"\\t(0,{blur_ms},0.35,\\fscx100\\fscy100\\blur0\\alpha&H00&)"
                     f"\\fad(0,{fade_out_ms})"
                 )
                 style_name = "KineticHero"
@@ -629,8 +629,8 @@ def _build_kinetic_editorial_events(
                 tag = (
                     f"\\an5\\move({cx},{y_from},{cx},{row_y},0,{move_ms})"
                     f"\\fs{fs}\\fsp{sub_fsp}"
-                    f"\\blur10\\alpha&HFF&"
-                    f"\\t(0,{blur_ms},0.4,\\blur0.5\\alpha&H00&)"
+                    f"\\blur3\\alpha&HFF&"
+                    f"\\t(0,{blur_ms},0.4,\\blur0\\alpha&H00&)"
                     f"\\fad(0,{fade_out_ms})"
                 )
                 style_name = "KineticSub"
@@ -736,6 +736,7 @@ def generate_animated_ass_subtitles(
     hook_banner_enabled: bool = True,
     narrator_words: Optional[Sequence[Tuple[str, float, float]]] = None,
     narrator_end_time: Optional[float] = None,
+    watermark_text: Optional[str] = None,
 ) -> Path:
     """
     Generates a resolution-aware 9:16 ASS subtitle file with:
@@ -831,6 +832,13 @@ def generate_animated_ass_subtitles(
         cat_key, CATEGORY_BANNER_BADGES["insight"]
     )
 
+    wm_font = max(24, int(play_res_x * 0.045))
+    wm_style_line = (
+        f"\nStyle: Watermark,DejaVu Sans,{wm_font},&H80FFFFFF,&H80FFFFFF,&H90000000,&H00000000,1,0,0,0,100,100,2,0,1,2,0,9,24,28,36,1"
+        if watermark_text
+        else ""
+    )
+
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {play_res_x}
@@ -846,13 +854,19 @@ Style: KineticSub,{preset.font_name},{kinetic_sub_fs},&H00F4F4F4,&H00FFFFFF,&H96
 Style: NarratorLabel,DejaVu Sans,{narrator_label_fs},&H0000D7FF,&H0000D7FF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,{narrator_label_outline},{narrator_shadow},5,{margin_lr},{margin_lr},0,1
 Style: NarratorText,DejaVu Sans,{narrator_text_fs},&H00FFFFFF,&H0000EAFF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,{narrator_text_outline},{narrator_shadow},5,{margin_lr},{margin_lr},0,1
 Style: CategoryBadge,{preset.font_name},{badge_font},&H00000000,&H00000000,{badge_color},&H00000000,-1,0,0,0,100,100,2,0,3,{badge_outline},0,8,{hook_margin_lr},{hook_margin_lr},{badge_margin_v},1
-Style: HookBanner,{preset.font_name},{hook_font},&H00FFFFFF,{badge_color},&H32000000,&H32000000,-1,0,0,0,100,100,0,0,3,{hook_outline},0,8,{hook_margin_lr},{hook_margin_lr},{hook_margin_v},1
+Style: HookBanner,{preset.font_name},{hook_font},&H00FFFFFF,{badge_color},&H32000000,&H32000000,-1,0,0,0,100,100,0,0,3,{hook_outline},0,8,{hook_margin_lr},{hook_margin_lr},{hook_margin_v},1{wm_style_line}
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
     dialogue_lines: List[str] = []
+    if watermark_text:
+        safe_wm = watermark_text.replace("{", "").replace("}", "").strip()
+        if safe_wm:
+            dialogue_lines.append(
+                f"Dialogue: 9,0:00:00.00,{_format_ass_time(clip_dur + 1.0)},Watermark,,0,0,0,,{safe_wm}"
+            )
     active_banner_end = 0.0
     active_banner_bottom_y = 0
 

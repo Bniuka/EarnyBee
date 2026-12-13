@@ -268,6 +268,7 @@ def render_vertical_clip(
     narrator_audio_path: Optional[Path] = None,
     narrator_duration: Optional[float] = None,
     narrator_delay_seconds: float = 0.06,
+    ffmpeg_threads: Optional[int] = None,
 ) -> RenderedClipArtifacts:
     """
     Cuts [start_time, end_time], reframes to 9:16 at the requested resolution
@@ -290,11 +291,19 @@ def render_vertical_clip(
         f"scale={target_w}:{target_h}:flags=fast_bilinear",
         "setsar=1",
     ]
+    has_merged_watermark = False
     if ass_subtitle_path is not None and ass_subtitle_path.exists():
         escaped_ass = _escape_ffmpeg_filter_path(ass_subtitle_path)
         vf_parts.append(f"ass='{escaped_ass}'")
+        if watermark_text:
+            try:
+                head_text = ass_subtitle_path.read_text(encoding="utf-8", errors="ignore")[:2500]
+                if "Style: Watermark," in head_text:
+                    has_merged_watermark = True
+            except OSError:
+                pass
 
-    if watermark_text:
+    if watermark_text and not has_merged_watermark:
         wm_ass_path = output_video_path.with_suffix(".wm.ass")
         _write_watermark_ass(wm_ass_path, watermark_text, target_w, target_h, duration + 1.0)
         escaped_wm = _escape_ffmpeg_filter_path(wm_ass_path)
@@ -400,12 +409,12 @@ def render_vertical_clip(
     #  Stage 5 (Final ~2s Ending): Final cinematic impact + smooth 2.0s fade-out
     fc_parts: list[str] = [f"[0:v]{vf_chain}[vout]"]
 
-    # Voiceover: 85-100% broadcast clarity (44.1kHz stereo, 80Hz highpass, -16 LUFS)
+    # Voiceover: broadcast clarity at native 44.1kHz (dynaudnorm avoids loudnorm's slow 192kHz upsampling)
     voice_vol = audio_bundle.voice_volume if audio_bundle else 0.96
     voice_base = (
         "aformat=sample_rates=44100:channel_layouts=stereo,"
         "highpass=f=80,"
-        "loudnorm=I=-16:TP=-1.5:LRA=11,"
+        "dynaudnorm=f=150:g=15:p=0.90:m=6.0:s=8.0,"
         f"volume={voice_vol:.3f}"
     )
 
@@ -431,7 +440,7 @@ def render_vertical_clip(
         fc_parts.append(
             f"[{narrator_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
             "highpass=f=65,bass=g=2.5:f=110,"
-            "loudnorm=I=-15:TP=-1.5:LRA=9,"
+            "dynaudnorm=f=120:g=11:p=0.92:m=6.0:s=8.0,"
             f"adelay={delay_ms}|{delay_ms},"
             f"atrim=0:{duration:.3f},asetpts=PTS-STARTPTS,"
             "volume=1.08[narrator_voice]"
@@ -520,7 +529,7 @@ def render_vertical_clip(
         "-bufsize",
         buf_size,
         "-threads",
-        "0",
+        str(max(1, int(ffmpeg_threads)) if ffmpeg_threads and ffmpeg_threads > 0 else 0),
         "-pix_fmt",
         "yuv420p",
         "-c:a",

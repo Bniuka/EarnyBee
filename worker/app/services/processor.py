@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -52,6 +53,22 @@ def _get_project_music_usage(project_id: str) -> Dict[str, int]:
             oldest_key = next(iter(_PROJECT_MUSIC_USAGE))
             _PROJECT_MUSIC_USAGE.pop(oldest_key, None)
         return _PROJECT_MUSIC_USAGE.setdefault(project_id, {})
+
+
+def _transcript_has_word_timestamps(segments: List[Dict[str, Any]], clip_start: float, clip_end: float) -> bool:
+    """Returns True if transcript segments overlapping [clip_start, clip_end] already carry word-level timestamps."""
+    word_count = 0
+    for seg in segments:
+        s = float(seg.get("start", 0.0))
+        e = float(seg.get("end", s))
+        if e <= clip_start or s >= clip_end:
+            continue
+        raw_words = seg.get("words")
+        if isinstance(raw_words, list):
+            word_count += len(raw_words)
+            if word_count >= 5:
+                return True
+    return False
 
 
 @dataclass
@@ -493,8 +510,195 @@ def process_job(
         repo_lock = threading.Lock()
         completed_counter = 0
 
+        cpu_cores = os.cpu_count() or 4
+        all_480p = all(
+            "480" in str(c.get("resolution") or job.get("resolution") or "480p").lower()
+            for c in clips
+        )
+        max_render_workers = min(
+            3 if (all_480p and cpu_cores >= 6) else 2,
+            max(1, total_clips),
+        )
+        ffmpeg_threads_per_worker = max(2, cpu_cores // max_render_workers)
+
+        # Prefetch network-bound I/O (AI Narrator TTS + per-clip Whisper sync) concurrently
+        # while FFmpeg renders clips, turning sequential network round-trips into overlapped I/O.
+        io_pool = ThreadPoolExecutor(max_workers=min(5, max(1, total_clips)))
+        upload_pool = ThreadPoolExecutor(max_workers=min(3, max(1, total_clips)))
+        narrator_futures: Dict[str, Future[Optional[HookVoiceoverResult]]] = {}
+        whisper_futures: Dict[str, Future[Optional[List[Dict[str, Any]]]]] = {}
+        upload_futures: List[Future[None]] = []
+        upload_futures_lock = threading.Lock()
+
+        def _prefetch_narrator(clip_id: str, hook_text: str) -> Optional[HookVoiceoverResult]:
+            try:
+                return synthesize_hook_voiceover(
+                    headline_text=hook_text,
+                    output_path=work_dir / f"narrator_{clip_id}.mp3",
+                    language=project.get("language"),
+                )
+            except Exception as vo_exc:
+                logger.warning("Job %s: narrator TTS skipped for %s (%s)", job_id, clip_id[:8], vo_exc)
+                return None
+
+        def _prefetch_whisper(
+            clip_id: str, src_path: Path, s_t: float, e_t: float
+        ) -> Optional[List[Dict[str, Any]]]:
+            try:
+                exact_segments = transcribe_with_groq_whisper(
+                    source_video=src_path,
+                    work_dir=work_dir,
+                    settings=settings,
+                    language=project.get("language"),
+                    start_time=s_t,
+                    end_time=e_t,
+                    audio_stem=f"clip_{clip_id[:8]}",
+                )
+                if exact_segments:
+                    logger.info(
+                        "Job %s: clip %s synced with %d word-level Whisper segments",
+                        job_id,
+                        clip_id[:8],
+                        len(exact_segments),
+                    )
+                    return exact_segments
+            except Exception as whisper_exc:
+                logger.warning(
+                    "Job %s: per-clip Whisper sync skipped for %s (%s); using project transcript",
+                    job_id,
+                    clip_id[:8],
+                    whisper_exc,
+                )
+            return None
+
+        for clip in clips:
+            c_id = str(clip["id"])
+            if clip.get("status") == "done" and clip.get("storage_path"):
+                continue
+            c_style = str(clip.get("clip_style") or job.get("clip_style") or "premium")
+            if c_style != "premium":
+                continue
+            c_start = float(clip["start_time"])
+            c_end = float(clip["end_time"])
+            c_hook = clip.get("hook_title")
+            if hook_voiceover_enabled and c_hook and str(c_hook).strip():
+                narrator_futures[c_id] = io_pool.submit(_prefetch_narrator, c_id, str(c_hook))
+            if (
+                not use_youtube_clip_ranges
+                and settings.groq_api_key.strip()
+                and not _transcript_has_word_timestamps(transcript_segments, c_start, c_end)
+            ):
+                whisper_futures[c_id] = io_pool.submit(
+                    _prefetch_whisper, c_id, local_source, c_start, c_end
+                )
+
+        def _record_clip_failure(
+            clip_id: str,
+            clip_credit_status: str,
+            clip_export_credits: float,
+            clip_exc: Exception,
+        ) -> None:
+            nonlocal failed_count, completed_counter
+            logger.exception("Job %s: clip %s failed: %s", job_id, clip_id, clip_exc)
+            with progress_lock:
+                failed_count += 1
+                completed_counter += 1
+                done_now = completed_counter
+                clip_errors.append(f"{clip_id}: {clip_exc}")
+
+            next_credit_status = clip_credit_status
+            with repo_lock:
+                if (
+                    is_phase6_export
+                    and export_reservation_id
+                    and clip_credit_status == "reserved"
+                    and clip_export_credits > 0
+                ):
+                    try:
+                        repo.refund_clip_credits(
+                            str(export_reservation_id),
+                            clip_id,
+                            clip_export_credits,
+                            note=f"Automatic refund: clip {clip_id[:8]} failed to render",
+                        )
+                        next_credit_status = "refunded"
+                    except Exception as ref_exc:
+                        logger.exception("Failed refund for clip %s: %s", clip_id, ref_exc)
+
+                repo.update_clip(
+                    clip_id,
+                    status="failed",
+                    credit_status=next_credit_status if is_phase6_export else None,
+                )
+
+                base_pct = 48 if is_phase6_export else 62
+                span_pct = 48 if is_phase6_export else 34
+                pct = base_pct + int((done_now / max(1, total_clips)) * span_pct)
+                repo.update_job(job_id, progress=min(96, pct))
+
+        def _upload_and_settle_clip(
+            clip_id: str,
+            local_mp4: Path,
+            local_jpg: Path,
+            remote_mp4: str,
+            remote_jpg: str,
+            clip_render_style: str,
+            clip_resolution: str,
+            clip_credit_status: str,
+            clip_export_credits: float,
+        ) -> None:
+            nonlocal rendered_count, completed_counter
+            try:
+                # Independent HTTP/1.1 httpx uploads run concurrently WITHOUT holding repo_lock
+                repo.upload_clip_artifact(local_mp4, remote_mp4, "video/mp4")
+                repo.upload_clip_artifact(local_jpg, remote_jpg, "image/jpeg")
+
+                with repo_lock:
+                    now_utc = datetime.now(timezone.utc)
+                    free_until_iso = (now_utc + timedelta(hours=24)).isoformat()
+                    next_credit_status = clip_credit_status
+
+                    if (
+                        is_phase6_export
+                        and export_reservation_id
+                        and clip_credit_status == "reserved"
+                        and clip_export_credits > 0
+                    ):
+                        repo.consume_clip_credits(
+                            str(export_reservation_id),
+                            clip_id,
+                            clip_export_credits,
+                            note=f"Exported {clip_render_style} {clip_resolution} clip ({clip_id[:8]})",
+                        )
+                        next_credit_status = "consumed"
+
+                    repo.update_clip(
+                        clip_id,
+                        status="done",
+                        storage_path=remote_mp4,
+                        thumbnail_path=remote_jpg,
+                        credit_status=next_credit_status if is_phase6_export else None,
+                        exported_at=now_utc.isoformat() if is_phase6_export else None,
+                        free_rerender_until=free_until_iso if is_phase6_export else None,
+                    )
+
+                with progress_lock:
+                    rendered_count += 1
+                    completed_counter += 1
+                    done_now = completed_counter
+
+                base_pct = 48 if is_phase6_export else 62
+                span_pct = 48 if is_phase6_export else 34
+                pct = base_pct + int((done_now / max(1, total_clips)) * span_pct)
+                with repo_lock:
+                    repo.update_job(job_id, progress=min(96, pct))
+            except Exception as upload_exc:
+                _record_clip_failure(
+                    clip_id, clip_credit_status, clip_export_credits, upload_exc
+                )
+
         def _render_single_export_clip(idx: int, clip: Dict[str, Any]) -> None:
-            nonlocal rendered_count, failed_count, completed_counter
+            nonlocal rendered_count, completed_counter
             clip_id = str(clip["id"])
             if clip.get("status") == "done" and clip.get("storage_path"):
                 with progress_lock:
@@ -557,6 +761,20 @@ def process_job(
                     max_height=clip_max_height,
                 )
 
+                # If clip-range download was used, overlap Whisper sync with OpenCV reframe
+                clip_whisper_fut: Optional[Future[Optional[List[Dict[str, Any]]]]] = (
+                    whisper_futures.get(clip_id)
+                )
+                if (
+                    is_premium
+                    and clip_whisper_fut is None
+                    and settings.groq_api_key.strip()
+                    and not _transcript_has_word_timestamps(transcript_segments, start_t, end_t)
+                ):
+                    clip_whisper_fut = io_pool.submit(
+                        _prefetch_whisper, clip_id, clip_src, rel_start, rel_end
+                    )
+
                 reframe_plan = compute_9x16_reframe_plan(
                     video_path=clip_src,
                     start_time=rel_start,
@@ -571,17 +789,8 @@ def process_job(
                 # Normal style = video clip only (no text, no sound design)
                 # Premium style = animated captions, hook banner / AI narrator voiceover, category background music
                 if is_premium:
-                    if (
-                        hook_voiceover_enabled
-                        and clip_hook_title
-                        and str(clip_hook_title).strip()
-                    ):
-                        narrator_mp3 = work_dir / f"narrator_{clip_id}.mp3"
-                        narrator_vo = synthesize_hook_voiceover(
-                            headline_text=str(clip_hook_title),
-                            output_path=narrator_mp3,
-                            language=project.get("language"),
-                        )
+                    if clip_id in narrator_futures:
+                        narrator_vo = narrator_futures[clip_id].result()
                         if narrator_vo is not None:
                             clip_dur = max(0.5, end_t - start_t)
                             narrator_end_time = min(
@@ -590,40 +799,15 @@ def process_job(
                             )
 
                     ass_path = work_dir / f"{clip_id}.ass"
-                    # Millisecond-exact per-clip Whisper sync when GROQ_API_KEY is configured:
-                    # transcribes the exact cut audio [rel_start, rel_end] starting at t=0.0s
-                    # so words are 100% accurate and locked to the speaker's voice.
                     clip_segments = transcript_segments
                     caption_start = start_t
                     caption_end = end_t
-                    if settings.groq_api_key.strip():
-                        try:
-                            exact_segments = transcribe_with_groq_whisper(
-                                source_video=clip_src,
-                                work_dir=work_dir,
-                                settings=settings,
-                                language=project.get("language"),
-                                start_time=rel_start,
-                                end_time=rel_end,
-                                audio_stem=f"clip_{clip_id[:8]}",
-                            )
-                            if exact_segments:
-                                clip_segments = exact_segments
-                                caption_start = 0.0
-                                caption_end = max(0.5, end_t - start_t)
-                                logger.info(
-                                    "Job %s: clip %s synced with %d word-level Whisper segments",
-                                    job_id,
-                                    clip_id[:8],
-                                    len(exact_segments),
-                                )
-                        except Exception as whisper_exc:
-                            logger.warning(
-                                "Job %s: per-clip Whisper sync skipped for %s (%s); using project transcript",
-                                job_id,
-                                clip_id[:8],
-                                whisper_exc,
-                            )
+                    if clip_whisper_fut is not None:
+                        exact_segments = clip_whisper_fut.result()
+                        if exact_segments:
+                            clip_segments = exact_segments
+                            caption_start = 0.0
+                            caption_end = max(0.5, end_t - start_t)
 
                     generate_animated_ass_subtitles(
                         segments=clip_segments,
@@ -639,6 +823,7 @@ def process_job(
                         hook_banner_enabled=hook_banner_enabled,
                         narrator_words=narrator_vo.words if narrator_vo else None,
                         narrator_end_time=narrator_end_time,
+                        watermark_text=watermark_text,
                     )
                     clip_duration_sec = max(0.5, end_t - start_t)
                     with _PROJECT_MUSIC_USAGE_LOCK:
@@ -671,97 +856,47 @@ def process_job(
                     narrator_audio_path=narrator_vo.audio_path if narrator_vo else None,
                     narrator_duration=narrator_end_time,
                     narrator_delay_seconds=NARRATOR_START_DELAY_SECONDS,
+                    ffmpeg_threads=ffmpeg_threads_per_worker,
                 )
 
                 remote_mp4 = f"{user_id}/{project_id}/{clip_id}.mp4"
                 remote_jpg = f"{user_id}/{project_id}/{clip_id}.jpg"
 
-                # Serialize Supabase httpx calls across worker threads (prevents WinError 10035 on HTTP/2 socket)
-                with repo_lock:
-                    repo.upload_clip_artifact(local_mp4, remote_mp4, "video/mp4")
-                    repo.upload_clip_artifact(local_jpg, remote_jpg, "image/jpeg")
-
-                    # Phase 6 Step 7: Atomically consume credits per clip as each finishes successfully
-                    now_utc = datetime.now(timezone.utc)
-                    free_until_iso = (now_utc + timedelta(hours=24)).isoformat()
-                    next_credit_status = clip_credit_status
-
-                    if (
-                        is_phase6_export
-                        and export_reservation_id
-                        and clip_credit_status == "reserved"
-                        and clip_export_credits > 0
-                    ):
-                        repo.consume_clip_credits(
-                            str(export_reservation_id),
-                            clip_id,
-                            clip_export_credits,
-                            note=f"Exported {clip_render_style} {clip_resolution} clip ({clip_id[:8]})",
-                        )
-                        next_credit_status = "consumed"
-
-                    repo.update_clip(
-                        clip_id,
-                        status="done",
-                        storage_path=remote_mp4,
-                        thumbnail_path=remote_jpg,
-                        credit_status=next_credit_status if is_phase6_export else None,
-                        exported_at=now_utc.isoformat() if is_phase6_export else None,
-                        free_rerender_until=free_until_iso if is_phase6_export else None,
-                    )
-                with progress_lock:
-                    rendered_count += 1
-                    completed_counter += 1
-                    done_now = completed_counter
+                # Offload network upload + DB settlement to upload_pool so FFmpeg starts the next clip immediately
+                u_fut = upload_pool.submit(
+                    _upload_and_settle_clip,
+                    clip_id,
+                    local_mp4,
+                    local_jpg,
+                    remote_mp4,
+                    remote_jpg,
+                    clip_render_style,
+                    clip_resolution,
+                    clip_credit_status,
+                    clip_export_credits,
+                )
+                with upload_futures_lock:
+                    upload_futures.append(u_fut)
             except Exception as clip_exc:
-                logger.exception("Job %s: clip %s failed: %s", job_id, clip_id, clip_exc)
-                with progress_lock:
-                    failed_count += 1
-                    completed_counter += 1
-                    done_now = completed_counter
-                    clip_errors.append(f"{clip_id}: {clip_exc}")
+                _record_clip_failure(
+                    clip_id, clip_credit_status, clip_export_credits, clip_exc
+                )
 
-                # Phase 6 Step 7: Automatically refund credits for failed clip (exactly once)
-                next_credit_status = clip_credit_status
-                with repo_lock:
-                    if (
-                        is_phase6_export
-                        and export_reservation_id
-                        and clip_credit_status == "reserved"
-                        and clip_export_credits > 0
-                    ):
-                        try:
-                            repo.refund_clip_credits(
-                                str(export_reservation_id),
-                                clip_id,
-                                clip_export_credits,
-                                note=f"Automatic refund: clip {clip_id[:8]} failed to render",
-                            )
-                            next_credit_status = "refunded"
-                        except Exception as ref_exc:
-                            logger.exception("Failed refund for clip %s: %s", clip_id, ref_exc)
+        try:
+            with ThreadPoolExecutor(max_workers=max_render_workers) as pool:
+                futures = [
+                    pool.submit(_render_single_export_clip, idx, clip)
+                    for idx, clip in enumerate(clips)
+                ]
+                for fut in as_completed(futures):
+                    fut.result()
 
-                    repo.update_clip(
-                        clip_id,
-                        status="failed",
-                        credit_status=next_credit_status if is_phase6_export else None,
-                    )
-
-            base_pct = 48 if is_phase6_export else 62
-            span_pct = 48 if is_phase6_export else 34
-            pct = base_pct + int((done_now / max(1, total_clips)) * span_pct)
-            with repo_lock:
-                repo.update_job(job_id, progress=min(96, pct))
-
-        # Render up to 2 clips concurrently for ~2x faster multi-clip exports
-        max_workers = min(2, max(1, total_clips))
-        with ThreadPoolExecutor(max_workers=max_workers) as pool:
-            futures = [
-                pool.submit(_render_single_export_clip, idx, clip)
-                for idx, clip in enumerate(clips)
-            ]
-            for fut in as_completed(futures):
-                fut.result()
+            # Wait for all background clip uploads & credit settlements before deleting work_dir
+            for u_fut in as_completed(upload_futures):
+                u_fut.result()
+        finally:
+            io_pool.shutdown(wait=True, cancel_futures=False)
+            upload_pool.shutdown(wait=True, cancel_futures=False)
 
         if rendered_count == 0:
             msg = f"All {total_clips} clips failed to render. First error: {clip_errors[0] if clip_errors else 'unknown'}"

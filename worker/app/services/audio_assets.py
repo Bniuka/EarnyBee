@@ -4,6 +4,7 @@ import logging
 import random
 import re
 import shutil
+import struct
 import subprocess
 import threading
 import time
@@ -170,10 +171,97 @@ def _resolve_ffmpeg_bin() -> Optional[str]:
         return None
 
 
+# MPEG sample rates (Hz) indexed by version_id (3=MPEG1, 2=MPEG2, 0=MPEG2.5)
+_MP3_SAMPLE_RATES = {
+    3: (44100, 48000, 32000),
+    2: (22050, 24000, 16000),
+    0: (11025, 12000, 8000),
+}
+# MPEG Layer III bitrates (kbps)
+_MP3_BITRATES_V1_L3 = (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0)
+_MP3_BITRATES_V2_L3 = (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0)
+
+
+def _fast_mp3_duration_seconds(audio_path: Path, file_size: int) -> float:
+    """
+    Pure-Python sub-millisecond MP3 duration reader (ID3v2 + Xing/Info/VBRI + CBR).
+    Returns 0.0 if the header cannot be confidently parsed (caller falls back to FFmpeg).
+    """
+    try:
+        with audio_path.open("rb") as f:
+            head = f.read(10)
+            offset = 0
+            if len(head) == 10 and head[:3] == b"ID3":
+                tag_size = (
+                    ((head[6] & 0x7F) << 21)
+                    | ((head[7] & 0x7F) << 14)
+                    | ((head[8] & 0x7F) << 7)
+                    | (head[9] & 0x7F)
+                )
+                footer = 10 if (head[5] & 0x10) else 0
+                offset = 10 + tag_size + footer
+            f.seek(offset)
+            buf = f.read(65536)
+    except OSError:
+        return 0.0
+
+    n = len(buf)
+    pos = 0
+    while pos + 4 <= n:
+        if buf[pos] == 0xFF and (buf[pos + 1] & 0xE0) == 0xE0:
+            b1 = buf[pos + 1]
+            b2 = buf[pos + 2]
+            b3 = buf[pos + 3]
+            version_id = (b1 >> 3) & 0x03
+            layer_id = (b1 >> 1) & 0x03
+            bitrate_idx = (b2 >> 4) & 0x0F
+            sr_idx = (b2 >> 2) & 0x03
+            padding = (b2 >> 1) & 0x01
+            channel_mode = (b3 >> 6) & 0x03
+
+            if (
+                version_id in _MP3_SAMPLE_RATES
+                and layer_id == 1  # Layer III (MP3)
+                and 1 <= bitrate_idx <= 14
+                and sr_idx <= 2
+            ):
+                sr = _MP3_SAMPLE_RATES[version_id][sr_idx]
+                bitrates = _MP3_BITRATES_V1_L3 if version_id == 3 else _MP3_BITRATES_V2_L3
+                kbps = bitrates[bitrate_idx]
+                samples_per_frame = 1152 if version_id == 3 else 576
+                frame_len = int((samples_per_frame * kbps * 125) // sr) + padding
+
+                # Verify either a Xing/Info/VBRI header or a matching second frame sync
+                side_info = (17 if channel_mode == 3 else 32) if version_id == 3 else (9 if channel_mode == 3 else 17)
+                xing_pos = pos + 4 + side_info
+                if xing_pos + 12 <= n and buf[xing_pos : xing_pos + 4] in (b"Xing", b"Info"):
+                    flags = struct.unpack(">I", buf[xing_pos + 4 : xing_pos + 8])[0]
+                    if flags & 0x01:
+                        total_frames = struct.unpack(">I", buf[xing_pos + 8 : xing_pos + 12])[0]
+                        if total_frames > 0:
+                            return (total_frames * samples_per_frame) / float(sr)
+
+                vbri_pos = pos + 36
+                if vbri_pos + 18 <= n and buf[vbri_pos : vbri_pos + 4] == b"VBRI":
+                    total_frames = struct.unpack(">I", buf[vbri_pos + 14 : vbri_pos + 18])[0]
+                    if total_frames > 0:
+                        return (total_frames * samples_per_frame) / float(sr)
+
+                # Confirm next frame sync for CBR MP3
+                next_pos = pos + frame_len
+                if frame_len >= 24 and next_pos + 2 <= n and buf[next_pos] == 0xFF and (buf[next_pos + 1] & 0xE0) == 0xE0:
+                    audio_bytes = max(0, file_size - (offset + pos))
+                    if audio_bytes > 128:
+                        return (audio_bytes * 8.0) / (kbps * 1000.0)
+        pos += 1
+    return 0.0
+
+
 def probe_audio_duration_seconds(audio_path: Path) -> float:
     """
     Returns exact audio duration in seconds (cached in memory by path + size + mtime).
-    Uses stdlib `wave` for `.wav` (<0.1ms) and FFmpeg metadata probing for compressed formats.
+    Uses instant pure-Python parsers for `.wav` and `.mp3` (<1ms, zero subprocesses)
+    and falls back to FFmpeg metadata probing only for other/unusual formats.
     """
     try:
         st = audio_path.stat()
@@ -187,7 +275,8 @@ def probe_audio_duration_seconds(audio_path: Path) -> float:
             return cached
 
     duration = 0.0
-    if audio_path.suffix.lower() == ".wav":
+    ext = audio_path.suffix.lower()
+    if ext == ".wav":
         try:
             with wave.open(str(audio_path), "rb") as wf:
                 fr = wf.getframerate()
@@ -195,6 +284,8 @@ def probe_audio_duration_seconds(audio_path: Path) -> float:
                     duration = wf.getnframes() / float(fr)
         except Exception:
             duration = 0.0
+    elif ext == ".mp3":
+        duration = _fast_mp3_duration_seconds(audio_path, st.st_size)
 
     if duration <= 0.0:
         ffmpeg_bin = _resolve_ffmpeg_bin()
@@ -424,16 +515,25 @@ def _download_supabase_music_track(
             else:
                 uncached_remotes.append(rt)
 
-        # Prioritize unused uncached tracks when warming the cache
+        # Prioritize unused uncached tracks when warming the cache (fetched in parallel)
         random.shuffle(uncached_remotes)
         unused_cached = [
             p for p in cached_paths if counts.get(str(p.resolve()), 0) == 0
         ]
         fetch_quota = 4 if len(unused_cached) < 3 else 0
-        for rt in uncached_remotes[:fetch_quota]:
-            dl = _download_single_supabase_track(rt, cache_root)
+        to_fetch = uncached_remotes[:fetch_quota]
+        if len(to_fetch) == 1:
+            dl = _download_single_supabase_track(to_fetch[0], cache_root)
             if dl is not None:
                 cached_paths.append(dl)
+        elif len(to_fetch) > 1:
+            with ThreadPoolExecutor(max_workers=min(4, len(to_fetch))) as pool:
+                for dl in pool.map(
+                    lambda rt: _download_single_supabase_track(rt, cache_root),
+                    to_fetch,
+                ):
+                    if dl is not None:
+                        cached_paths.append(dl)
 
         for p, dur in _probe_tracks_with_durations(cached_paths):
             downloaded_candidates.append((p, dur, prio_idx))
