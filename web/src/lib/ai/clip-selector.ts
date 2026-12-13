@@ -50,6 +50,11 @@ export interface SelectClipsOptions {
   targetDurationSeconds?: ClipDurationSeconds;
   /** Moment focus filter — modifies ONLY the Gemini selection prompt. */
   momentType?: MomentType;
+  /**
+   * When true (default): Prioritize Best Moments (flexible length around target, skips weak filler).
+   * When false: Strict Count & Length mode (tight window around target duration & fills exact requested count).
+   */
+  prioritizeBestMoments?: boolean;
   /** Override GEMINI_MODEL env variable. */
   model?: string;
 }
@@ -65,8 +70,43 @@ export interface SelectClipsResult {
   };
 }
 
-const MIN_CLIP_SECONDS = 20;
-const MAX_CLIP_SECONDS = 60;
+export interface DurationBounds {
+  target: number;
+  idealMin: number;
+  idealMax: number;
+  min: number;
+  max: number;
+}
+
+export function getClipDurationBounds(
+  targetSeconds: ClipDurationSeconds = 40,
+  prioritizeBestMoments = true
+): DurationBounds {
+  if (prioritizeBestMoments) {
+    switch (targetSeconds) {
+      case 20:
+        return { target: 20, idealMin: 18, idealMax: 28, min: 15, max: 35 };
+      case 60:
+        return { target: 60, idealMin: 48, idealMax: 64, min: 38, max: 70 };
+      case 40:
+      default:
+        return { target: 40, idealMin: 32, idealMax: 48, min: 24, max: 56 };
+    }
+  }
+  // Strict mode: tight window centered directly around the user's chosen length
+  switch (targetSeconds) {
+    case 20:
+      return { target: 20, idealMin: 17, idealMax: 24, min: 15, max: 26 };
+    case 60:
+      return { target: 60, idealMin: 52, idealMax: 64, min: 48, max: 68 };
+    case 40:
+    default:
+      return { target: 40, idealMin: 35, idealMax: 45, min: 32, max: 48 };
+  }
+}
+
+const MIN_CLIP_SECONDS = 15;
+const MAX_CLIP_SECONDS = 70;
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const DEFAULT_FALLBACK_GEMINI_MODEL = "gemini-3.6-flash";
 const GEMINI_REQUEST_TIMEOUT_MS = 35_000;
@@ -165,7 +205,20 @@ const GEMINI_CLIPS_JSON_SCHEMA: Record<string, unknown> = {
   },
 };
 
-const RANKING_CRITERIA_AND_HARD_RULES = `
+function buildHardRules(
+  bounds: DurationBounds,
+  prioritizeBestMoments: boolean,
+  achievableCount: number
+): string {
+  const countRule = prioritizeBestMoments
+    ? "- Return fewer clips rather than padding with weak moments if not enough strong material exists."
+    : `- STRICT COUNT MODE: Return EXACTLY ${achievableCount} non-overlapping clips covering the strongest moments across the video. Do NOT stop early when ${achievableCount} non-overlapping clips fit in the video.`;
+
+  const lengthRule = prioritizeBestMoments
+    ? `- Length MUST be between ${bounds.min} and ${bounds.max} seconds (ideal: ${bounds.idealMin} to ${bounds.idealMax} seconds, centered around the user's ${bounds.target}s choice).`
+    : `- STRICT LENGTH MODE: Every clip MUST be tightly around ${bounds.target}s — strictly between ${bounds.min} and ${bounds.max} seconds (ideal: ${bounds.idealMin} to ${bounds.idealMax} seconds).`;
+
+  return `
 WHAT COUNTS AS A BEST MOMENT (rank by these):
 1. exciting: high energy, a big reveal, a dramatic turn, conflict, a shocking fact
 2. emotional_life_lesson: a life lesson about humanity, life, relationships, family, empathy, healing, or heart-centered wisdom
@@ -182,13 +235,14 @@ HARD RULES (STRICTLY ENFORCED):
 - Start right where the hook is: the first 3 seconds MUST grab attention (a question, a bold statement, or a cliffhanger).
 - End on a finished thought or payoff — NEVER mid-sentence.
 - Cut ONLY at sentence boundaries using the exact timestamps provided in the transcript.
-- Length MUST be between 20 and 60 seconds (ideal: 30 to 45 seconds).
+${lengthRule}
 - NO overlapping clips (start_time of any clip must be >= end_time of any earlier clip) and NO near-duplicate ideas.
 - SKIP intros, outros, "welcome back", sponsor reads, ad breaks, small talk, and filler.
-- Return fewer clips rather than padding with weak moments if not enough strong material exists.
+${countRule}
 - Mix categories where possible, but quality ALWAYS comes before variety.
 - Write every hook_title like a top viral clipping creator (5-11 words, plain concrete action/payoff with instant curiosity gap, e.g. "Streamer Gets Punched In The Face" or "Watch This Millionaire Give A 9-5 Worker The Deal Of A Lifetime"). Make it sound natural both as an on-screen headline and spoken aloud by a narrator; avoid hashtags, quotes, or emojis.
 `.trim();
+}
 
 function formatTranscriptForPrompt(segments: TranscriptSegmentInput[]): string {
   return segments
@@ -243,7 +297,8 @@ function parseAndValidateClips(
   rawText: string | undefined,
   maxDuration: number,
   maxCount: number,
-  enforceNoOverlap: boolean
+  enforceNoOverlap: boolean,
+  bounds: DurationBounds = { target: 40, idealMin: 32, idealMax: 48, min: MIN_CLIP_SECONDS, max: MAX_CLIP_SECONDS }
 ): ValidationOutcome {
   if (!rawText || !rawText.trim()) {
     return { valid: false, clips: [], errors: ["Gemini returned an empty response."] };
@@ -311,9 +366,9 @@ function parseAndValidateClips(
       errors.push(
         `Clip #${idx + 1}: end_time (${clip.end_time}s) must be greater than start_time (${clip.start_time}s).`
       );
-    } else if (dur < MIN_CLIP_SECONDS - 0.5 || dur > MAX_CLIP_SECONDS + 0.5) {
+    } else if (dur < bounds.min - 0.5 || dur > bounds.max + 0.5) {
       errors.push(
-        `Clip #${idx + 1} ("${clip.hook_title}"): duration is ${dur.toFixed(1)}s, outside allowed ${MIN_CLIP_SECONDS}-${MAX_CLIP_SECONDS}s range.`
+        `Clip #${idx + 1} ("${clip.hook_title}"): duration is ${dur.toFixed(1)}s, outside allowed ${bounds.min}-${bounds.max}s range for ${bounds.target}s target.`
       );
     }
   }
@@ -361,7 +416,8 @@ function parseAndValidateClips(
 function snapToTranscriptBoundaries(
   clips: SelectedClip[],
   transcript: TranscriptSegmentInput[],
-  maxDuration: number
+  maxDuration: number,
+  bounds: DurationBounds
 ): SelectedClip[] {
   const starts = transcript.map((s) => s.start);
   const ends = transcript.map((s) => s.end);
@@ -388,7 +444,7 @@ function snapToTranscriptBoundaries(
       ? containingStart.start
       : findNearest(clip.start_time, starts);
 
-    // If end_time falls inside a segment, prefer finishing that sentence (segment.end) if still <= 60s
+    // If end_time falls inside a segment, prefer finishing that sentence (segment.end) if still <= bounds.max
     const containingEnd = transcript.find(
       (s) => clip.end_time > s.start && clip.end_time < s.end
     );
@@ -396,19 +452,35 @@ function snapToTranscriptBoundaries(
     if (containingEnd) {
       const finishSentenceDur = containingEnd.end - snappedStart;
       snappedEnd =
-        finishSentenceDur <= MAX_CLIP_SECONDS && containingEnd.end <= maxDuration
+        finishSentenceDur <= bounds.max && containingEnd.end <= maxDuration
           ? containingEnd.end
           : containingEnd.start;
     } else {
       snappedEnd = findNearest(clip.end_time, ends);
     }
 
-    const snappedDur = snappedEnd - snappedStart;
+    // If snapped duration still overshoots bounds.max or undershoots bounds.min,
+    // pick the transcript segment ending closest to bounds.target inside [bounds.min, bounds.max].
+    let snappedDur = snappedEnd - snappedStart;
+    if (snappedDur > bounds.max || snappedDur < bounds.min) {
+      const idealTargetEnd = snappedStart + bounds.target;
+      const inBandEnds = ends.filter(
+        (e) =>
+          e <= maxDuration + 0.5 &&
+          e - snappedStart >= bounds.min &&
+          e - snappedStart <= bounds.max
+      );
+      if (inBandEnds.length > 0) {
+        snappedEnd = findNearest(idealTargetEnd, inBandEnds);
+        snappedDur = snappedEnd - snappedStart;
+      }
+    }
+
     if (
       snappedStart >= 0 &&
       snappedEnd <= maxDuration + 0.5 &&
-      snappedDur >= MIN_CLIP_SECONDS &&
-      snappedDur <= MAX_CLIP_SECONDS
+      snappedDur >= bounds.min &&
+      snappedDur <= bounds.max
     ) {
       return {
         ...clip,
@@ -424,7 +496,8 @@ function snapToTranscriptBoundaries(
 function sanitizeClipsFallback(
   clips: SelectedClip[],
   maxDuration: number,
-  clipsRequested: number
+  clipsRequested: number,
+  bounds: DurationBounds
 ): SelectedClip[] {
   const validBounds = clips
     .filter((c) => {
@@ -432,8 +505,8 @@ function sanitizeClipsFallback(
       return (
         c.start_time >= 0 &&
         c.end_time <= maxDuration + 0.5 &&
-        dur >= MIN_CLIP_SECONDS - 0.5 &&
-        dur <= MAX_CLIP_SECONDS + 0.5
+        dur >= bounds.min - 0.5 &&
+        dur <= bounds.max + 0.5
       );
     })
     .sort((a, b) => b.score - a.score);
@@ -452,6 +525,146 @@ function sanitizeClipsFallback(
   }
 
   return selected;
+}
+
+function buildHeadlineFromText(rawText: string): string {
+  const clean = rawText
+    .replace(/[\r\n]+/g, " ")
+    .replace(/[#*_`~"“”]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "Must-Watch Moment From This Video";
+  const words = clean.split(" ").filter(Boolean).slice(0, 9);
+  const title = words.join(" ").replace(/[,:;\-]+$/, "");
+  return title.length >= 6 ? title : "Key Highlight From This Video";
+}
+
+/**
+ * Deterministic strict-mode safety net: when the user turns OFF "Prioritize best moments"
+ * (strict count & length mode) and Gemini returns fewer clips than physically fit in the video,
+ * slices clean sentence-aligned non-overlapping clips tightly around `bounds.target` from
+ * the remaining transcript gaps up to `targetCount`.
+ */
+export function fillRemainingStrictClips(
+  existingClips: SelectedClip[],
+  transcript: TranscriptSegmentInput[],
+  maxDuration: number,
+  targetCount: number,
+  bounds: DurationBounds,
+  fallbackCategory: ClipCategory = "normal"
+): SelectedClip[] {
+  if (existingClips.length >= targetCount || transcript.length === 0) {
+    return existingClips.slice(0, targetCount);
+  }
+
+  const ordered = [...existingClips].sort((a, b) => a.start_time - b.start_time);
+  const gaps: Array<{ start: number; end: number }> = [];
+  let cursor = 0;
+
+  for (const clip of ordered) {
+    if (clip.start_time - cursor >= bounds.min) {
+      gaps.push({ start: cursor, end: clip.start_time });
+    }
+    cursor = Math.max(cursor, clip.end_time);
+  }
+  if (maxDuration - cursor >= bounds.min) {
+    gaps.push({ start: cursor, end: maxDuration });
+  }
+
+  const added: SelectedClip[] = [];
+  const needed = targetCount - existingClips.length;
+
+  // Pick clean sentence-aligned windows across available gaps (largest gaps first for variety)
+  gaps.sort((a, b) => (b.end - b.start) - (a.end - a.start));
+
+  for (const gap of gaps) {
+    if (added.length >= needed) break;
+    const gapSegments = transcript.filter(
+      (s) => s.start >= gap.start - 0.15 && s.end <= gap.end + 0.15
+    );
+    if (gapSegments.length === 0) continue;
+
+    let segIdx = 0;
+    while (segIdx < gapSegments.length && added.length < needed) {
+      const startSeg = gapSegments[segIdx];
+      const clipStart = Math.max(gap.start, startSeg.start);
+
+      // Find the segment ending closest to clipStart + bounds.target inside [bounds.min, bounds.max]
+      let bestIdx = -1;
+      let bestDiff = Number.POSITIVE_INFINITY;
+
+      for (let j = segIdx; j < gapSegments.length; j++) {
+        const endVal = Math.min(gap.end, gapSegments[j].end);
+        const dur = endVal - clipStart;
+        if (dur > bounds.max) break;
+        if (dur >= bounds.min) {
+          const diff = Math.abs(dur - bounds.target);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = j;
+          }
+        }
+      }
+
+      if (bestIdx === -1) {
+        // Fallback if a single transcript segment spans wider than bounds.max
+        const hardEnd = Math.min(gap.end, clipStart + bounds.target);
+        if (hardEnd - clipStart >= bounds.min) {
+          const opening = startSeg.text.trim();
+          added.push({
+            start_time: Number(clipStart.toFixed(3)),
+            end_time: Number(hardEnd.toFixed(3)),
+            score: 68,
+            category: fallbackCategory,
+            hook_line: opening.slice(0, 140) || "Watch this moment closely.",
+            hook_title: buildHeadlineFromText(opening),
+            moral_summary: null,
+            reason: `Selected in strict ${bounds.target}s mode to deliver your requested clip count cleanly.`,
+            virality_reasons: [
+              `Matched your strict ~${bounds.target}s duration target`,
+              "Clean non-overlapping segment across the full video",
+            ],
+          });
+          // Advance past hardEnd
+          while (segIdx < gapSegments.length && gapSegments[segIdx].start < hardEnd) {
+            segIdx++;
+          }
+          continue;
+        }
+        segIdx++;
+        continue;
+      }
+
+      const endSeg = gapSegments[bestIdx];
+      const clipEnd = Math.min(gap.end, endSeg.end);
+      const opening = gapSegments
+        .slice(segIdx, Math.min(bestIdx + 1, segIdx + 2))
+        .map((s) => s.text.trim())
+        .join(" ")
+        .trim();
+
+      added.push({
+        start_time: Number(clipStart.toFixed(3)),
+        end_time: Number(clipEnd.toFixed(3)),
+        score: 70,
+        category: fallbackCategory,
+        hook_line: opening.slice(0, 140) || "Watch this moment closely.",
+        hook_title: buildHeadlineFromText(opening),
+        moral_summary: null,
+        reason: `Sentence-aligned ~${Math.round(clipEnd - clipStart)}s clip selected in strict count & length mode.`,
+        virality_reasons: [
+          `Aligned to sentence boundaries within ~${bounds.target}s`,
+          "Clean standalone highlight to fulfill your requested clip count",
+        ],
+      });
+
+      segIdx = bestIdx + 1;
+    }
+  }
+
+  return [...existingClips, ...added]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, targetCount);
 }
 
 function isRetryableGeminiError(err: unknown): boolean {
@@ -544,11 +757,20 @@ export async function selectClips(
     throw new Error("clipsRequested must be an integer between 1 and 100.");
   }
 
+  const targetDurationSeconds: ClipDurationSeconds =
+    options.targetDurationSeconds === 20 ||
+    options.targetDurationSeconds === 40 ||
+    options.targetDurationSeconds === 60
+      ? options.targetDurationSeconds
+      : 40;
+  const prioritizeBestMoments = options.prioritizeBestMoments ?? true;
+  const bounds = getClipDurationBounds(targetDurationSeconds, prioritizeBestMoments);
+
   const videoDuration = getEffectiveVideoDuration(
     transcript,
     options.durationSeconds
   );
-  if (videoDuration < MIN_CLIP_SECONDS) {
+  if (videoDuration < bounds.min) {
     return {
       clips: [],
       meta: {
@@ -561,6 +783,10 @@ export async function selectClips(
     };
   }
 
+  const achievableCount = Math.min(
+    clipsRequested,
+    Math.max(1, Math.floor(videoDuration / bounds.min))
+  );
   const { ai, defaultModel } = getGeminiClient();
   const model = options.model?.trim() || defaultModel;
   const formattedTranscript = formatTranscriptForPrompt(transcript);
@@ -587,20 +813,12 @@ export async function selectClips(
     }
   };
 
-  const buildTargetDurationGuidance = (targetSeconds?: ClipDurationSeconds): string => {
-    switch (targetSeconds) {
-      case 20:
-        return "TARGET CLIP LENGTH: Aim for punchy ~20-second clips (ideal 20–28s; hard bounds 20–60s) ending cleanly on a sentence boundary.";
-      case 60:
-        return "TARGET CLIP LENGTH: Aim for deeper ~50–60-second storytelling clips (ideal 48–60s; hard bounds 20–60s) ending cleanly on a sentence boundary.";
-      case 40:
-      default:
-        return "TARGET CLIP LENGTH: Aim for ~35–45-second clips (ideal 32–48s; hard bounds 20–60s) ending cleanly on a sentence boundary.";
-    }
-  };
+  const durationGuidance = prioritizeBestMoments
+    ? `TARGET CLIP LENGTH (Flexible Best Moments): Aim for ~${bounds.target}s clips (ideal ${bounds.idealMin}–${bounds.idealMax}s; hard bounds ${bounds.min}–${bounds.max}s) ending cleanly on a sentence boundary.`
+    : `TARGET CLIP LENGTH (STRICT MODE): Every clip MUST closely match ${bounds.target}s (ideal ${bounds.idealMin}–${bounds.idealMax}s; hard bounds ${bounds.min}–${bounds.max}s), aligned to sentence boundaries.`;
 
   const momentFocusGuidance = buildMomentTypeGuidance(options.momentType);
-  const durationGuidance = buildTargetDurationGuidance(options.targetDurationSeconds);
+  const hardRules = buildHardRules(bounds, prioritizeBestMoments, achievableCount);
 
   const videoContext = [
     options.videoTitle ? `Video Title: ${options.videoTitle}` : null,
@@ -608,6 +826,11 @@ export async function selectClips(
       ? `Language: ${options.language}`
       : null,
     `Total Video Duration: ${videoDuration.toFixed(2)} seconds`,
+    `Selection Mode: ${
+      prioritizeBestMoments
+        ? "Prioritize Best Moments (quality-first, flexible length & count)"
+        : `Strict Count & Length (must deliver ${achievableCount} clips around ~${bounds.target}s each)`
+    }`,
     durationGuidance,
     momentFocusGuidance,
   ]
@@ -625,10 +848,14 @@ Return ONLY valid JSON matching the required schema — never include extra pros
 ${videoContext}
 
 TASK (PASS 1 — CANDIDATE EXTRACTION):
-Read the entire timestamped transcript below and find up to ${candidateTarget} strong candidate clips (2x the final target of ${clipsRequested}).
-If the video is short or does not have ${candidateTarget} genuinely strong moments, return only the truly strong candidates — NEVER pad with weak filler, intros, outros, or sponsors.
+Read the entire timestamped transcript below and find up to ${candidateTarget} strong candidate clips (2x the final target of ${achievableCount}).
+${
+  prioritizeBestMoments
+    ? `If the video is short or does not have ${candidateTarget} genuinely strong moments, return only the truly strong candidates — NEVER pad with weak filler, intros, outros, or sponsors.`
+    : `STRICT MODE: Ensure you extract AT LEAST ${achievableCount} clean, non-overlapping ~${bounds.target}s candidates spanning the entire video so Pass 2 can deliver all ${achievableCount} requested clips.`
+}
 
-${RANKING_CRITERIA_AND_HARD_RULES}
+${hardRules}
 
 TIMESTAMPED TRANSCRIPT (format: [start_sec - end_sec] text):
 ${formattedTranscript}
@@ -647,7 +874,8 @@ ${formattedTranscript}
     pass1Call.text,
     videoDuration,
     candidateTarget,
-    false
+    false,
+    bounds
   );
 
   // If Pass 1 returned invalid JSON completely, retry Pass 1 once
@@ -657,7 +885,7 @@ ${formattedTranscript}
 PREVIOUS OUTPUT FAILED VALIDATION WITH THESE ERRORS:
 ${pass1Check.errors.map((e) => `- ${e}`).join("\n")}
 
-Fix ALL issues above and return strictly valid JSON with timestamps inside [0, ${videoDuration.toFixed(2)}] and durations between ${MIN_CLIP_SECONDS}s and ${MAX_CLIP_SECONDS}s.`;
+Fix ALL issues above and return strictly valid JSON with timestamps inside [0, ${videoDuration.toFixed(2)}] and durations between ${bounds.min}s and ${bounds.max}s.`;
 
     const pass1RetryCall = await callGeminiStructured(
       ai,
@@ -670,12 +898,13 @@ Fix ALL issues above and return strictly valid JSON with timestamps inside [0, $
       pass1RetryCall.text,
       videoDuration,
       candidateTarget,
-      false
+      false,
+      bounds
     );
   }
 
   const pass1Candidates = pass1Check.clips;
-  if (pass1Candidates.length === 0) {
+  if (pass1Candidates.length === 0 && prioritizeBestMoments) {
     return {
       clips: [],
       meta: {
@@ -696,13 +925,17 @@ ${videoContext}
 
 TASK (PASS 2 — CRITIQUE, FILTER & FINAL RANKING):
 You are given ${pass1Candidates.length} candidate clips from Pass 1 alongside the original timestamped transcript.
-Critically evaluate EVERY candidate and return the final top ${clipsRequested} clips (sorted by score descending).
+Critically evaluate EVERY candidate and return the final top ${achievableCount} clips (sorted by score descending).
 
 CRITICAL CHECKLIST FOR PASS 2:
 1. Eliminate any candidate that starts weak (no hook in first 3 seconds), needs missing prior context, cuts mid-sentence, or includes sponsor/intro/outro fluff.
 2. Eliminate ALL overlapping clips (every clip's start_time MUST be >= the previous clip's end_time) and remove near-duplicate ideas.
-3. Verify every start_time and end_time aligns with a clean sentence boundary in the transcript, falls strictly within [0, ${videoDuration.toFixed(2)}], and has length between ${MIN_CLIP_SECONDS} and ${MAX_CLIP_SECONDS} seconds (${durationGuidance}).
-4. ${momentFocusGuidance ?? "Prefer mixing categories where quality allows, "}NEVER include a weak clip just to hit ${clipsRequested}. Return up to ${clipsRequested} clips (fewer if needed).
+3. Verify every start_time and end_time aligns with a clean sentence boundary in the transcript, falls strictly within [0, ${videoDuration.toFixed(2)}], and has length strictly between ${bounds.min} and ${bounds.max} seconds (${durationGuidance}).
+4. ${momentFocusGuidance ?? "Prefer mixing categories where quality allows. "}${
+    prioritizeBestMoments
+      ? `NEVER include a weak clip just to hit ${clipsRequested}. Return up to ${clipsRequested} clips (fewer if needed).`
+      : `STRICT COUNT MODE: Return EXACTLY ${achievableCount} non-overlapping clips tightly around ${bounds.target}s each. If Pass 1 had fewer than ${achievableCount} non-overlapping clips, pull additional clean sentence-aligned ~${bounds.target}s highlights directly from unused parts of the transcript below.`
+  }
 5. Ensure hook_line matches the actual opening line of the clip, hook_title is punchy, moral_summary is a crisp one-line lesson (or null if purely comedic), and virality_reasons has 2-4 specific reasons.
 
 ${
@@ -720,50 +953,80 @@ ${formattedTranscript}
 `.trim();
 
   let pass2Retries = 0;
-  const pass2Call = await callGeminiStructured(
-    ai,
-    activeModelUsed,
-    systemInstruction,
-    buildPass2Prompt()
-  );
-  activeModelUsed = pass2Call.modelUsed;
-  let pass2Check = parseAndValidateClips(
-    pass2Call.text,
-    videoDuration,
-    clipsRequested,
-    true
-  );
-
-  // Retry Pass 2 ONCE if JSON, bounds, durations, or overlap validation failed
-  if (!pass2Check.valid) {
-    pass2Retries = 1;
-    const retryCall = await callGeminiStructured(
+  let pass2Clips: SelectedClip[] = [];
+  if (pass1Candidates.length > 0) {
+    const pass2Call = await callGeminiStructured(
       ai,
       activeModelUsed,
       systemInstruction,
-      buildPass2Prompt(pass2Check.errors)
+      buildPass2Prompt()
     );
-    activeModelUsed = retryCall.modelUsed;
-    pass2Check = parseAndValidateClips(
-      retryCall.text,
+    activeModelUsed = pass2Call.modelUsed;
+    let pass2Check = parseAndValidateClips(
+      pass2Call.text,
       videoDuration,
       clipsRequested,
-      true
+      true,
+      bounds
     );
+
+    // Retry Pass 2 ONCE if JSON, bounds, durations, or overlap validation failed
+    if (!pass2Check.valid) {
+      pass2Retries = 1;
+      const retryCall = await callGeminiStructured(
+        ai,
+        activeModelUsed,
+        systemInstruction,
+        buildPass2Prompt(pass2Check.errors)
+      );
+      activeModelUsed = retryCall.modelUsed;
+      pass2Check = parseAndValidateClips(
+        retryCall.text,
+        videoDuration,
+        clipsRequested,
+        true,
+        bounds
+      );
+    }
+    pass2Clips = pass2Check.clips;
   }
 
   let finalClips = snapToTranscriptBoundaries(
-    pass2Check.clips,
+    pass2Clips,
     transcript,
-    videoDuration
+    videoDuration,
+    bounds
   );
 
   // Enforce non-overlap & strict bounds after boundary snapping
   finalClips = sanitizeClipsFallback(
-    finalClips.length > 0 ? finalClips : pass1Candidates,
+    finalClips.length > 0
+      ? finalClips
+      : snapToTranscriptBoundaries(pass1Candidates, transcript, videoDuration, bounds),
     videoDuration,
-    clipsRequested
+    clipsRequested,
+    bounds
   );
+
+  // In Strict Count & Length mode (prioritizeBestMoments === false), deterministically fill
+  // any remaining non-overlapping slots with clean sentence-aligned ~targetDuration clips.
+  if (!prioritizeBestMoments && finalClips.length < achievableCount) {
+    const fallbackCat: ClipCategory =
+      options.momentType &&
+      options.momentType !== "all" &&
+      options.momentType !== "life_lessons" &&
+      (CLIP_CATEGORIES as readonly string[]).includes(options.momentType)
+        ? (options.momentType as ClipCategory)
+        : "normal";
+    finalClips = fillRemainingStrictClips(
+      finalClips,
+      transcript,
+      videoDuration,
+      achievableCount,
+      bounds,
+      fallbackCat
+    );
+  }
 
   return {
     clips: finalClips.slice(0, clipsRequested),

@@ -41,6 +41,7 @@ const makeMoreSchema = z.object({
   clip_style: z.enum(CLIP_STYLES).default("premium"),
   resolution: z.enum(CLIP_RESOLUTIONS).default("480p"),
   moment_type: z.enum(MOMENT_TYPES).default("all"),
+  prioritize_best_moments: z.boolean().default(true),
   language: z.string().trim().min(2).max(12).default("auto"),
 });
 
@@ -205,26 +206,46 @@ export async function POST(
   );
 
   // Create new job with reused_transcript = true & analysis_fee_credits = 0.00
-  const { data: job, error: jobErr } = await supabase
+  const baseMoreJob = {
+    project_id: projectId,
+    user_id: user.id,
+    status: "analyzing",
+    progress: 35,
+    clips_requested: parsed.data.clips_requested,
+    clip_duration_seconds: parsed.data.clip_duration_seconds,
+    clip_style: parsed.data.clip_style,
+    resolution: parsed.data.resolution,
+    moment_type: parsed.data.moment_type,
+    language: parsed.data.language,
+    analysis_fee_credits: 0.0,
+    reused_transcript: true,
+    uses_free_credits: balance.freeCredits > 0,
+    watermarked: balance.purchasedCredits <= 0,
+  };
+
+  let { data: job, error: jobErr } = await supabase
     .from("jobs")
     .insert({
-      project_id: projectId,
-      user_id: user.id,
-      status: "analyzing",
-      progress: 35,
-      clips_requested: parsed.data.clips_requested,
-      clip_duration_seconds: parsed.data.clip_duration_seconds,
-      clip_style: parsed.data.clip_style,
-      resolution: parsed.data.resolution,
-      moment_type: parsed.data.moment_type,
-      language: parsed.data.language,
-      analysis_fee_credits: 0.0,
-      reused_transcript: true,
-      uses_free_credits: balance.freeCredits > 0,
-      watermarked: balance.purchasedCredits <= 0,
+      ...baseMoreJob,
+      prioritize_best_moments: parsed.data.prioritize_best_moments,
     })
     .select("id")
     .single();
+
+  if (
+    jobErr &&
+    `${jobErr.message ?? ""} ${jobErr.details ?? ""}`
+      .toLowerCase()
+      .includes("prioritize_best_moments")
+  ) {
+    const retryMore = await supabase
+      .from("jobs")
+      .insert(baseMoreJob)
+      .select("id")
+      .single();
+    job = retryMore.data;
+    jobErr = retryMore.error;
+  }
 
   if (jobErr || !job) {
     return NextResponse.json(
@@ -241,7 +262,10 @@ export async function POST(
       supabase,
       job.id,
       user.id,
-      { usePreviewWorkflow: true }
+      {
+        usePreviewWorkflow: true,
+        prioritizeBestMoments: parsed.data.prioritize_best_moments,
+      }
     );
 
     return NextResponse.json(

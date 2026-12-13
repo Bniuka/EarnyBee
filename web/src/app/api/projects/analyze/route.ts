@@ -69,6 +69,7 @@ const analyzeRequestSchema = z.object({
   clip_style: z.enum(CLIP_STYLES).default("premium"),
   resolution: z.enum(CLIP_RESOLUTIONS).default("480p"),
   moment_type: z.enum(MOMENT_TYPES).default("all"),
+  prioritize_best_moments: z.boolean().default(true),
   caption_style: z.enum(CAPTION_STYLE_IDS).default("default"),
   caption_position: z.enum(CAPTION_POSITIONS).default("bottom"),
   language: z.string().trim().min(2).max(12).default("auto"),
@@ -420,26 +421,46 @@ export async function POST(request: Request) {
   const usesFreeCredits = balance.freeCredits > 0;
   const watermarked = balance.purchasedCredits <= 0;
 
-  const { data: job, error: jobCreateErr } = await supabase
+  const baseJobInsert = {
+    project_id: projectId,
+    user_id: user.id,
+    status: "fetching",
+    progress: 10,
+    clips_requested: input.clips_requested,
+    clip_duration_seconds: input.clip_duration_seconds,
+    clip_style: input.clip_style,
+    resolution: input.resolution,
+    moment_type: input.moment_type,
+    language: input.language,
+    analysis_fee_credits: priceBreakdown.analysisFee,
+    reused_transcript: false,
+    uses_free_credits: usesFreeCredits,
+    watermarked,
+  };
+
+  let { data: job, error: jobCreateErr } = await supabase
     .from("jobs")
     .insert({
-      project_id: projectId,
-      user_id: user.id,
-      status: "fetching",
-      progress: 10,
-      clips_requested: input.clips_requested,
-      clip_duration_seconds: input.clip_duration_seconds,
-      clip_style: input.clip_style,
-      resolution: input.resolution,
-      moment_type: input.moment_type,
-      language: input.language,
-      analysis_fee_credits: priceBreakdown.analysisFee,
-      reused_transcript: false,
-      uses_free_credits: usesFreeCredits,
-      watermarked,
+      ...baseJobInsert,
+      prioritize_best_moments: input.prioritize_best_moments,
     })
     .select("id")
     .single();
+
+  if (
+    jobCreateErr &&
+    `${jobCreateErr.message ?? ""} ${jobCreateErr.details ?? ""}`
+      .toLowerCase()
+      .includes("prioritize_best_moments")
+  ) {
+    const retryJob = await supabase
+      .from("jobs")
+      .insert(baseJobInsert)
+      .select("id")
+      .single();
+    job = retryJob.data;
+    jobCreateErr = retryJob.error;
+  }
 
   if (jobCreateErr || !job) {
     return NextResponse.json(
@@ -627,13 +648,16 @@ export async function POST(request: Request) {
       }
     }
 
-    // 12. Run Phase 4 Gemini clip selection with duration, count & moment_type filter
+    // 12. Run Phase 4 Gemini clip selection with duration, count, mode & moment_type filter
     if (hasTranscript) {
       const selectionResult = await runClipSelectionForJob(
         supabase,
         job.id,
         user.id,
-        { usePreviewWorkflow: true }
+        {
+          usePreviewWorkflow: true,
+          prioritizeBestMoments: input.prioritize_best_moments,
+        }
       );
 
       // Consume the analysis fee now that analysis succeeded

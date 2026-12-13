@@ -41,6 +41,11 @@ export interface RunClipSelectionOptions {
    * 'awaiting_selection' so the user selects clips before paying for export.
    */
   usePreviewWorkflow?: boolean;
+  /**
+   * Explicit override for Prioritize Best Moments (true = flexible, false = strict count & length).
+   * Falls back to `jobs.prioritize_best_moments` (or true if column isn't migrated yet).
+   */
+  prioritizeBestMoments?: boolean;
 }
 
 /**
@@ -62,9 +67,7 @@ export async function runClipSelectionForJob(
   // 1. Load job owned by this user
   const { data: job, error: jobError } = await supabase
     .from("jobs")
-    .select(
-      "id, project_id, user_id, clips_requested, clip_duration_seconds, clip_style, resolution, moment_type, language, status"
-    )
+    .select("*")
     .eq("id", jobId)
     .eq("user_id", userId)
     .single();
@@ -126,12 +129,19 @@ export async function runClipSelectionForJob(
     const preferredLanguage =
       job.language && job.language !== "auto" ? job.language : project.language;
 
+    const prioritizeBestMoments =
+      options.prioritizeBestMoments ??
+      ((job as { prioritize_best_moments?: boolean | null })
+        .prioritize_best_moments ??
+        true);
+
     const selection = await selectClips(segments, job.clips_requested, {
       durationSeconds: project.duration_seconds,
       videoTitle: project.title,
       language: preferredLanguage,
       targetDurationSeconds: targetDuration,
       momentType,
+      prioritizeBestMoments,
     });
 
     if (selection.clips.length === 0) {

@@ -198,6 +198,7 @@ export function NewProjectWorkflow() {
   // STEP 3: Choose Options (3 main choices + collapsible Advanced)
   const [clipCount, setClipCount] = useState<PresetClipCount>(10);
   const [clipDuration, setClipDuration] = useState<ClipDurationSeconds>(40);
+  const [prioritizeBestMoments, setPrioritizeBestMoments] = useState(true);
   const [clipStyle, setClipStyle] = useState<ClipStyle>("premium");
   const [introHookMode, setIntroHookMode] = useState<IntroHookMode>("banner");
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -400,6 +401,7 @@ export function NewProjectWorkflow() {
           clip_style: clipStyle,
           resolution,
           moment_type: momentType,
+          prioritize_best_moments: prioritizeBestMoments,
           caption_style: captionStyle,
           caption_position: captionPosition,
           music_enabled: clipStyle === "premium" ? musicEnabled : false,
@@ -618,6 +620,7 @@ export function NewProjectWorkflow() {
             clip_style: clipStyle,
             resolution,
             moment_type: momentType,
+            prioritize_best_moments: prioritizeBestMoments,
             language,
           }),
         }
@@ -1026,6 +1029,37 @@ export function NewProjectWorkflow() {
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Clip Selection Mode: Prioritize Best Moments (ON by default) vs Strict Count & Length (OFF) */}
+                <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.02] px-3.5 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <StudioCheckbox
+                      checked={prioritizeBestMoments}
+                      onChange={setPrioritizeBestMoments}
+                      label={
+                        <span className="text-sm font-semibold text-white">
+                          Prioritize best moments
+                        </span>
+                      }
+                    />
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        prioritizeBestMoments
+                          ? "bg-violet-500/20 text-violet-200 ring-1 ring-violet-400/35"
+                          : "bg-cyan-500/15 text-cyan-200 ring-1 ring-cyan-400/35"
+                      }`}
+                    >
+                      {prioritizeBestMoments
+                        ? "Flexible · Quality First"
+                        : `Strict · ${clipCount} clips × ~${clipDuration}s`}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 pl-7 text-[11px] leading-relaxed text-zinc-400">
+                    {prioritizeBestMoments
+                      ? `Picks only the strongest standalone viral hooks around ~${clipDuration}s — skips weak filler (may return fewer than ${clipCount} clips). Untick for exact count & tight length.`
+                      : `Strict count & length mode — delivers all ${clipCount} clips (up to what fits in the video) tightly around ~${clipDuration}s each, cleanly cut at sentence endings.`}
+                  </p>
                 </div>
               </div>
 
