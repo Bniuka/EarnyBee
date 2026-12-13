@@ -1116,50 +1116,6 @@ export function NewProjectWorkflow() {
                       );
                     })}
                   </div>
-
-                  {/* Text Animation Vertical Placement (all centered horizontally) */}
-                  <div className="mt-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                        Text Animation Position
-                      </label>
-                      <span className="text-[11px] text-zinc-400">
-                        Horizontally centered in 9:16 frame
-                      </span>
-                    </div>
-                    <div className="mt-2 grid grid-cols-3 gap-2.5">
-                      {CAPTION_POSITION_OPTIONS.map((posOpt) => {
-                        const selected = captionPosition === posOpt.id;
-                        return (
-                          <button
-                            key={posOpt.id}
-                            type="button"
-                            onClick={() => setCaptionPosition(posOpt.id)}
-                            className={`rounded-xl border p-3 text-left transition ${
-                              selected
-                                ? "border-violet-400/70 bg-violet-500/15 ring-1 ring-violet-400/40"
-                                : "border-white/10 bg-white/[0.02] hover:border-white/20"
-                            }`}
-                          >
-                            <div className="text-sm font-semibold text-white">
-                              {posOpt.label}
-                            </div>
-                            <p className="mt-0.5 text-[11px] text-zinc-400">
-                              {posOpt.hint}
-                            </p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Background Music Toggle (ON by default) + Windows-style Live Volume Slider */}
-                  <MusicVolumeControl
-                    enabled={musicEnabled}
-                    volume={musicVolume}
-                    onEnabledChange={setMusicEnabled}
-                    onVolumeChange={setMusicVolume}
-                  />
                 </div>
               )}
 
@@ -1298,6 +1254,22 @@ export function NewProjectWorkflow() {
                           </p>
                         )}
                       </div>
+                    </div>
+
+                    {/* Background Music Toggle (ON by default) + Windows-style Live Volume Slider */}
+                    <div>
+                      {clipStyle === "premium" ? (
+                        <MusicVolumeControl
+                          enabled={musicEnabled}
+                          volume={musicVolume}
+                          onEnabledChange={setMusicEnabled}
+                          onVolumeChange={setMusicVolume}
+                        />
+                      ) : (
+                        <p className="text-[11px] text-zinc-500">
+                          Switch style to <strong>Premium</strong> to add background music and control its volume.
+                        </p>
+                      )}
                     </div>
 
                     {/* Language */}
