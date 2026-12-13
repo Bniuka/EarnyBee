@@ -417,7 +417,7 @@ describe("buildPricingConfigFromRules & dynamic DB pricing overrides", () => {
     assert.equal(defaults.freeMonthlyCredits, 100);
     assert.equal(defaults.analysisFreeMinutes, 30);
     assert.equal(defaults.analysisCreditsPer10Min, 1);
-    assert.equal(defaults.maxSourceVideoMinutes, 180);
+    assert.equal(defaults.maxSourceVideoMinutes, 360);
     assert.equal(defaults.maxPreviewsPerJob, 5);
     assert.equal(defaults.maxConcurrentFreeJobs, 1);
 

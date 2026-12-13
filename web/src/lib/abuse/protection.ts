@@ -78,7 +78,7 @@ export function checkSignupRateLimit(ip: string, nowMs?: number): RateLimitResul
 }
 
 /**
- * Checks whether a source video exceeds `MAX_SOURCE_VIDEO_MINUTES` (env, default 180).
+ * Checks whether a source video exceeds `MAX_SOURCE_VIDEO_MINUTES` (env, default 360).
  */
 export function validateMaxSourceDuration(durationSeconds: number | null | undefined): {
   allowed: boolean;
