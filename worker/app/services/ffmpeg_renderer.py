@@ -237,6 +237,9 @@ def _build_smooth_music_filter_chain(
     )
 
 
+NARRATOR_INTRO_SPEED = 0.60  # 0.60x slow-motion Black & White pre-roll during AI narrator intro
+
+
 def render_vertical_clip(
     source_video: Path,
     start_time: float,
@@ -260,12 +263,14 @@ def render_vertical_clip(
 ) -> RenderedClipArtifacts:
     """
     Cuts [start_time, end_time], reframes to 9:16 at the requested resolution
-    (preview 540x960, 720p 720x1280, or 1080p 1080x1920), optionally burns in
-    animated captions + watermark, optionally mixes ducked category music/SFX,
-    encodes H.264/AAC MP4, and generates a crisp JPEG thumbnail.
+    (480p / 720p / 1080p), optionally prepends a 0.60x slow-motion Black & White
+    pre-roll intro while the AI Narrator reads the headline (original speaker audio
+    100% muted, background music still ON) that snaps instantaneously to full-color
+    1.0x speed at `start_time` so the main clip is 100% unharmed, burns captions,
+    mixes background music, encodes H.264/AAC MP4, and extracts a JPEG thumbnail.
     """
     ffmpeg = resolve_ffmpeg_binary(settings)
-    duration = max(0.5, end_time - start_time)
+    main_dur = max(0.5, end_time - start_time)
     target_w = output_width or settings.output_width
     target_h = output_height or settings.output_height
     preset = ffmpeg_preset or settings.ffmpeg_preset
@@ -273,16 +278,35 @@ def render_vertical_clip(
     output_video_path.parent.mkdir(parents=True, exist_ok=True)
     output_thumbnail_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Video filter chain: speaker-focused 9:16 crop -> fast bilinear scale -> captions -> optional watermark
-    vf_parts = [
-        reframe_plan.to_ffmpeg_crop_filter(),
-        f"scale={target_w}:{target_h}:flags=fast_bilinear",
-        "setsar=1",
-    ]
+    has_narrator = bool(
+        narrator_audio_path
+        and narrator_audio_path.exists()
+        and narrator_audio_path.stat().st_size > 0
+    )
+
+    intro_dur = 0.0
+    intro_src_start = 0.0
+    intro_src_dur = 0.0
+    if has_narrator and narrator_audio_path:
+        probed_vo = probe_audio_duration_seconds(narrator_audio_path)
+        min_vo_dur = (probed_vo + max(0.0, narrator_delay_seconds) + 0.08) if probed_vo > 0.2 else 0.0
+        intro_dur = max(0.6, float(narrator_duration or 0.0), min_vo_dur)
+        intro_src_dur = intro_dur * NARRATOR_INTRO_SPEED
+        # Pull pre-roll footage strictly BEFORE `start_time` so the main clip is unharmed.
+        # Only if the clip starts right near 0:00 (not enough pre-roll) do we borrow from 0.0.
+        if start_time >= intro_src_dur:
+            intro_src_start = start_time - intro_src_dur
+        else:
+            intro_src_start = 0.0
+
+    total_dur = main_dur + intro_dur
+
+    # Subtitle & watermark filter parts (applied AFTER intro+main concat so Narrator captions stay vivid color)
+    overlay_vf_parts: list[str] = []
     has_merged_watermark = False
     if ass_subtitle_path is not None and ass_subtitle_path.exists():
         escaped_ass = _escape_ffmpeg_filter_path(ass_subtitle_path)
-        vf_parts.append(f"ass='{escaped_ass}'")
+        overlay_vf_parts.append(f"ass='{escaped_ass}'")
         if watermark_text:
             try:
                 head_text = ass_subtitle_path.read_text(encoding="utf-8", errors="ignore")[:2500]
@@ -293,11 +317,9 @@ def render_vertical_clip(
 
     if watermark_text and not has_merged_watermark:
         wm_ass_path = output_video_path.with_suffix(".wm.ass")
-        _write_watermark_ass(wm_ass_path, watermark_text, target_w, target_h, duration + 1.0)
+        _write_watermark_ass(wm_ass_path, watermark_text, target_w, target_h, total_dur + 1.0)
         escaped_wm = _escape_ffmpeg_filter_path(wm_ass_path)
-        vf_parts.append(f"ass='{escaped_wm}'")
-
-    vf_chain = ",".join(vf_parts)
+        overlay_vf_parts.append(f"ass='{escaped_wm}'")
 
     has_music = bool(
         enable_audio_fx
@@ -313,35 +335,51 @@ def render_vertical_clip(
     )
     has_transition_sfx = bool(
         enable_audio_fx
-        and duration >= 12.0
+        and total_dur >= 12.0
         and audio_bundle
         and audio_bundle.transition_sfx_path
         and audio_bundle.transition_sfx_path.exists()
     )
     has_ending_sfx = bool(
         enable_audio_fx
-        and duration >= 8.0
+        and total_dur >= 8.0
         and audio_bundle
         and audio_bundle.ending_sfx_path
         and audio_bundle.ending_sfx_path.exists()
     )
-    has_narrator = bool(
-        narrator_audio_path
-        and narrator_audio_path.exists()
-        and narrator_audio_path.stat().st_size > 0
-    )
 
     # Build FFmpeg inputs
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-ss",
-        f"{max(0.0, start_time):.3f}",
-        "-i",
-        str(source_video),
-    ]
+    cmd = [ffmpeg, "-y"]
+    intro_in_idx: Optional[int] = None
+    if has_narrator and intro_dur > 0.0:
+        # Input 0: Pre-roll source footage for 0.60x slow-mo Black & White intro (video only)
+        intro_in_idx = 0
+        main_in_idx = 1
+        cmd += [
+            "-ss",
+            f"{max(0.0, intro_src_start):.3f}",
+            "-t",
+            f"{intro_src_dur + 0.45:.3f}",
+            "-i",
+            str(source_video),
+            "-ss",
+            f"{max(0.0, start_time):.3f}",
+            "-t",
+            f"{main_dur + 0.25:.3f}",
+            "-i",
+            str(source_video),
+        ]
+        next_input_idx = 2
+    else:
+        main_in_idx = 0
+        cmd += [
+            "-ss",
+            f"{max(0.0, start_time):.3f}",
+            "-i",
+            str(source_video),
+        ]
+        next_input_idx = 1
 
-    next_input_idx = 1
     music_idx: Optional[int] = None
     hook_sfx_idx: Optional[int] = None
     transition_sfx_idx: Optional[int] = None
@@ -357,7 +395,7 @@ def render_vertical_clip(
             track_dur = probe_audio_duration_seconds(audio_bundle.music_path)
         use_stream_loop, music_filter_parts = _build_smooth_music_filter_chain(
             music_idx=music_idx,
-            duration=duration,
+            duration=total_dur,
             music_vol=audio_bundle.music_volume,
             track_duration=track_dur,
             fade_in_dur=audio_bundle.fade_in_seconds,
@@ -389,13 +427,43 @@ def render_vertical_clip(
         next_input_idx += 1
         cmd += ["-i", str(narrator_audio_path)]
 
-    # Build filter_complex: 5-stage cinematic audio architecture
-    #  Stage 1 (0-3s Hook): Optional AI Narrator voiceover (ducks original speaker) + boom + music fade-in
-    #  Stage 2 (Build-up): Rhythmic category music ducked cleanly under voice
-    #  Stage 3 (~38% Main Reveal): Riser + transition whoosh on reveal beat
-    #  Stage 4 (Showcase): Full energetic music ducked dynamically under voice
-    #  Stage 5 (Final ~2s Ending): Final cinematic impact + smooth 2.0s fade-out
-    fc_parts: list[str] = [f"[0:v]{vf_chain}[vout]"]
+    # Build filter_complex: Video + Audio
+    fc_parts: list[str] = []
+    overlay_suffix = ("," + ",".join(overlay_vf_parts)) if overlay_vf_parts else ""
+
+    if intro_in_idx is not None and intro_dur > 0.0:
+        intro_crop_x = (
+            reframe_plan.segments[0].crop_x
+            if reframe_plan.segments
+            else reframe_plan.default_crop_x
+        )
+        intro_crop = f"crop={reframe_plan.crop_w}:{reframe_plan.crop_h}:{intro_crop_x}:{reframe_plan.crop_y}"
+        slow_pts_factor = 1.0 / NARRATOR_INTRO_SPEED  # 1.6667x PTS = 0.60x slow motion
+        fc_parts.append(
+            f"[{intro_in_idx}:v]{intro_crop},"
+            f"scale={target_w}:{target_h}:flags=fast_bilinear,setsar=1,"
+            f"setpts=(PTS-STARTPTS)*{slow_pts_factor:.6f},"
+            f"hue=s=0,eq=contrast=1.08:brightness=-0.02,"
+            f"fps={settings.output_fps},format=yuv420p,"
+            f"tpad=stop_mode=clone:stop_duration=0.5,"
+            f"trim=0:{intro_dur:.3f},setpts=PTS-STARTPTS[intro_v]"
+        )
+        fc_parts.append(
+            f"[{main_in_idx}:v]{reframe_plan.to_ffmpeg_crop_filter()},"
+            f"scale={target_w}:{target_h}:flags=fast_bilinear,setsar=1,"
+            f"fps={settings.output_fps},format=yuv420p,"
+            f"trim=0:{main_dur:.3f},setpts=PTS-STARTPTS[main_v]"
+        )
+        fc_parts.append(
+            f"[intro_v][main_v]concat=n=2:v=1:a=0,format=yuv420p{overlay_suffix}[vout]"
+        )
+    else:
+        base_vf = (
+            f"{reframe_plan.to_ffmpeg_crop_filter()},"
+            f"scale={target_w}:{target_h}:flags=fast_bilinear,setsar=1"
+            f"{overlay_suffix}"
+        )
+        fc_parts.append(f"[{main_in_idx}:v]{base_vf}[vout]")
 
     # Voiceover: broadcast clarity at native 44.1kHz (dynaudnorm avoids loudnorm's slow 192kHz upsampling)
     voice_vol = audio_bundle.voice_volume if audio_bundle else 0.96
@@ -406,44 +474,32 @@ def render_vertical_clip(
         f"volume={voice_vol:.3f}"
     )
 
-    if narrator_idx is not None:
-        # Smoothly duck original speaker audio to 12% while deep male AI narrator delivers the headline,
-        # then smoothly ramp back to 100% over 0.35s so the speaker enters seamlessly.
-        duck_end = min(
-            max(0.6, float(narrator_duration or 3.0)),
-            max(0.6, duration - 0.35),
-        )
-        ramp_dur = 0.35
-        ramp_end = min(duration, duck_end + ramp_dur)
-        eff_ramp = max(0.05, ramp_end - duck_end)
-        duck_expr = (
-            f"if(lt(t,{duck_end:.3f}),0.12,"
-            f"if(lt(t,{ramp_end:.3f}),0.12+0.88*(t-{duck_end:.3f})/{eff_ramp:.3f},1.0))"
-        )
-        fc_parts.append(
-            f"[0:a]{voice_base},volume='{duck_expr}':eval=frame[orig_voice]"
-        )
-
+    if narrator_idx is not None and intro_dur > 0.0:
+        # [0, intro_dur]: ONLY AI Narrator voiceover (original speaker audio is 100% MUTED!)
+        # [intro_dur, total_dur]: Untouched original speaker voice starting at their very first word!
         delay_ms = max(0, int(round(max(0.0, narrator_delay_seconds) * 1000)))
         fc_parts.append(
             f"[{narrator_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
             "highpass=f=65,bass=g=2.5:f=110,"
             "dynaudnorm=f=120:g=11:p=0.92:m=6.0:s=8.0,"
             f"adelay={delay_ms}|{delay_ms},"
-            f"atrim=0:{duration:.3f},asetpts=PTS-STARTPTS,"
+            f"apad=whole_dur={intro_dur:.3f},atrim=0:{intro_dur:.3f},asetpts=PTS-STARTPTS,"
             "volume=1.08[narrator_voice]"
         )
         fc_parts.append(
-            "[orig_voice][narrator_voice]amix=inputs=2:duration=first:"
-            "dropout_transition=0:normalize=0[speech_bus]"
+            f"[{main_in_idx}:a]{voice_base},"
+            f"apad=whole_dur={main_dur:.3f},atrim=0:{main_dur:.3f},asetpts=PTS-STARTPTS[main_voice]"
+        )
+        fc_parts.append(
+            "[narrator_voice][main_voice]concat=n=2:v=0:a=1[speech_bus]"
         )
     else:
-        fc_parts.append(f"[0:a]{voice_base}[speech_bus]")
+        fc_parts.append(f"[{main_in_idx}:a]{voice_base}[speech_bus]")
 
     fc_parts.append("[speech_bus]anull[voice_mix]")
     if music_idx is not None:
-        # Mix user's chosen music volume 1:1 (no aggressive -14dB sidechain crush) so the
-        # exported clip matches the exact loudness the user previewed on the volume slider.
+        # Background music runs continuously from 0.0s (during B&W slow-mo voiceover AND full main clip)
+        # at the user's exact 1:1 chosen volume level.
         fc_parts.extend(music_filter_parts)
 
     mix_labels = ["[voice_mix]"]
@@ -460,10 +516,10 @@ def render_vertical_clip(
         )
         mix_labels.append("[sfx_hook]")
 
-    # Stage 3: Main Reveal Riser + Whoosh (~36% into clip, e.g. ~7.2s on 20s / ~14.4s on 40s)
+    # Stage 3: Main Reveal Riser + Whoosh (~36% into clip)
     if transition_sfx_idx is not None:
         trans_vol = audio_bundle.transition_sfx_volume if audio_bundle else 0.32
-        reveal_ms = int(round(max(3.5, duration * 0.36) * 1000))
+        reveal_ms = int(round(max(3.5, total_dur * 0.36) * 1000))
         fc_parts.append(
             f"[{transition_sfx_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
             f"adelay={reveal_ms}|{reveal_ms},volume={trans_vol:.3f}[sfx_reveal]"
@@ -473,7 +529,7 @@ def render_vertical_clip(
     # Stage 5: Ending Cinematic Impact (~1.6s before clip ends, paired with fade-out)
     if ending_sfx_idx is not None:
         end_vol = audio_bundle.ending_sfx_volume if audio_bundle else 0.44
-        end_ms = int(round(max(2.0, duration - 1.6) * 1000))
+        end_ms = int(round(max(2.0, total_dur - 1.6) * 1000))
         fc_parts.append(
             f"[{ending_sfx_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
             f"adelay={end_ms}|{end_ms},volume={end_vol:.3f}[sfx_end]"
@@ -493,7 +549,7 @@ def render_vertical_clip(
 
     cmd += [
         "-t",
-        f"{duration:.3f}",
+        f"{total_dur:.3f}",
         "-filter_complex",
         ";".join(fc_parts),
         "-map",
@@ -529,8 +585,12 @@ def render_vertical_clip(
 
     _run_ffmpeg(cmd, "render_vertical_clip")
 
-    # Extract high-quality vertical thumbnail at ~15% into the clip (capturing Hook Banner + speaker!)
-    thumb_offset = min(max(0.5, duration * 0.15), max(0.5, duration - 0.5))
+    # Extract crisp full-color vertical thumbnail (past the B&W intro if narrator is enabled)
+    thumb_offset = (
+        min(max(intro_dur + 0.5, total_dur * 0.18), max(0.5, total_dur - 0.5))
+        if intro_dur > 0.0
+        else min(max(0.5, total_dur * 0.15), max(0.5, total_dur - 0.5))
+    )
     thumb_cmd = [
         ffmpeg,
         "-y",
@@ -549,7 +609,7 @@ def render_vertical_clip(
     return RenderedClipArtifacts(
         video_path=output_video_path,
         thumbnail_path=output_thumbnail_path,
-        duration_seconds=round(duration, 3),
+        duration_seconds=round(total_dur, 3),
         file_size_bytes=output_video_path.stat().st_size,
     )
 

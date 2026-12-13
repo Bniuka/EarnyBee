@@ -759,23 +759,23 @@ def generate_animated_ass_subtitles(
     if has_narrator and narrator_words:
         inferred_end = max(float(w[2]) for w in narrator_words) + 0.14
         raw_end = float(narrator_end_time) if narrator_end_time is not None else inferred_end
-        effective_narrator_end = min(max(0.5, raw_end), max(0.5, clip_dur - 0.3))
+        effective_narrator_end = max(0.5, raw_end)
+
+    total_dur = clip_dur + effective_narrator_end
 
     words = extract_clip_words(segments, clip_start, clip_end)
     if has_narrator and effective_narrator_end > 0.0:
-        # Suppress original speaker captions while the AI narrator owns the intro window
-        filtered_words: List[TimedWord] = []
-        for w in words:
-            if w.end <= effective_narrator_end + 0.04:
-                continue
-            if w.start < effective_narrator_end + 0.04:
-                clamped_start = effective_narrator_end + 0.04
-                if w.end - clamped_start < 0.08:
-                    continue
-                filtered_words.append(TimedWord(text=w.text, start=clamped_start, end=w.end))
-            else:
-                filtered_words.append(w)
-        words = filtered_words
+        # Pre-roll mode: AI narrator plays during [0, effective_narrator_end] on 0.60x B&W
+        # footage BEFORE the main clip starts, so we preserve 100% of the speaker's words
+        # and shift them cleanly forward by +effective_narrator_end.
+        words = [
+            TimedWord(
+                text=w.text,
+                start=w.start + effective_narrator_end,
+                end=w.end + effective_narrator_end,
+            )
+            for w in words
+        ]
 
     groups = _group_words_into_lines(
         words,
@@ -865,16 +865,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         safe_wm = watermark_text.replace("{", "").replace("}", "").strip()
         if safe_wm:
             dialogue_lines.append(
-                f"Dialogue: 9,0:00:00.00,{_format_ass_time(clip_dur + 1.0)},Watermark,,0,0,0,,{safe_wm}"
+                f"Dialogue: 9,0:00:00.00,{_format_ass_time(total_dur + 1.0)},Watermark,,0,0,0,,{safe_wm}"
             )
     active_banner_end = 0.0
     active_banner_bottom_y = 0
 
-    # 1. Animated Top Hook Title Pop-Up Banner (first ~3.2s, or synced with narrator end if both enabled)
+    # 1. Animated Top Hook Title Pop-Up Banner (first ~3.2s, or synced to end on the voiceover snap)
     if hook_banner_enabled and hook_title and hook_title.strip():
         banner_start = 0.05
-        target_banner_end = max(3.2, effective_narrator_end) if has_narrator else 3.2
-        banner_end = min(target_banner_end, max(1.6, clip_dur - 0.3))
+        target_banner_end = effective_narrator_end if has_narrator else 3.2
+        banner_end = min(target_banner_end, max(1.6, total_dur - 0.3))
         wrapped_title = _wrap_hook_title(
             _escape_ass_text(hook_title.strip().upper()),
             max_chars_per_line=26,

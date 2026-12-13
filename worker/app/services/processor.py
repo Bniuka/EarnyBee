@@ -16,7 +16,10 @@ import cv2
 
 from app.config import Settings
 from app.db.supabase_client import WorkerRepository
-from app.services.audio_assets import resolve_clip_audio_bundle
+from app.services.audio_assets import (
+    probe_audio_duration_seconds,
+    resolve_clip_audio_bundle,
+)
 from app.services.captions import (
     extract_fallback_music_volume,
     generate_animated_ass_subtitles,
@@ -270,10 +273,11 @@ def process_job(
             start_t: float,
             end_t: float,
             max_height: int,
+            pad_seconds: float = 2.0,
         ) -> Tuple[Path, float, float]:
             """
             Returns (video_path, local_start, local_end).
-            For YouTube jobs, downloads ONLY [start_t - 2s, end_t + 2s] (~5-15s)
+            For YouTube jobs, downloads ONLY [start_t - pad, end_t + pad] (~5-15s)
             instead of the entire multi-hundred-MB source video.
             """
             if not use_youtube_clip_ranges:
@@ -292,6 +296,7 @@ def process_job(
                     start_time=start_t,
                     end_time=end_t,
                     max_height=max_height,
+                    pad_seconds=pad_seconds,
                 )
                 rel_start = max(0.0, start_t - seg_offset)
                 rel_end = max(rel_start + 0.5, end_t - seg_offset)
@@ -759,6 +764,7 @@ def process_job(
                     start_t=start_t,
                     end_t=end_t,
                     max_height=clip_max_height,
+                    pad_seconds=6.0 if (is_premium and hook_voiceover_enabled) else 2.0,
                 )
 
                 # If clip-range download was used, overlap Whisper sync with OpenCV reframe
@@ -792,10 +798,16 @@ def process_job(
                     if clip_id in narrator_futures:
                         narrator_vo = narrator_futures[clip_id].result()
                         if narrator_vo is not None:
-                            clip_dur = max(0.5, end_t - start_t)
-                            narrator_end_time = min(
-                                narrator_vo.duration_seconds,
-                                max(0.8, clip_dur - 0.5),
+                            probed_vo = probe_audio_duration_seconds(narrator_vo.audio_path)
+                            min_vo_dur = (
+                                probed_vo + NARRATOR_START_DELAY_SECONDS + 0.08
+                                if probed_vo > 0.2
+                                else 0.0
+                            )
+                            narrator_end_time = max(
+                                0.6,
+                                float(narrator_vo.duration_seconds),
+                                min_vo_dur,
                             )
 
                     ass_path = work_dir / f"{clip_id}.ass"
@@ -825,7 +837,7 @@ def process_job(
                         narrator_end_time=narrator_end_time,
                         watermark_text=watermark_text,
                     )
-                    clip_duration_sec = max(0.5, end_t - start_t)
+                    clip_duration_sec = max(0.5, end_t - start_t) + (narrator_end_time or 0.0)
                     with _PROJECT_MUSIC_USAGE_LOCK:
                         audio_bundle = resolve_clip_audio_bundle(
                             category=str(clip_category) if clip_category else None,
