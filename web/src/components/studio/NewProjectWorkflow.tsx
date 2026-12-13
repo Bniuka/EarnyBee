@@ -58,14 +58,14 @@ const INTRO_HOOK_OPTIONS: ReadonlyArray<{
   {
     id: "voiceover",
     label: "AI Voiceover",
-    badge: "Deep Male",
-    hint: "Deep male AI narrator reads the headline with Narrator: captions.",
+    badge: "AI Narrator",
+    hint: "Deep male AI narrator (upbeat friendly guy voice on funny clips) with Narrator: captions.",
   },
   {
     id: "both",
     label: "Headline + Voiceover",
     badge: "Max Hook",
-    hint: "Top viral headline banner AND deep male AI narrator intro.",
+    hint: "Top viral headline banner AND AI narrator intro (upbeat voice for funny clips).",
   },
   {
     id: "none",

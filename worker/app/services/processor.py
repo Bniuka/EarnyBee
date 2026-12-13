@@ -535,12 +535,17 @@ def process_job(
         upload_futures: List[Future[None]] = []
         upload_futures_lock = threading.Lock()
 
-        def _prefetch_narrator(clip_id: str, hook_text: str) -> Optional[HookVoiceoverResult]:
+        def _prefetch_narrator(
+            clip_id: str,
+            hook_text: str,
+            clip_category: Optional[str] = None,
+        ) -> Optional[HookVoiceoverResult]:
             try:
                 return synthesize_hook_voiceover(
                     headline_text=hook_text,
                     output_path=work_dir / f"narrator_{clip_id}.mp3",
                     language=project.get("language"),
+                    category=clip_category,
                 )
             except Exception as vo_exc:
                 logger.warning("Job %s: narrator TTS skipped for %s (%s)", job_id, clip_id[:8], vo_exc)
@@ -586,8 +591,14 @@ def process_job(
             c_start = float(clip["start_time"])
             c_end = float(clip["end_time"])
             c_hook = clip.get("hook_title")
+            c_category = clip.get("category")
             if hook_voiceover_enabled and c_hook and str(c_hook).strip():
-                narrator_futures[c_id] = io_pool.submit(_prefetch_narrator, c_id, str(c_hook))
+                narrator_futures[c_id] = io_pool.submit(
+                    _prefetch_narrator,
+                    c_id,
+                    str(c_hook),
+                    str(c_category) if c_category else None,
+                )
             if (
                 not use_youtube_clip_ranges
                 and settings.groq_api_key.strip()
