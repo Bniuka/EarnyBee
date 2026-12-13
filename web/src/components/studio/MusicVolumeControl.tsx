@@ -14,9 +14,9 @@ interface MusicVolumeControlProps {
 
 function getVolumeLabel(vol: number): string {
   if (vol <= 0) return "Muted";
-  if (vol <= 25) return "Subtle";
-  if (vol <= 55) return "Balanced";
-  if (vol <= 80) return "Punchy";
+  if (vol <= 15) return "Subtle";
+  if (vol <= 35) return "Balanced";
+  if (vol <= 65) return "Punchy";
   return "Loud";
 }
 
@@ -350,7 +350,7 @@ export function MusicVolumeControl({
         </div>
         <span className="text-[11px] text-zinc-400">
           {enabled
-            ? "Auto-ducked smoothly under the speaker's voice"
+            ? "Exact volume level mixed cleanly under the speaker's voice"
             : "Off — clips will keep original voice audio only"}
         </span>
       </div>

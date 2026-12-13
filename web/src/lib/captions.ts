@@ -100,14 +100,12 @@ export function encodeCaptionStyleWithPosition(
   let encoded = position === "bottom" ? style : `${style}@${position}`;
   if (typeof musicVolume === "number" && Number.isFinite(musicVolume)) {
     const clamped = Math.max(0, Math.min(100, Math.round(musicVolume)));
-    if (clamped !== DEFAULT_MUSIC_VOLUME) {
-      encoded += `#v${clamped}`;
-    }
+    encoded += `#v${clamped}`;
   }
   return encoded;
 }
 
-export const DEFAULT_MUSIC_VOLUME = 50;
+export const DEFAULT_MUSIC_VOLUME = 25;
 
 export function isMissingCaptionPositionColumnError(
   err: { message?: string | null; details?: string | null } | null | undefined
