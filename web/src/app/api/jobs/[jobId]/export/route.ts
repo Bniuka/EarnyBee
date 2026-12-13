@@ -354,48 +354,50 @@ export async function POST(
       baseProjUpdate.caption_style = parsed.data.caption_style;
     }
 
-    const { error: projUpdErr } = await adminSupabase
-      .from("projects")
-      .update({
-        ...baseProjUpdate,
-        ...(parsed.data.caption_position !== undefined
-          ? { caption_position: parsed.data.caption_position }
-          : {}),
-        ...(parsed.data.music_volume !== undefined
-          ? { music_volume: parsed.data.music_volume }
-          : {}),
-      })
-      .eq("id", job.project_id)
-      .eq("user_id", user.id);
+    let includePosCol = parsed.data.caption_position !== undefined;
+    let includeVolCol = parsed.data.music_volume !== undefined;
+    let fallbackPos = false;
+    let fallbackVol = false;
 
-    if (
-      isMissingCaptionPositionColumnError(projUpdErr) ||
-      isMissingMusicVolumeColumnError(projUpdErr)
-    ) {
-      const missingPos = isMissingCaptionPositionColumnError(projUpdErr);
-      const missingVol = isMissingMusicVolumeColumnError(projUpdErr);
-      const fallbackUpdate: Record<string, unknown> = {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const projUpdate: Record<string, unknown> = {
         ...baseProjUpdate,
-        ...(!missingPos && parsed.data.caption_position !== undefined
+        ...(includePosCol && parsed.data.caption_position !== undefined
           ? { caption_position: parsed.data.caption_position }
           : {}),
-        ...(!missingVol && parsed.data.music_volume !== undefined
+        ...(includeVolCol && parsed.data.music_volume !== undefined
           ? { music_volume: parsed.data.music_volume }
           : {}),
       };
-      if (missingPos && parsed.data.caption_position !== undefined) {
-        fallbackUpdate.caption_style = encodeCaptionStyleWithPosition(
+      if (fallbackPos || fallbackVol) {
+        projUpdate.caption_style = encodeCaptionStyleWithPosition(
           parsed.data.caption_style ?? "default",
-          parsed.data.caption_position
+          fallbackPos && parsed.data.caption_position
+            ? parsed.data.caption_position
+            : "bottom",
+          fallbackVol ? parsed.data.music_volume ?? null : null
         );
       }
-      if (Object.keys(fallbackUpdate).length > 0) {
-        await adminSupabase
-          .from("projects")
-          .update(fallbackUpdate)
-          .eq("id", job.project_id)
-          .eq("user_id", user.id);
+      if (Object.keys(projUpdate).length === 0) break;
+
+      const { error: projUpdErr } = await adminSupabase
+        .from("projects")
+        .update(projUpdate)
+        .eq("id", job.project_id)
+        .eq("user_id", user.id);
+
+      if (!projUpdErr) break;
+      if (includePosCol && isMissingCaptionPositionColumnError(projUpdErr)) {
+        includePosCol = false;
+        fallbackPos = true;
+        continue;
       }
+      if (includeVolCol && isMissingMusicVolumeColumnError(projUpdErr)) {
+        includeVolCol = false;
+        fallbackVol = true;
+        continue;
+      }
+      break;
     }
   }
 

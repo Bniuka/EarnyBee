@@ -170,37 +170,42 @@ export async function POST(request: Request) {
     hook_voiceover_enabled,
   };
 
-  let { data: project, error: projectError } = await supabase
-    .from("projects")
-    .insert({
-      ...baseIngestProject,
-      caption_style,
-      caption_position,
-      music_volume,
-    })
-    .select()
-    .single();
-
-  if (
-    isMissingCaptionPositionColumnError(projectError) ||
-    isMissingMusicVolumeColumnError(projectError)
-  ) {
-    const missingPos = isMissingCaptionPositionColumnError(projectError);
-    const missingVol = isMissingMusicVolumeColumnError(projectError);
-    const retryRes = await supabase
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let project: any = null;
+  let projectError: { message?: string | null; details?: string | null } | null = null;
+  let includePosCol = true;
+  let includeVolCol = true;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const encodedStyle =
+      includePosCol && includeVolCol
+        ? caption_style
+        : encodeCaptionStyleWithPosition(
+            caption_style,
+            includePosCol ? "bottom" : caption_position,
+            includeVolCol ? null : music_volume
+          );
+    const res = await supabase
       .from("projects")
       .insert({
         ...baseIngestProject,
-        caption_style: missingPos
-          ? encodeCaptionStyleWithPosition(caption_style, caption_position)
-          : caption_style,
-        ...(!missingPos ? { caption_position } : {}),
-        ...(!missingVol ? { music_volume } : {}),
+        caption_style: encodedStyle,
+        ...(includePosCol ? { caption_position } : {}),
+        ...(includeVolCol ? { music_volume } : {}),
       })
       .select()
       .single();
-    project = retryRes.data;
-    projectError = retryRes.error;
+    project = res.data;
+    projectError = res.error;
+    if (!projectError) break;
+    if (includePosCol && isMissingCaptionPositionColumnError(projectError)) {
+      includePosCol = false;
+      continue;
+    }
+    if (includeVolCol && isMissingMusicVolumeColumnError(projectError)) {
+      includeVolCol = false;
+      continue;
+    }
+    break;
   }
 
   if (projectError || !project) {

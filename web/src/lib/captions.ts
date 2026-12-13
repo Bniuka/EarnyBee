@@ -53,7 +53,7 @@ export function isCaptionPosition(val: unknown): val is CaptionPosition {
 
 /**
  * Parses `caption_style` and `caption_position`, supporting both the dedicated
- * `caption_position` DB column and fallback `<style>@<position>` tokens.
+ * `caption_position` DB column and fallback `<style>@<position>#v<vol>` tokens.
  */
 export function parseCaptionStyleAndPosition(
   rawStyle?: string | null,
@@ -61,6 +61,11 @@ export function parseCaptionStyleAndPosition(
 ): { style: CaptionStylePreset; position: CaptionPosition } {
   let cleanStyleRaw = (rawStyle ?? "").trim();
   let embeddedPos: CaptionPosition | null = null;
+
+  // Strip optional fallback music volume suffix (`#v50`)
+  if (cleanStyleRaw.includes("#")) {
+    cleanStyleRaw = (cleanStyleRaw.split("#", 1)[0] ?? "").trim();
+  }
 
   if (cleanStyleRaw.includes("@")) {
     const [stylePart, posPart] = cleanStyleRaw.split("@", 2);
@@ -84,14 +89,22 @@ export function parseCaptionStyleAndPosition(
 }
 
 /**
- * Fallback encoding when writing to a database where the `caption_position`
- * migration has not yet been applied.
+ * Fallback encoding when writing to a database where `caption_position` and/or
+ * `music_volume` migrations have not yet been applied.
  */
 export function encodeCaptionStyleWithPosition(
   style: CaptionStylePreset,
-  position: CaptionPosition
+  position: CaptionPosition,
+  musicVolume?: number | null
 ): string {
-  return position === "bottom" ? style : `${style}@${position}`;
+  let encoded = position === "bottom" ? style : `${style}@${position}`;
+  if (typeof musicVolume === "number" && Number.isFinite(musicVolume)) {
+    const clamped = Math.max(0, Math.min(100, Math.round(musicVolume)));
+    if (clamped !== DEFAULT_MUSIC_VOLUME) {
+      encoded += `#v${clamped}`;
+    }
+  }
+  return encoded;
 }
 
 export const DEFAULT_MUSIC_VOLUME = 50;

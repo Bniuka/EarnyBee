@@ -145,6 +145,15 @@ _KINETIC_GOLD_COLOR = "&H0038B8F5"  # Warm editorial gold (BGR: 38 B8 F5 -> #F5B
 ALLOWED_CAPTION_POSITIONS = ("bottom", "middle", "top")
 
 
+def extract_fallback_music_volume(caption_style: Optional[str]) -> Optional[int]:
+    """Extracts optional `#v<0-100>` fallback music volume token if DB column isn't migrated yet."""
+    raw = str(caption_style or "").strip()
+    m = re.search(r"#v(\d{1,3})\b", raw)
+    if not m:
+        return None
+    return max(0, min(100, int(m.group(1))))
+
+
 def resolve_caption_style_and_position(
     caption_style: Optional[str] = "default",
     caption_position: Optional[str] = None,
@@ -152,9 +161,11 @@ def resolve_caption_style_and_position(
     """
     Normalizes `(caption_style, caption_position)` where `caption_position` is one of
     `'bottom'` (bottom-center), `'middle'` (middle-center), or `'top'` (top-center).
-    Also supports fallback `<style>@<position>` tokens if the DB column hasn't migrated yet.
+    Also supports fallback `<style>@<position>#v<vol>` tokens if DB columns haven't migrated yet.
     """
     raw_style = str(caption_style or "default").strip()
+    if "#" in raw_style:
+        raw_style = raw_style.split("#", 1)[0].strip()
     embedded_pos: Optional[str] = None
     if "@" in raw_style:
         style_part, pos_part = raw_style.split("@", 1)

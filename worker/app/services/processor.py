@@ -17,6 +17,7 @@ from app.config import Settings
 from app.db.supabase_client import WorkerRepository
 from app.services.audio_assets import resolve_clip_audio_bundle
 from app.services.captions import (
+    extract_fallback_music_volume,
     generate_animated_ass_subtitles,
     resolve_caption_style_and_position,
 )
@@ -466,7 +467,7 @@ def process_job(
         music_volume_percent: Optional[int] = (
             max(0, min(100, int(round(float(raw_music_vol)))))
             if raw_music_vol is not None
-            else None
+            else extract_fallback_music_volume(project.get("caption_style"))
         )
         # Respect project sfx_enabled (defaults to False so smooth music fades stay clean with no mid-clip whoosh)
         sfx_enabled = bool(project.get("sfx_enabled", False))

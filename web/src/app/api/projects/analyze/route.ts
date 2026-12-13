@@ -243,38 +243,38 @@ export async function POST(request: Request) {
       language: input.language === "auto" ? "en" : input.language,
     };
 
-    const { error: projUpdateErr } = await supabase
-      .from("projects")
-      .update({
-        ...baseProjectUpdate,
-        caption_style: input.caption_style,
-        caption_position: input.caption_position,
-        music_volume: input.music_volume,
-      })
-      .eq("id", projectId)
-      .eq("user_id", user.id);
-
-    if (
-      isMissingCaptionPositionColumnError(projUpdateErr) ||
-      isMissingMusicVolumeColumnError(projUpdateErr)
-    ) {
-      const missingPos = isMissingCaptionPositionColumnError(projUpdateErr);
-      const missingVol = isMissingMusicVolumeColumnError(projUpdateErr);
-      await supabase
+    let includePosCol = true;
+    let includeVolCol = true;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const encodedStyle =
+        includePosCol && includeVolCol
+          ? input.caption_style
+          : encodeCaptionStyleWithPosition(
+              input.caption_style,
+              includePosCol ? "bottom" : input.caption_position,
+              includeVolCol ? null : input.music_volume
+            );
+      const { error: projUpdateErr } = await supabase
         .from("projects")
         .update({
           ...baseProjectUpdate,
-          caption_style: missingPos
-            ? encodeCaptionStyleWithPosition(
-                input.caption_style,
-                input.caption_position
-              )
-            : input.caption_style,
-          ...(!missingPos ? { caption_position: input.caption_position } : {}),
-          ...(!missingVol ? { music_volume: input.music_volume } : {}),
+          caption_style: encodedStyle,
+          ...(includePosCol ? { caption_position: input.caption_position } : {}),
+          ...(includeVolCol ? { music_volume: input.music_volume } : {}),
         })
         .eq("id", projectId)
         .eq("user_id", user.id);
+
+      if (!projUpdateErr) break;
+      if (includePosCol && isMissingCaptionPositionColumnError(projUpdateErr)) {
+        includePosCol = false;
+        continue;
+      }
+      if (includeVolCol && isMissingMusicVolumeColumnError(projUpdateErr)) {
+        includeVolCol = false;
+        continue;
+      }
+      break;
     }
   } else {
     youtubeParsed = parseYoutubeUrl(input.source_url!);
@@ -368,40 +368,41 @@ export async function POST(request: Request) {
         input.clip_style === "premium" ? input.hook_voiceover_enabled : false,
     };
 
-    let { data: createdProject, error: projectCreateErr } = await supabase
-      .from("projects")
-      .insert({
-        ...baseProjectInsert,
-        caption_style: input.caption_style,
-        caption_position: input.caption_position,
-        music_volume: input.music_volume,
-      })
-      .select("id")
-      .single();
-
-    if (
-      isMissingCaptionPositionColumnError(projectCreateErr) ||
-      isMissingMusicVolumeColumnError(projectCreateErr)
-    ) {
-      const missingPos = isMissingCaptionPositionColumnError(projectCreateErr);
-      const missingVol = isMissingMusicVolumeColumnError(projectCreateErr);
-      const retryRes = await supabase
+    let createdProject: { id: string } | null = null;
+    let projectCreateErr: { message?: string | null; details?: string | null } | null = null;
+    let includePosCol = true;
+    let includeVolCol = true;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const encodedStyle =
+        includePosCol && includeVolCol
+          ? input.caption_style
+          : encodeCaptionStyleWithPosition(
+              input.caption_style,
+              includePosCol ? "bottom" : input.caption_position,
+              includeVolCol ? null : input.music_volume
+            );
+      const res = await supabase
         .from("projects")
         .insert({
           ...baseProjectInsert,
-          caption_style: missingPos
-            ? encodeCaptionStyleWithPosition(
-                input.caption_style,
-                input.caption_position
-              )
-            : input.caption_style,
-          ...(!missingPos ? { caption_position: input.caption_position } : {}),
-          ...(!missingVol ? { music_volume: input.music_volume } : {}),
+          caption_style: encodedStyle,
+          ...(includePosCol ? { caption_position: input.caption_position } : {}),
+          ...(includeVolCol ? { music_volume: input.music_volume } : {}),
         })
         .select("id")
         .single();
-      createdProject = retryRes.data;
-      projectCreateErr = retryRes.error;
+      createdProject = res.data;
+      projectCreateErr = res.error;
+      if (!projectCreateErr) break;
+      if (includePosCol && isMissingCaptionPositionColumnError(projectCreateErr)) {
+        includePosCol = false;
+        continue;
+      }
+      if (includeVolCol && isMissingMusicVolumeColumnError(projectCreateErr)) {
+        includeVolCol = false;
+        continue;
+      }
+      break;
     }
 
     if (projectCreateErr || !createdProject) {
