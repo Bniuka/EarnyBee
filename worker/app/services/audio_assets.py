@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import logging
 import random
+import re
+import shutil
+import subprocess
+import threading
 import time
+import wave
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -15,7 +21,6 @@ from app.services.sound_synth import (
     synthesize_cinematic_boom_sfx,
     synthesize_ending_impact_sfx,
     synthesize_hook_pop_sfx,
-    synthesize_riser_whoosh_sfx,
     synthesize_whoosh_sfx,
 )
 
@@ -145,6 +150,169 @@ SUPABASE_MUSIC_PREFIXES: Dict[str, Sequence[str]] = {
 _REMOTE_LIST_CACHE: Dict[str, Tuple[float, List[str]]] = {}
 _REMOTE_LIST_TTL_SECONDS = 600.0
 
+_AUDIO_DURATION_CACHE: Dict[Tuple[str, int, int], float] = {}
+_AUDIO_DURATION_LOCK = threading.Lock()
+_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+
+
+def _resolve_ffmpeg_bin() -> Optional[str]:
+    settings = get_settings()
+    if settings.ffmpeg_path:
+        return settings.ffmpeg_path
+    system_ffmpeg = shutil.which("ffmpeg")
+    if system_ffmpeg:
+        return system_ffmpeg
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
+
+def probe_audio_duration_seconds(audio_path: Path) -> float:
+    """
+    Returns exact audio duration in seconds (cached in memory by path + size + mtime).
+    Uses stdlib `wave` for `.wav` (<0.1ms) and FFmpeg metadata probing for compressed formats.
+    """
+    try:
+        st = audio_path.stat()
+    except OSError:
+        return 0.0
+
+    cache_key = (str(audio_path.resolve()), st.st_size, st.st_mtime_ns)
+    with _AUDIO_DURATION_LOCK:
+        cached = _AUDIO_DURATION_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    duration = 0.0
+    if audio_path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(audio_path), "rb") as wf:
+                fr = wf.getframerate()
+                if fr > 0:
+                    duration = wf.getnframes() / float(fr)
+        except Exception:
+            duration = 0.0
+
+    if duration <= 0.0:
+        ffmpeg_bin = _resolve_ffmpeg_bin()
+        if ffmpeg_bin:
+            try:
+                proc = subprocess.run(
+                    [ffmpeg_bin, "-hide_banner", "-i", str(audio_path)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                match = _DURATION_RE.search(proc.stderr or "")
+                if match:
+                    hours = int(match.group(1))
+                    mins = int(match.group(2))
+                    secs = float(match.group(3))
+                    duration = hours * 3600.0 + mins * 60.0 + secs
+            except Exception as exc:
+                logger.debug("Could not probe audio duration for %s: %s", audio_path.name, exc)
+
+    if duration > 0.0:
+        with _AUDIO_DURATION_LOCK:
+            _AUDIO_DURATION_CACHE[cache_key] = duration
+    return duration
+
+
+def _probe_tracks_with_durations(paths: Sequence[Path]) -> List[Tuple[Path, float]]:
+    """Probes audio durations for a list of tracks concurrently (instant once cached)."""
+    if not paths:
+        return []
+
+    uncached: List[Path] = []
+    cached_map: Dict[Path, float] = {}
+    with _AUDIO_DURATION_LOCK:
+        for p in paths:
+            try:
+                st = p.stat()
+                key = (str(p.resolve()), st.st_size, st.st_mtime_ns)
+                if key in _AUDIO_DURATION_CACHE:
+                    cached_map[p] = _AUDIO_DURATION_CACHE[key]
+                else:
+                    uncached.append(p)
+            except OSError:
+                cached_map[p] = 0.0
+
+    if uncached:
+        workers = min(6, len(uncached))
+        if workers <= 1:
+            for p in uncached:
+                cached_map[p] = probe_audio_duration_seconds(p)
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for p, dur in zip(uncached, pool.map(probe_audio_duration_seconds, uncached)):
+                    cached_map[p] = dur
+
+    return [(p, cached_map.get(p, 0.0)) for p in paths]
+
+
+def _duration_fit_score(track_dur: float, clip_dur: Optional[float]) -> Tuple[int, float]:
+    """
+    Ranks how well a track's duration fits `clip_dur` to minimize awkward looping:
+      - Tier 0 (`track_dur >= clip_dur * 0.85`): near-exact match / single continuous play.
+        Ranks closest match first (e.g., for a 44s clip: 44s -> 48s -> 50s -> 40s -> 60s -> 214s).
+      - Tier 1 (`track_dur >= max(19.0, clip_dur / 2.25)`): repeats at most ~2x (>= ~20s for 40-44s clips).
+        Ranks longest / closest to clip duration first.
+      - Tier 2 (shorter tracks): ranks longest first so short 7-10s tracks are avoided whenever longer ones exist.
+    """
+    if track_dur <= 0.5:
+        return (3, 9999.0)
+
+    target = float(clip_dur) if clip_dur and clip_dur > 0.5 else 40.0
+    single_play_floor = target * 0.85
+    two_loop_floor = min(single_play_floor, max(19.0, target / 2.25))
+
+    if track_dur >= single_play_floor:
+        # Prefer tracks closest to the clip duration, with a slight edge for >= target (zero repeats)
+        loop_penalty = 0.0 if track_dur >= target else 3.0
+        return (0, abs(track_dur - target) + loop_penalty)
+
+    if track_dur >= two_loop_floor:
+        return (1, max(0.0, target - track_dur))
+
+    return (2, max(0.0, target - track_dur))
+
+
+def _select_best_track(
+    candidates: Sequence[Tuple[Path, float, int]],
+    clip_duration_seconds: Optional[float],
+    used_music_counts: Optional[Dict[str, int]] = None,
+) -> Optional[Tuple[Path, float]]:
+    """
+    Picks the best track from `(path, duration, folder_priority)` candidates:
+      1. Strongly avoids repeating tracks already used in the same project (`use_count` first)
+      2. Keeps primary category folder ahead of overflow folders
+      3. Picks the closest duration match (`_duration_fit_score`) with subtle tie-break jitter
+    """
+    if not candidates:
+        return None
+
+    counts = used_music_counts if used_music_counts is not None else {}
+
+    def _sort_key(item: Tuple[Path, float, int]) -> Tuple[int, int, int, float, float]:
+        path, dur, folder_prio = item
+        track_key = str(path.resolve())
+        use_count = counts.get(track_key, 0)
+        tier, dist = _duration_fit_score(dur, clip_duration_seconds)
+        # Round distance to 0.4s buckets so virtually identical durations vary slightly across projects
+        bucketed_dist = round(dist / 0.4) * 0.4
+        return (use_count, folder_prio, tier, bucketed_dist, random.random())
+
+    best_path, best_dur, _ = min(candidates, key=_sort_key)
+    if used_music_counts is not None:
+        key = str(best_path.resolve())
+        used_music_counts[key] = used_music_counts.get(key, 0) + 1
+    return best_path, best_dur
+
 
 def _list_supabase_music_folder(prefix: str) -> List[str]:
     """Lists audio filenames in Supabase Storage `music/{prefix}` with a 10-min cache."""
@@ -187,35 +355,17 @@ def _list_supabase_music_folder(prefix: str) -> List[str]:
         return []
 
 
-def _download_supabase_music_track(cat: str, cache_root: Path) -> Optional[Path]:
-    """
-    Picks a random curated track for `cat` from Supabase Storage bucket `music`
-    and caches it on local disk so Railway only downloads each MP3 once.
-    """
+def _download_single_supabase_track(remote_path: str, cache_root: Path) -> Optional[Path]:
+    local_dest = cache_root / "supabase_music" / remote_path
+    if local_dest.exists() and local_dest.stat().st_size > 0:
+        return local_dest
+
     settings = get_settings()
     if not settings.is_supabase_configured:
         return None
 
-    prefixes = list(SUPABASE_MUSIC_PREFIXES.get(cat, ("normal",)))
-    if "normal" not in prefixes:
-        prefixes.append("normal")
-
-    chosen_remote: Optional[str] = None
-    for prefix in prefixes:
-        tracks = _list_supabase_music_folder(prefix)
-        if tracks:
-            chosen_remote = random.choice(tracks)
-            break
-
-    if not chosen_remote:
-        return None
-
-    local_dest = cache_root / "supabase_music" / chosen_remote
-    if local_dest.exists() and local_dest.stat().st_size > 0:
-        return local_dest
-
     local_dest.parent.mkdir(parents=True, exist_ok=True)
-    url = f"{settings.supabase_url.rstrip('/')}/storage/v1/object/authenticated/music/{chosen_remote}"
+    url = f"{settings.supabase_url.rstrip('/')}/storage/v1/object/authenticated/music/{remote_path}"
     headers = {
         "Authorization": f"Bearer {settings.supabase_service_role_key}",
         "apikey": settings.supabase_service_role_key,
@@ -228,21 +378,86 @@ def _download_supabase_music_track(cat: str, cache_root: Path) -> Optional[Path]
             return local_dest
         logger.warning(
             "Failed downloading Supabase music/%s (HTTP %s)",
-            chosen_remote,
+            remote_path,
             resp.status_code,
         )
     except Exception as exc:
-        logger.warning("Failed downloading Supabase music/%s: %s", chosen_remote, exc)
+        logger.warning("Failed downloading Supabase music/%s: %s", remote_path, exc)
     return None
+
+
+def _download_supabase_music_track(
+    cat: str,
+    cache_root: Path,
+    *,
+    clip_duration_seconds: Optional[float] = None,
+    used_music_counts: Optional[Dict[str, int]] = None,
+) -> Optional[Tuple[Path, float]]:
+    """
+    Selects a duration-matched, non-repeating curated track for `cat` from Supabase
+    Storage bucket `music` and caches MP3s locally so cloud workers only download once.
+    """
+    settings = get_settings()
+    if not settings.is_supabase_configured:
+        return None
+
+    prefixes = list(SUPABASE_MUSIC_PREFIXES.get(cat, ("normal",)))
+    if "normal" not in prefixes:
+        prefixes.append("normal")
+
+    counts = used_music_counts if used_music_counts is not None else {}
+    downloaded_candidates: List[Tuple[Path, float, int]] = []
+
+    for prio_idx, prefix in enumerate(prefixes):
+        remote_tracks = _list_supabase_music_folder(prefix)
+        if not remote_tracks:
+            continue
+
+        # Check already-cached tracks first; also fetch up to 4 uncached unused tracks so
+        # duration matching works even on a cold cache without downloading the whole bucket at once.
+        cached_paths: List[Path] = []
+        uncached_remotes: List[str] = []
+        for rt in remote_tracks:
+            dest = cache_root / "supabase_music" / rt
+            if dest.exists() and dest.stat().st_size > 0:
+                cached_paths.append(dest)
+            else:
+                uncached_remotes.append(rt)
+
+        # Prioritize unused uncached tracks when warming the cache
+        random.shuffle(uncached_remotes)
+        unused_cached = [
+            p for p in cached_paths if counts.get(str(p.resolve()), 0) == 0
+        ]
+        fetch_quota = 4 if len(unused_cached) < 3 else 0
+        for rt in uncached_remotes[:fetch_quota]:
+            dl = _download_single_supabase_track(rt, cache_root)
+            if dl is not None:
+                cached_paths.append(dl)
+
+        for p, dur in _probe_tracks_with_durations(cached_paths):
+            downloaded_candidates.append((p, dur, prio_idx))
+
+        # Stop expanding to fallback prefixes once we have unused tracks in primary prefix
+        if any(counts.get(str(p.resolve()), 0) == 0 for p, _, _ in downloaded_candidates):
+            break
+
+    return _select_best_track(
+        downloaded_candidates,
+        clip_duration_seconds=clip_duration_seconds,
+        used_music_counts=used_music_counts,
+    )
 
 
 @dataclass
 class ClipAudioBundle:
     music_path: Optional[Path]
     music_volume: float
+    music_duration_seconds: Optional[float] = None
     voice_volume: float = 0.96
-    fade_in_seconds: float = 1.5
-    fade_out_seconds: float = 2.0
+    fade_in_seconds: float = 1.4
+    fade_out_seconds: float = 2.2
+    loop_fade_seconds: float = 0.70  # 0.70s fade-down + 0.70s fade-up = 1.40s (< 1.5s)
     hook_sfx_path: Optional[Path] = None
     hook_sfx_volume: float = 0.48
     transition_sfx_path: Optional[Path] = None
@@ -280,38 +495,70 @@ def _collect_tracks_in_dir(folder: Path) -> List[Path]:
     ]
 
 
-def _pick_category_music_track(cat: str, music_roots: Sequence[Path]) -> Optional[Path]:
+def _pick_category_music_track(
+    cat: str,
+    music_roots: Sequence[Path],
+    *,
+    clip_duration_seconds: Optional[float] = None,
+    used_music_counts: Optional[Dict[str, int]] = None,
+) -> Optional[Tuple[Path, float]]:
     """
-    Looks up curated tracks for `cat` across:
-      1. Category subfolders (e.g. `Music/Life lessons/hard life lesson/*.mp3`) -> picks a random track
-      2. Single-file category override (e.g. `worker/assets/audio/music/{cat}.mp3`)
+    Looks up curated tracks for `cat` and selects the best duration-matched track
+    while avoiding track repetition across clips in the same project:
+      1. Category subfolders (primary folder first, secondary folders as overflow)
+      2. Single-file category override (`worker/assets/audio/music/{cat}.mp3`)
       3. Fallback `normal/` folder or `default.mp3`
     """
     folder_candidates = CATEGORY_MUSIC_FOLDERS.get(cat, ("normal",))
+    seen_paths: set[str] = set()
+    collected: List[Tuple[Path, int]] = []
 
-    # 1. Multi-track category folder (random track per clip for fresh variety)
-    for rel_folder in folder_candidates:
+    # 1. Multi-track category folders (preserve folder priority order)
+    for folder_prio, rel_folder in enumerate(folder_candidates):
         for root in music_roots:
-            tracks = _collect_tracks_in_dir(root / rel_folder)
-            if tracks:
-                return random.choice(tracks)
+            for p in _collect_tracks_in_dir(root / rel_folder):
+                key = str(p.resolve())
+                if key not in seen_paths:
+                    seen_paths.add(key)
+                    collected.append((p, folder_prio))
 
     # 2. Single named file override (`{cat}.mp3`)
-    for root in music_roots:
-        single = _find_custom_asset(root, cat)
-        if single:
-            return single
+    if not collected:
+        for root in music_roots:
+            single = _find_custom_asset(root, cat)
+            if single:
+                key = str(single.resolve())
+                if key not in seen_paths:
+                    seen_paths.add(key)
+                    collected.append((single, 0))
 
-    # 3. Fallback to `normal/` folder or `default.mp3`
-    for root in music_roots:
-        normal_tracks = _collect_tracks_in_dir(root / "normal")
-        if normal_tracks:
-            return random.choice(normal_tracks)
-        default_track = _find_custom_asset(root, "default")
-        if default_track:
-            return default_track
+    # 3. Fallback to `normal/` folder or `default.mp3` if category folder had no tracks
+    if not collected:
+        for root in music_roots:
+            for p in _collect_tracks_in_dir(root / "normal"):
+                key = str(p.resolve())
+                if key not in seen_paths:
+                    seen_paths.add(key)
+                    collected.append((p, 1))
+            default_track = _find_custom_asset(root, "default")
+            if default_track:
+                key = str(default_track.resolve())
+                if key not in seen_paths:
+                    seen_paths.add(key)
+                    collected.append((default_track, 2))
 
-    return None
+    if not collected:
+        return None
+
+    probed = _probe_tracks_with_durations([p for p, _ in collected])
+    prio_lookup = {p: prio for p, prio in collected}
+    scored_candidates = [(p, dur, prio_lookup[p]) for p, dur in probed]
+
+    return _select_best_track(
+        scored_candidates,
+        clip_duration_seconds=clip_duration_seconds,
+        used_music_counts=used_music_counts,
+    )
 
 
 def _resolve_sfx_asset(
@@ -333,16 +580,20 @@ def _resolve_sfx_asset(
 def resolve_clip_audio_bundle(
     category: Optional[str],
     *,
+    clip_duration_seconds: Optional[float] = None,
     music_enabled: bool = True,
-    sfx_enabled: bool = True,
+    music_volume_percent: Optional[int] = None,
+    sfx_enabled: bool = False,
+    used_music_counts: Optional[Dict[str, int]] = None,
     cache_dir: Optional[Path] = None,
 ) -> ClipAudioBundle:
     """
-    Resolves full 5-stage cinematic audio bundle for a clip's category:
-      - Curated background music from `<repo>/Music/{category_folder}/` (10-20% bed)
-      - Stage 1 Hook Impact (`hook_boom` or `hook_pop`, 40-70%)
-      - Stage 3 Reveal Riser + Transition Whoosh (`transition_whoosh`, 25-50%)
-      - Stage 5 Ending Cinematic Impact (`ending_impact`, 40-70%)
+    Resolves duration-matched background music for a clip's category:
+      - Picks a curated track from `<repo>/Music/{category_folder}/` (or Supabase Storage)
+        whose duration best matches `clip_duration_seconds` (preferring ~matching or >=20s
+        tracks so repeats are minimized) while avoiding track reuse across the project.
+      - Uses smooth <1.5s fade-down / fade-up loop transitions instead of mid-clip whoosh SFX.
+      - Scales background music volume directly from the user's 0-100% slider.
     """
     cat = (category or "normal").strip().lower()
     if cat not in CATEGORY_AUDIO_PROFILES:
@@ -355,22 +606,47 @@ def resolve_clip_audio_bundle(
     sfx_roots = (repo_music_dir / "sfx", assets_root / "sfx")
     gen_dir = cache_dir or (assets_root / "_generated")
 
+    if music_volume_percent is not None:
+        clamped_pct = max(0, min(100, int(round(float(music_volume_percent)))))
+        resolved_music_volume = round(clamped_pct / 100.0, 3)
+    else:
+        resolved_music_volume = float(profile["music_volume"])
+
+    effective_music_enabled = bool(music_enabled and resolved_music_volume > 0.0)
+
     music_path: Optional[Path] = None
-    if music_enabled:
-        music_path = _pick_category_music_track(cat, (repo_music_dir, worker_music_dir))
-        if music_path is not None:
+    music_duration: Optional[float] = None
+    if effective_music_enabled:
+        picked_local = _pick_category_music_track(
+            cat,
+            (repo_music_dir, worker_music_dir),
+            clip_duration_seconds=clip_duration_seconds,
+            used_music_counts=used_music_counts,
+        )
+        if picked_local is not None:
+            music_path, music_duration = picked_local
             logger.info(
-                "Selected local custom music track for '%s': %s",
+                "Selected local music for '%s' (clip=%.1fs): %s (track=%.1fs)",
                 cat,
+                float(clip_duration_seconds or 0.0),
                 music_path.name,
+                music_duration,
             )
         else:
-            music_path = _download_supabase_music_track(cat, gen_dir)
-            if music_path is not None:
+            picked_cloud = _download_supabase_music_track(
+                cat,
+                gen_dir,
+                clip_duration_seconds=clip_duration_seconds,
+                used_music_counts=used_music_counts,
+            )
+            if picked_cloud is not None:
+                music_path, music_duration = picked_cloud
                 logger.info(
-                    "Selected cloud Supabase music track for '%s': %s",
+                    "Selected cloud music for '%s' (clip=%.1fs): %s (track=%.1fs)",
                     cat,
+                    float(clip_duration_seconds or 0.0),
                     music_path.name,
+                    music_duration,
                 )
             else:
                 fallback_wav = gen_dir / "music" / f"{cat}.wav"
@@ -378,8 +654,11 @@ def resolve_clip_audio_bundle(
                     logger.info("Synthesizing built-in copyright-free music bed for '%s'", cat)
                     synthesize_category_music_bed(cat, fallback_wav)
                 music_path = fallback_wav
+                music_duration = probe_audio_duration_seconds(fallback_wav)
 
     hook_sfx_path: Optional[Path] = None
+    # Mid-clip transition whoosh is intentionally disabled so music loops glide via
+    # smooth <1.5s fade-down / fade-up transitions instead of a whoosh sound.
     transition_sfx_path: Optional[Path] = None
     ending_sfx_path: Optional[Path] = None
 
@@ -398,19 +677,18 @@ def resolve_clip_audio_bundle(
                 "hook_boom", sfx_roots, gen_dir, synthesize_cinematic_boom_sfx
             )
 
-        transition_sfx_path = _resolve_sfx_asset(
-            "transition_whoosh", sfx_roots, gen_dir, synthesize_riser_whoosh_sfx
-        )
         ending_sfx_path = _resolve_sfx_asset(
             "ending_impact", sfx_roots, gen_dir, synthesize_ending_impact_sfx
         )
 
     return ClipAudioBundle(
         music_path=music_path,
-        music_volume=float(profile["music_volume"]),
+        music_volume=resolved_music_volume,
+        music_duration_seconds=music_duration,
         voice_volume=0.96,
-        fade_in_seconds=1.5,
-        fade_out_seconds=2.0,
+        fade_in_seconds=1.4,
+        fade_out_seconds=2.2,
+        loop_fade_seconds=0.70,
         hook_sfx_path=hook_sfx_path,
         hook_sfx_volume=float(profile["hook_impact_volume"]),
         transition_sfx_path=transition_sfx_path,

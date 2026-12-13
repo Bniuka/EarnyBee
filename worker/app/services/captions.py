@@ -142,6 +142,39 @@ _KINETIC_STOPWORDS = frozenset({
 _KINETIC_RED_COLOR = "&H002626E8"   # Editorial crimson red (BGR: 26 26 E8 -> #E82626)
 _KINETIC_GOLD_COLOR = "&H0038B8F5"  # Warm editorial gold (BGR: 38 B8 F5 -> #F5B838)
 
+ALLOWED_CAPTION_POSITIONS = ("bottom", "middle", "top")
+
+
+def resolve_caption_style_and_position(
+    caption_style: Optional[str] = "default",
+    caption_position: Optional[str] = None,
+) -> Tuple[str, str]:
+    """
+    Normalizes `(caption_style, caption_position)` where `caption_position` is one of
+    `'bottom'` (bottom-center), `'middle'` (middle-center), or `'top'` (top-center).
+    Also supports fallback `<style>@<position>` tokens if the DB column hasn't migrated yet.
+    """
+    raw_style = str(caption_style or "default").strip()
+    embedded_pos: Optional[str] = None
+    if "@" in raw_style:
+        style_part, pos_part = raw_style.split("@", 1)
+        raw_style = style_part.strip() or "default"
+        candidate = pos_part.strip().lower()
+        if candidate in ALLOWED_CAPTION_POSITIONS:
+            embedded_pos = candidate
+
+    resolved_style = raw_style if raw_style in CAPTION_PRESETS else "default"
+
+    explicit_pos = str(caption_position or "").strip().lower()
+    if explicit_pos in ALLOWED_CAPTION_POSITIONS:
+        resolved_pos = explicit_pos
+    elif embedded_pos in ALLOWED_CAPTION_POSITIONS:
+        resolved_pos = embedded_pos
+    else:
+        resolved_pos = "bottom"
+
+    return resolved_style, resolved_pos
+
 
 def _format_ass_time(seconds: float) -> str:
     s = max(0.0, seconds)
@@ -431,6 +464,9 @@ def _build_kinetic_editorial_events(
     play_res_x: int,
     play_res_y: int,
     scale: float,
+    caption_position: str = "bottom",
+    banner_end_time: float = 0.0,
+    banner_bottom_y: int = 0,
 ) -> List[str]:
     """
     Builds multi-layer After Effects-style kinetic typography lockups:
@@ -438,6 +474,7 @@ def _build_kinetic_editorial_events(
       - Extreme weight/scale contrast (regular small lines stacked tightly against giant bold hero words)
       - Progressive row reveals synced to speech with Gaussian blur-to-sharp & ease-out glide
       - Selective editorial Crimson Red (tension) and Warm Gold (emphasis) hero accents
+      - Supports centered vertical placement: 'top', 'middle', or 'bottom'
     """
     groups = _group_kinetic_phrases(words)
     if not groups:
@@ -445,7 +482,12 @@ def _build_kinetic_editorial_events(
 
     events: List[str] = []
     cx = play_res_x // 2
-    center_y = int(round(play_res_y * 0.72))
+    if caption_position == "top":
+        base_center_y = int(round(play_res_y * 0.22))
+    elif caption_position == "middle":
+        base_center_y = int(round(play_res_y * 0.50))
+    else:
+        base_center_y = int(round(play_res_y * 0.72))
     max_w = play_res_x * 0.84
 
     hero_solo_fs = max(40, int(round(140 * scale)))
@@ -511,7 +553,17 @@ def _build_kinetic_editorial_events(
             row_specs.append((role, r_words, rel_pos, safe_txt, fs, vis_h))
 
         total_h = sum(spec[5] for spec in row_specs) + row_gap * max(0, len(row_specs) - 1)
-        cursor_y = center_y - (total_h / 2.0)
+        phrase_center_y = base_center_y
+        if (
+            caption_position == "top"
+            and banner_end_time > 0.0
+            and banner_bottom_y > 0
+            and group[0].start < banner_end_time + 0.05
+        ):
+            min_safe_center = int(round(banner_bottom_y + (total_h / 2.0) + 28 * scale))
+            phrase_center_y = max(phrase_center_y, min_safe_center)
+        min_top_y = max(48, int(round(90 * scale)))
+        cursor_y = max(float(min_top_y), phrase_center_y - (total_h / 2.0))
 
         # Phrase end clamped before the next phrase starts so stacks never visually collide
         last_row_start = row_specs[-1][1][0].start
@@ -585,11 +637,15 @@ def _build_narrator_caption_events(
     play_res_x: int,
     play_res_y: int,
     scale: float,
+    caption_position: str = "bottom",
+    has_top_banner: bool = False,
+    banner_bottom_y: int = 0,
 ) -> List[str]:
     """
     Builds viral short-form AI Narrator intro captions:
       - Bright yellow/gold `Narrator:` speaker tag stacked cleanly above
       - Crisp bold white 1-2 word pop phrases synced word-for-word to the AI voiceover.
+      - Horizontally centered at the user's chosen vertical zone (`top`, `middle`, or `bottom`).
     """
     timed: List[TimedWord] = []
     for raw_text, w_start, w_end in narrator_words:
@@ -613,8 +669,19 @@ def _build_narrator_caption_events(
     )
 
     cx = play_res_x // 2
-    label_y = int(round(play_res_y * 0.535))
-    text_y = int(round(play_res_y * 0.588))
+    row_offset = max(42, int(round(102 * scale)))
+    if caption_position == "top":
+        if has_top_banner and banner_bottom_y > 0:
+            label_y = max(int(round(play_res_y * 0.255)), banner_bottom_y + int(round(36 * scale)))
+        else:
+            label_y = int(round(play_res_y * 0.165))
+        text_y = label_y + row_offset
+    elif caption_position == "middle":
+        label_y = int(round(play_res_y * 0.472))
+        text_y = int(round(play_res_y * 0.525))
+    else:
+        label_y = int(round(play_res_y * 0.715))
+        text_y = int(round(play_res_y * 0.768))
     base_fs = max(28, int(round(68 * scale)))
     small_fs = max(24, int(round(56 * scale)))
 
@@ -650,6 +717,7 @@ def generate_animated_ass_subtitles(
     clip_end: float,
     output_path: Path,
     caption_style: str = "default",
+    caption_position: Optional[str] = None,
     play_res_x: int = 1080,
     play_res_y: int = 1920,
     hook_title: Optional[str] = None,
@@ -665,9 +733,13 @@ def generate_animated_ass_subtitles(
       2. Optional animated Top Hook Title Pop-Up Banner + Category Badge (0.05s - 3.2s).
       3. Optional deep-male AI Narrator intro captions (`Narrator:` + synced phrases) while
          preventing overlap with the original speaker's captions during the narrator window.
-      4. Curated viral & kinetic word-by-word animation presets.
+      4. Curated viral & kinetic word-by-word animation presets positioned at Top Center (`top`),
+         Middle Center (`middle`), or Bottom Center (`bottom`).
     """
-    preset = CAPTION_PRESETS.get(caption_style or "default", CAPTION_PRESETS["default"])
+    resolved_style, resolved_position = resolve_caption_style_and_position(
+        caption_style, caption_position
+    )
+    preset = CAPTION_PRESETS.get(resolved_style, CAPTION_PRESETS["default"])
     clip_dur = max(0.5, clip_end - clip_start)
 
     has_narrator = bool(narrator_words)
@@ -711,6 +783,16 @@ def generate_animated_ass_subtitles(
     margin_v = max(120, int(round(preset.margin_v_1080 * scale)))
     margin_lr = max(48, int(round(play_res_x * 0.085)))  # 8.5% safe margin each side
 
+    if resolved_position == "top":
+        default_alignment = 8  # Top-Center
+        default_margin_v = max(95, int(round(260 * scale)))
+    elif resolved_position == "middle":
+        default_alignment = 5  # Middle-Center
+        default_margin_v = 0
+    else:
+        default_alignment = 2  # Bottom-Center
+        default_margin_v = margin_v
+
     kinetic_hero_fs = max(34, int(round(112 * scale)))
     kinetic_sub_fs = max(20, int(round(48 * scale)))
     kinetic_outline = round(max(0.5, 0.8 * scale), 1)
@@ -747,7 +829,7 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{preset.font_name},{font_size},{preset.base_color},{preset.highlight_color},{preset.outline_color},{preset.back_color},-1,{italic_flag},0,0,100,100,0,0,{preset.border_style},{outline},{shadow},2,{margin_lr},{margin_lr},{margin_v},1
+Style: Default,{preset.font_name},{font_size},{preset.base_color},{preset.highlight_color},{preset.outline_color},{preset.back_color},-1,{italic_flag},0,0,100,100,0,0,{preset.border_style},{outline},{shadow},{default_alignment},{margin_lr},{margin_lr},{default_margin_v},1
 Style: KineticHero,{preset.font_name},{kinetic_hero_fs},&H00FFFFFF,&H0038B8F5,&H96000000,&H78000000,-1,0,0,0,100,100,0,0,1,{kinetic_outline},{kinetic_shadow},5,{margin_lr},{margin_lr},0,1
 Style: KineticSub,{preset.font_name},{kinetic_sub_fs},&H00F4F4F4,&H00FFFFFF,&H96000000,&H78000000,0,0,0,0,100,100,0,0,1,{kinetic_outline},{kinetic_shadow},5,{margin_lr},{margin_lr},0,1
 Style: NarratorLabel,DejaVu Sans,{narrator_label_fs},&H0000D7FF,&H0000D7FF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,1,{narrator_label_outline},{narrator_shadow},5,{margin_lr},{margin_lr},0,1
@@ -760,6 +842,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
 
     dialogue_lines: List[str] = []
+    active_banner_end = 0.0
+    active_banner_bottom_y = 0
 
     # 1. Animated Top Hook Title Pop-Up Banner (first ~3.2s, or synced with narrator end if both enabled)
     if hook_banner_enabled and hook_title and hook_title.strip():
@@ -770,6 +854,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             _escape_ass_text(hook_title.strip().upper()),
             max_chars_per_line=26,
             max_lines=3,
+        )
+        banner_line_count = wrapped_title.count(r"\N") + 1
+        active_banner_end = banner_end
+        active_banner_bottom_y = hook_margin_v + int(
+            round((banner_line_count * 56 + 24) * scale)
         )
         pop_anim = r"\fad(100,260)\fscx86\fscy86\t(0,130,\fscx104\fscy104)\t(130,210,\fscx100\fscy100)"
 
@@ -789,10 +878,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 play_res_x=play_res_x,
                 play_res_y=play_res_y,
                 scale=scale,
+                caption_position=resolved_position,
+                has_top_banner=active_banner_end > 0.0,
+                banner_bottom_y=active_banner_bottom_y,
             )
         )
 
-    # 2. Animated captions
+    # 3. Animated captions (centered at top, middle, or bottom)
     if preset.animation == "kinetic_editorial":
         dialogue_lines.extend(
             _build_kinetic_editorial_events(
@@ -800,6 +892,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 play_res_x=play_res_x,
                 play_res_y=play_res_y,
                 scale=scale,
+                caption_position=resolved_position,
+                banner_end_time=active_banner_end,
+                banner_bottom_y=active_banner_bottom_y,
             )
         )
     else:
@@ -830,9 +925,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     else:
                         rendered_tokens.append(safe_txt)
 
+                ev_margin_v = 0
+                if (
+                    resolved_position == "top"
+                    and active_banner_end > 0.0
+                    and active_banner_bottom_y > 0
+                    and ev_start < active_banner_end + 0.05
+                ):
+                    ev_margin_v = max(
+                        default_margin_v,
+                        active_banner_bottom_y + int(round(18 * scale)),
+                    )
+
                 line_text = f"{entry_prefix}{line_scale_tag}" + " ".join(rendered_tokens)
                 dialogue_lines.append(
-                    f"Dialogue: 0,{_format_ass_time(ev_start)},{_format_ass_time(ev_end)},Default,,0,0,0,,{line_text}"
+                    f"Dialogue: 0,{_format_ass_time(ev_start)},{_format_ass_time(ev_end)},Default,,0,0,{ev_margin_v},,{line_text}"
                 )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)

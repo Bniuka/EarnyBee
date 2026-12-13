@@ -64,9 +64,7 @@ export async function GET(
   const [{ data: project }, { data: clips }] = await Promise.all([
     supabase
       .from("projects")
-      .select(
-        "id, title, source_type, source_url, thumbnail_url, channel_name, duration_seconds, language, caption_style, music_enabled, hook_banner_enabled, hook_voiceover_enabled"
-      )
+      .select("*")
       .eq("id", job.project_id)
       .eq("user_id", user.id)
       .single(),

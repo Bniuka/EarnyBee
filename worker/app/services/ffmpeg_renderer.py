@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.config import Settings
-from app.services.audio_assets import ClipAudioBundle
+from app.services.audio_assets import ClipAudioBundle, probe_audio_duration_seconds
 from app.services.reframe import ReframePlan
 
 logger = logging.getLogger(__name__)
@@ -128,6 +128,127 @@ Dialogue: 9,0:00:00.00,{end_ts},Watermark,,0,0,0,,{safe_text}
     return output_path
 
 
+def _build_smooth_music_filter_chain(
+    *,
+    music_idx: int,
+    duration: float,
+    music_vol: float,
+    track_duration: Optional[float],
+    fade_in_dur: float,
+    fade_out_dur: float,
+    loop_fade_dur: float,
+) -> tuple[bool, list[str]]:
+    """
+    Builds the FFmpeg filter graph producing `[music_bed]`:
+      - If the track covers the clip duration: single uninterrupted play with
+        smooth opening fade-in and silky cosine (`qsin`) ending fade-out.
+      - If the track is shorter than the clip and must repeat: joins trimmed
+        cycles where every repeat boundary smoothly fades DOWN (`<= 0.70s`)
+        and smoothly fades UP (`<= 0.70s`) — total transition `<= 1.40s` (< 1.5s),
+        never abrupt and with zero whoosh sound — followed by a smooth ending fade-out.
+    Returns `(use_stream_loop, filter_parts)`.
+    """
+    eff_fade_in = min(fade_in_dur, max(0.35, duration * 0.12))
+    eff_fade_out = min(fade_out_dur, max(0.60, duration * 0.18))
+    # Cap each side of the repeat fade so fade-down + fade-up stays strictly under 1.5s (1.40s)
+    half_loop_fade = max(0.25, min(0.70, float(loop_fade_dur)))
+
+    # Fallback if track duration could not be probed
+    if not track_duration or track_duration <= 1.2:
+        fade_out_start = max(eff_fade_in + 0.2, duration - eff_fade_out)
+        return (
+            True,
+            [
+                f"[{music_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+                f"atrim=0:{duration:.3f},asetpts=PTS-STARTPTS,"
+                f"volume={music_vol:.3f},"
+                f"afade=t=in:st=0:d={eff_fade_in:.3f}:curve=qsin,"
+                f"afade=t=out:st={fade_out_start:.3f}:d={eff_fade_out:.3f}:curve=qsin[music_bed]"
+            ],
+        )
+
+    # Trim a tiny 80ms safety margin off the end of compressed MP3s so `afade=t=out`
+    # always hits exact zero amplitude before EOF/padding.
+    safe_cycle_dur = max(1.0, track_duration - 0.08) if track_duration > 2.0 else track_duration
+
+    # Plan segment durations for the full clip
+    seg_durs: list[float] = []
+    remaining = duration
+    while remaining > 0.001:
+        if remaining <= safe_cycle_dur:
+            # Skip starting a tiny <1.8s restart right before the clip ends;
+            # let the previous cycle finish with its smooth ending fade-out instead.
+            if seg_durs and remaining < 1.8:
+                break
+            seg_durs.append(remaining)
+            break
+        seg_durs.append(safe_cycle_dur)
+        remaining -= safe_cycle_dur
+
+    if not seg_durs:
+        seg_durs = [min(duration, safe_cycle_dur)]
+
+    n_segs = len(seg_durs)
+
+    if n_segs == 1:
+        seg_d = seg_durs[0]
+        s_in = min(eff_fade_in, seg_d * 0.30)
+        s_out = min(eff_fade_out, max(0.35, seg_d - s_in - 0.05))
+        s_out_start = max(0.0, seg_d - s_out)
+        pad_tail = (
+            f",apad=whole_dur={duration:.3f},atrim=0:{duration:.3f},asetpts=PTS-STARTPTS"
+            if seg_d < duration - 0.02
+            else ""
+        )
+        return (
+            False,
+            [
+                f"[{music_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+                f"atrim=0:{seg_d:.3f},asetpts=PTS-STARTPTS,"
+                f"volume={music_vol:.3f},"
+                f"afade=t=in:st=0:d={s_in:.3f}:curve=qsin,"
+                f"afade=t=out:st={s_out_start:.3f}:d={s_out:.3f}:curve=qsin"
+                f"{pad_tail}[music_bed]"
+            ],
+        )
+
+    # Multi-segment smooth loop: fade-down (0.70s) + fade-up (0.70s) = 1.40s (< 1.5s) at every repeat seam
+    parts: list[str] = []
+    split_labels = "".join(f"[ms{i}]" for i in range(n_segs))
+    parts.append(
+        f"[{music_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+        f"volume={music_vol:.3f},asplit={n_segs}{split_labels}"
+    )
+
+    faded_labels: list[str] = []
+    for i, seg_d in enumerate(seg_durs):
+        is_first = i == 0
+        is_last = i == n_segs - 1
+        s_in = eff_fade_in if is_first else half_loop_fade
+        s_out = eff_fade_out if is_last else half_loop_fade
+
+        max_fades = max(0.20, seg_d - 0.05)
+        if s_in + s_out > max_fades:
+            scale_ratio = max_fades / max(0.01, s_in + s_out)
+            s_in = max(0.10, s_in * scale_ratio)
+            s_out = max(0.10, s_out * scale_ratio)
+        s_out_start = max(0.0, seg_d - s_out)
+
+        out_lbl = f"[mf{i}]"
+        faded_labels.append(out_lbl)
+        parts.append(
+            f"[ms{i}]atrim=0:{seg_d:.3f},asetpts=PTS-STARTPTS,"
+            f"afade=t=in:st=0:d={s_in:.3f}:curve=qsin,"
+            f"afade=t=out:st={s_out_start:.3f}:d={s_out:.3f}:curve=qsin{out_lbl}"
+        )
+
+    parts.append(
+        f"{''.join(faded_labels)}concat=n={n_segs}:v=0:a=1,"
+        f"apad=whole_dur={duration:.3f},atrim=0:{duration:.3f},asetpts=PTS-STARTPTS[music_bed]"
+    )
+    return (False, parts)
+
+
 def render_vertical_clip(
     source_video: Path,
     start_time: float,
@@ -230,10 +351,26 @@ def render_vertical_clip(
     ending_sfx_idx: Optional[int] = None
     narrator_idx: Optional[int] = None
 
+    music_filter_parts: list[str] = []
     if has_music and audio_bundle and audio_bundle.music_path:
         music_idx = next_input_idx
         next_input_idx += 1
-        cmd += ["-stream_loop", "-1", "-i", str(audio_bundle.music_path)]
+        track_dur = audio_bundle.music_duration_seconds
+        if not track_dur or track_dur <= 0.0:
+            track_dur = probe_audio_duration_seconds(audio_bundle.music_path)
+        use_stream_loop, music_filter_parts = _build_smooth_music_filter_chain(
+            music_idx=music_idx,
+            duration=duration,
+            music_vol=audio_bundle.music_volume,
+            track_duration=track_dur,
+            fade_in_dur=audio_bundle.fade_in_seconds,
+            fade_out_dur=audio_bundle.fade_out_seconds,
+            loop_fade_dur=audio_bundle.loop_fade_seconds,
+        )
+        if use_stream_loop:
+            cmd += ["-stream_loop", "-1", "-i", str(audio_bundle.music_path)]
+        else:
+            cmd += ["-i", str(audio_bundle.music_path)]
 
     if has_hook_sfx and audio_bundle and audio_bundle.hook_sfx_path:
         hook_sfx_idx = next_input_idx
@@ -308,24 +445,7 @@ def render_vertical_clip(
 
     if music_idx is not None:
         fc_parts.append("[speech_bus]asplit=2[voice_mix][voice_sc]")
-        fade_in_dur = min(
-            audio_bundle.fade_in_seconds if audio_bundle else 1.5,
-            max(0.4, duration * 0.12),
-        )
-        fade_out_dur = min(
-            audio_bundle.fade_out_seconds if audio_bundle else 2.0,
-            max(0.6, duration * 0.18),
-        )
-        fade_out_start = max(fade_in_dur + 0.2, duration - fade_out_dur)
-        music_vol = audio_bundle.music_volume if audio_bundle else 0.15
-
-        fc_parts.append(
-            f"[{music_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-            f"atrim=0:{duration:.3f},asetpts=PTS-STARTPTS,"
-            f"volume={music_vol:.3f},"
-            f"afade=t=in:st=0:d={fade_in_dur:.2f},"
-            f"afade=t=out:st={fade_out_start:.3f}:d={fade_out_dur:.2f}[music_bed]"
-        )
+        fc_parts.extend(music_filter_parts)
         # Sidechain-duck background music smoothly whenever narrator or speaker talks
         fc_parts.append(
             "[music_bed][voice_sc]sidechaincompress=threshold=0.025:ratio=3.5:attack=25:release=350[music_ducked]"

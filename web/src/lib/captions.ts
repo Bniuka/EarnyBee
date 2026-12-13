@@ -1,0 +1,113 @@
+export const CAPTION_STYLE_IDS = [
+  "default",
+  "bold_yellow",
+  "word_by_word",
+  "kinetic_editorial",
+] as const;
+
+export type CaptionStylePreset = (typeof CAPTION_STYLE_IDS)[number];
+
+export const CAPTION_POSITIONS = ["bottom", "middle", "top"] as const;
+
+export type CaptionPosition = (typeof CAPTION_POSITIONS)[number];
+
+export const CAPTION_POSITION_OPTIONS: ReadonlyArray<{
+  id: CaptionPosition;
+  label: string;
+  shortLabel: string;
+  hint: string;
+}> = [
+  {
+    id: "top",
+    label: "Top Center",
+    shortLabel: "Top",
+    hint: "Upper center of the 9:16 frame",
+  },
+  {
+    id: "middle",
+    label: "Middle Center",
+    shortLabel: "Middle",
+    hint: "Dead center of the 9:16 frame",
+  },
+  {
+    id: "bottom",
+    label: "Bottom Center",
+    shortLabel: "Bottom",
+    hint: "Classic lower-third center",
+  },
+];
+
+export function isCaptionStylePreset(val: unknown): val is CaptionStylePreset {
+  return (
+    typeof val === "string" &&
+    (CAPTION_STYLE_IDS as readonly string[]).includes(val)
+  );
+}
+
+export function isCaptionPosition(val: unknown): val is CaptionPosition {
+  return (
+    typeof val === "string" &&
+    (CAPTION_POSITIONS as readonly string[]).includes(val)
+  );
+}
+
+/**
+ * Parses `caption_style` and `caption_position`, supporting both the dedicated
+ * `caption_position` DB column and fallback `<style>@<position>` tokens.
+ */
+export function parseCaptionStyleAndPosition(
+  rawStyle?: string | null,
+  rawPosition?: string | null
+): { style: CaptionStylePreset; position: CaptionPosition } {
+  let cleanStyleRaw = (rawStyle ?? "").trim();
+  let embeddedPos: CaptionPosition | null = null;
+
+  if (cleanStyleRaw.includes("@")) {
+    const [stylePart, posPart] = cleanStyleRaw.split("@", 2);
+    cleanStyleRaw = (stylePart ?? "").trim();
+    const candidatePos = (posPart ?? "").trim().toLowerCase();
+    if (isCaptionPosition(candidatePos)) {
+      embeddedPos = candidatePos;
+    }
+  }
+
+  const style: CaptionStylePreset = isCaptionStylePreset(cleanStyleRaw)
+    ? cleanStyleRaw
+    : "default";
+
+  const normalizedPos = (rawPosition ?? "").trim().toLowerCase();
+  const position: CaptionPosition = isCaptionPosition(normalizedPos)
+    ? normalizedPos
+    : (embeddedPos ?? "bottom");
+
+  return { style, position };
+}
+
+/**
+ * Fallback encoding when writing to a database where the `caption_position`
+ * migration has not yet been applied.
+ */
+export function encodeCaptionStyleWithPosition(
+  style: CaptionStylePreset,
+  position: CaptionPosition
+): string {
+  return position === "bottom" ? style : `${style}@${position}`;
+}
+
+export const DEFAULT_MUSIC_VOLUME = 50;
+
+export function isMissingCaptionPositionColumnError(
+  err: { message?: string | null; details?: string | null } | null | undefined
+): boolean {
+  if (!err) return false;
+  const combined = `${err.message ?? ""} ${err.details ?? ""}`.toLowerCase();
+  return combined.includes("caption_position");
+}
+
+export function isMissingMusicVolumeColumnError(
+  err: { message?: string | null; details?: string | null } | null | undefined
+): boolean {
+  if (!err) return false;
+  const combined = `${err.message ?? ""} ${err.details ?? ""}`.toLowerCase();
+  return combined.includes("music_volume");
+}

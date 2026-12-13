@@ -1,5 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import {
+  CAPTION_POSITIONS,
+  CAPTION_STYLE_IDS,
+  encodeCaptionStyleWithPosition,
+  isMissingCaptionPositionColumnError,
+  parseCaptionStyleAndPosition,
+} from "@/lib/captions";
 import { evaluateFreeRerenderEligibility } from "@/lib/credits/service";
 import { CLIP_STYLES } from "@/lib/pricing";
 import {
@@ -11,9 +18,8 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const rerenderSchema = z.object({
-  caption_style: z
-    .enum(["default", "bold_yellow", "word_by_word", "kinetic_editorial"])
-    .optional(),
+  caption_style: z.enum(CAPTION_STYLE_IDS).optional(),
+  caption_position: z.enum(CAPTION_POSITIONS).optional(),
   clip_style: z.enum(CLIP_STYLES).optional(),
   hook_title: z.string().trim().min(1).max(160).optional(),
   /** Optional echo to enforce Step 8 rule: start_time & end_time must NOT change. */
@@ -89,9 +95,7 @@ export async function POST(
 
   const { data: clip, error: clipErr } = await supabase
     .from("clips")
-    .select(
-      "id, job_id, user_id, start_time, end_time, caption_style, clip_style, hook_title, exported_at, free_rerender_until, credit_status"
-    )
+    .select("*")
     .eq("id", clipId)
     .eq("user_id", user.id)
     .single();
@@ -123,19 +127,42 @@ export async function POST(
     );
   }
 
-  // Update caption/style fields and re-queue clip without charging extra credits
-  await adminSupabase
+  const existingCaption = parseCaptionStyleAndPosition(
+    clip.caption_style,
+    (clip as { caption_position?: string | null }).caption_position
+  );
+  const nextStyle = parsed.data.caption_style ?? existingCaption.style;
+  const nextPosition = parsed.data.caption_position ?? existingCaption.position;
+
+  const baseRerenderUpdate = {
+    clip_style: parsed.data.clip_style ?? clip.clip_style,
+    hook_title: parsed.data.hook_title ?? clip.hook_title,
+    selected_for_export: true,
+    export_credits: 0.0,
+    status: "queued" as const,
+  };
+
+  // Update caption/style/position fields and re-queue clip without charging extra credits
+  const { error: clipUpdateErr } = await adminSupabase
     .from("clips")
     .update({
-      caption_style: parsed.data.caption_style ?? clip.caption_style,
-      clip_style: parsed.data.clip_style ?? clip.clip_style,
-      hook_title: parsed.data.hook_title ?? clip.hook_title,
-      selected_for_export: true,
-      export_credits: 0.0,
-      status: "queued",
+      ...baseRerenderUpdate,
+      caption_style: nextStyle,
+      caption_position: nextPosition,
     })
     .eq("id", clipId)
     .eq("user_id", user.id);
+
+  if (isMissingCaptionPositionColumnError(clipUpdateErr)) {
+    await adminSupabase
+      .from("clips")
+      .update({
+        ...baseRerenderUpdate,
+        caption_style: encodeCaptionStyleWithPosition(nextStyle, nextPosition),
+      })
+      .eq("id", clipId)
+      .eq("user_id", user.id);
+  }
 
   await adminSupabase
     .from("jobs")

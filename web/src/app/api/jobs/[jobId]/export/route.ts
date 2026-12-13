@@ -3,6 +3,14 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { checkConcurrentFreeJobCap } from "@/lib/abuse/protection";
 import {
+  CAPTION_POSITIONS,
+  CAPTION_STYLE_IDS,
+  encodeCaptionStyleWithPosition,
+  isMissingCaptionPositionColumnError,
+  isMissingMusicVolumeColumnError,
+  parseCaptionStyleAndPosition,
+} from "@/lib/captions";
+import {
   allocateClipExportCredits,
   getUserCreditBalance,
   reserveCredits,
@@ -26,9 +34,10 @@ const exportRequestSchema = z.object({
   clip_ids: z.array(z.string().uuid()).min(1, "Select at least one clip to export."),
   clip_style: z.enum(CLIP_STYLES).optional(),
   resolution: z.enum(CLIP_RESOLUTIONS).optional(),
-  caption_style: z
-    .enum(["default", "bold_yellow", "word_by_word", "kinetic_editorial"])
-    .optional(),
+  caption_style: z.enum(CAPTION_STYLE_IDS).optional(),
+  caption_position: z.enum(CAPTION_POSITIONS).optional(),
+  music_enabled: z.boolean().optional(),
+  music_volume: z.number().int().min(0).max(100).optional(),
   hook_banner_enabled: z.boolean().optional(),
   hook_voiceover_enabled: z.boolean().optional(),
 });
@@ -127,7 +136,7 @@ export async function POST(
   // 2. Verify every selected clip belongs to this user & job
   const { data: matchingClips, error: clipsErr } = await supabase
     .from("clips")
-    .select("id, status, credit_status, start_time, end_time")
+    .select("*")
     .eq("job_id", jobId)
     .eq("user_id", user.id)
     .in("id", uniqueClipIds);
@@ -270,47 +279,123 @@ export async function POST(
     breakdown.clipsTotal
   );
 
+  const clipMap = new Map(clipsToCharge.map((c) => [c.id as string, c]));
+
   await Promise.all(
-    allocations.map((alloc) =>
-      adminSupabase
+    allocations.map(async (alloc) => {
+      const existingClip = clipMap.get(alloc.clipId);
+      const parsedExisting = parseCaptionStyleAndPosition(
+        existingClip?.caption_style,
+        existingClip?.caption_position
+      );
+      const nextStyle = parsed.data.caption_style ?? parsedExisting.style;
+      const nextPosition =
+        parsed.data.caption_position ?? parsedExisting.position;
+
+      const baseClipUpdate = {
+        selected_for_export: true,
+        export_credits: alloc.credits,
+        credit_status: "reserved" as const,
+        clip_style: effectiveStyle,
+        resolution: effectiveResolution,
+        watermarked: isWatermarked,
+        status: "queued" as const,
+      };
+
+      const { error: updateErr } = await adminSupabase
         .from("clips")
         .update({
-          selected_for_export: true,
-          export_credits: alloc.credits,
-          credit_status: "reserved",
-          clip_style: effectiveStyle,
-          resolution: effectiveResolution,
-          watermarked: isWatermarked,
-          ...(parsed.data.caption_style
-            ? { caption_style: parsed.data.caption_style }
-            : {}),
-          status: "queued",
+          ...baseClipUpdate,
+          caption_style: nextStyle,
+          caption_position: nextPosition,
         })
         .eq("id", alloc.clipId)
-        .eq("job_id", jobId)
-    )
+        .eq("job_id", jobId);
+
+      if (isMissingCaptionPositionColumnError(updateErr)) {
+        await adminSupabase
+          .from("clips")
+          .update({
+            ...baseClipUpdate,
+            caption_style: encodeCaptionStyleWithPosition(
+              nextStyle,
+              nextPosition
+            ),
+          })
+          .eq("id", alloc.clipId)
+          .eq("job_id", jobId);
+      }
+    })
   );
 
-  // Persist optional intro hook preferences onto the parent project before worker render
+  // Persist optional intro hook, music & caption preferences onto the parent project before worker render
   if (
     parsed.data.hook_banner_enabled !== undefined ||
-    parsed.data.hook_voiceover_enabled !== undefined
+    parsed.data.hook_voiceover_enabled !== undefined ||
+    parsed.data.music_enabled !== undefined ||
+    parsed.data.music_volume !== undefined ||
+    parsed.data.caption_style !== undefined ||
+    parsed.data.caption_position !== undefined
   ) {
-    const hookUpdate: Record<string, boolean> = {};
+    const baseProjUpdate: Record<string, unknown> = {};
     if (parsed.data.hook_banner_enabled !== undefined) {
-      hookUpdate.hook_banner_enabled =
+      baseProjUpdate.hook_banner_enabled =
         effectiveStyle === "premium" ? parsed.data.hook_banner_enabled : false;
     }
     if (parsed.data.hook_voiceover_enabled !== undefined) {
-      hookUpdate.hook_voiceover_enabled =
+      baseProjUpdate.hook_voiceover_enabled =
         effectiveStyle === "premium" ? parsed.data.hook_voiceover_enabled : false;
     }
-    if (Object.keys(hookUpdate).length > 0) {
-      await adminSupabase
-        .from("projects")
-        .update(hookUpdate)
-        .eq("id", job.project_id)
-        .eq("user_id", user.id);
+    if (parsed.data.music_enabled !== undefined) {
+      baseProjUpdate.music_enabled =
+        effectiveStyle === "premium" ? parsed.data.music_enabled : false;
+    }
+    if (parsed.data.caption_style !== undefined) {
+      baseProjUpdate.caption_style = parsed.data.caption_style;
+    }
+
+    const { error: projUpdErr } = await adminSupabase
+      .from("projects")
+      .update({
+        ...baseProjUpdate,
+        ...(parsed.data.caption_position !== undefined
+          ? { caption_position: parsed.data.caption_position }
+          : {}),
+        ...(parsed.data.music_volume !== undefined
+          ? { music_volume: parsed.data.music_volume }
+          : {}),
+      })
+      .eq("id", job.project_id)
+      .eq("user_id", user.id);
+
+    if (
+      isMissingCaptionPositionColumnError(projUpdErr) ||
+      isMissingMusicVolumeColumnError(projUpdErr)
+    ) {
+      const missingPos = isMissingCaptionPositionColumnError(projUpdErr);
+      const missingVol = isMissingMusicVolumeColumnError(projUpdErr);
+      const fallbackUpdate: Record<string, unknown> = {
+        ...baseProjUpdate,
+        ...(!missingPos && parsed.data.caption_position !== undefined
+          ? { caption_position: parsed.data.caption_position }
+          : {}),
+        ...(!missingVol && parsed.data.music_volume !== undefined
+          ? { music_volume: parsed.data.music_volume }
+          : {}),
+      };
+      if (missingPos && parsed.data.caption_position !== undefined) {
+        fallbackUpdate.caption_style = encodeCaptionStyleWithPosition(
+          parsed.data.caption_style ?? "default",
+          parsed.data.caption_position
+        );
+      }
+      if (Object.keys(fallbackUpdate).length > 0) {
+        await adminSupabase
+          .from("projects")
+          .update(fallbackUpdate)
+          .eq("id", job.project_id)
+          .eq("user_id", user.id);
+      }
     }
   }
 

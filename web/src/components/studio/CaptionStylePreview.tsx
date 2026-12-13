@@ -1,15 +1,23 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import {
+  CAPTION_POSITION_OPTIONS,
+  CAPTION_POSITIONS,
+  CAPTION_STYLE_IDS,
+  parseCaptionStyleAndPosition,
+  type CaptionPosition,
+  type CaptionStylePreset,
+} from "@/lib/captions";
 
-export const CAPTION_STYLE_IDS = [
-  "default",
-  "bold_yellow",
-  "word_by_word",
-  "kinetic_editorial",
-] as const;
-
-export type CaptionStylePreset = (typeof CAPTION_STYLE_IDS)[number];
+export {
+  CAPTION_POSITION_OPTIONS,
+  CAPTION_POSITIONS,
+  CAPTION_STYLE_IDS,
+  parseCaptionStyleAndPosition,
+  type CaptionPosition,
+  type CaptionStylePreset,
+};
 
 interface PresetMeta {
   id: CaptionStylePreset;
@@ -91,12 +99,16 @@ const KINETIC_DEMO_FRAMES: readonly {
 interface CaptionStylePreviewProps {
   value: CaptionStylePreset;
   onChange: (next: CaptionStylePreset) => void;
+  position?: CaptionPosition;
+  onPositionChange?: (next: CaptionPosition) => void;
   disabled?: boolean;
 }
 
 export function CaptionStylePreview({
   value,
   onChange,
+  position = "bottom",
+  onPositionChange,
   disabled = false,
 }: CaptionStylePreviewProps) {
   const active =
@@ -113,60 +125,111 @@ export function CaptionStylePreview({
     return () => window.clearInterval(id);
   }, [disabled, active.kineticStack]);
 
+  const verticalAlignClass =
+    position === "top"
+      ? "justify-start pt-2"
+      : position === "middle"
+        ? "justify-center"
+        : "justify-end pb-3";
+
+  const activePosMeta =
+    CAPTION_POSITION_OPTIONS.find((p) => p.id === position) ??
+    CAPTION_POSITION_OPTIONS[2];
+
   return (
     <div className="grid gap-4 sm:grid-cols-[1fr_176px]">
-      <div className="grid max-h-[300px] grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
-        {CAPTION_PRESETS.map((preset) => {
-          const selected = preset.id === value;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              disabled={disabled}
-              onClick={() => onChange(preset.id)}
-              className={`rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-45 ${
-                selected
-                  ? "border-violet-400/70 bg-violet-500/18 text-white"
-                  : "border-white/10 bg-white/[0.02] text-zinc-300 hover:border-white/20"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate text-xs font-semibold">
-                  {preset.name}
-                </span>
-                <span className="shrink-0 rounded-full border border-white/12 bg-black/40 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-zinc-300">
-                  {preset.tag}
-                </span>
-              </div>
-              <p className="mt-0.5 text-[10px] text-zinc-400">
-                <span className="font-medium text-violet-300">
-                  {preset.animLabel}
-                </span>{" "}
-                · {preset.vibe}
-              </p>
-            </button>
-          );
-        })}
+      <div className="space-y-3">
+        <div className="grid max-h-[260px] grid-cols-1 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+          {CAPTION_PRESETS.map((preset) => {
+            const selected = preset.id === value;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={disabled}
+                onClick={() => onChange(preset.id)}
+                className={`rounded-xl border px-3 py-2.5 text-left transition disabled:opacity-45 ${
+                  selected
+                    ? "border-violet-400/70 bg-violet-500/18 text-white"
+                    : "border-white/10 bg-white/[0.02] text-zinc-300 hover:border-white/20"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-semibold">
+                    {preset.name}
+                  </span>
+                  <span className="shrink-0 rounded-full border border-white/12 bg-black/40 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-zinc-300">
+                    {preset.tag}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[10px] text-zinc-400">
+                  <span className="font-medium text-violet-300">
+                    {preset.animLabel}
+                  </span>{" "}
+                  · {preset.vibe}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+
+        {onPositionChange && (
+          <div>
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                Text Animation Position (Centered)
+              </span>
+              <span className="font-mono text-[10px] text-violet-300">
+                {activePosMeta.label}
+              </span>
+            </div>
+            <div className="mt-1.5 grid grid-cols-3 gap-2">
+              {CAPTION_POSITION_OPTIONS.map((opt) => {
+                const selected = position === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => onPositionChange(opt.id)}
+                    title={opt.hint}
+                    className={`rounded-xl border px-2.5 py-2 text-center text-xs font-semibold transition disabled:opacity-45 ${
+                      selected
+                        ? "border-violet-400/70 bg-violet-500/20 text-white ring-1 ring-violet-400/35"
+                        : "border-white/10 bg-white/[0.02] text-zinc-300 hover:border-white/20"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Live Animated 9:16 Mini Frame Preview */}
-      <div className="relative mx-auto flex aspect-[9/16] w-[170px] flex-col justify-between overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-b from-zinc-800 via-zinc-900 to-black p-3 shadow-xl">
+      <div className="relative mx-auto flex aspect-[9/16] w-[170px] flex-col overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-b from-zinc-800 via-zinc-900 to-black p-3 shadow-xl">
         <div className="flex items-center justify-between">
           <span
             className={`rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider ${active.badgeBg}`}
           >
             {active.animLabel}
           </span>
-          <span className="font-mono text-[9px] text-zinc-400">9:16 SAFE</span>
+          <span className="font-mono text-[9px] uppercase text-zinc-400">
+            {activePosMeta.shortLabel}
+          </span>
         </div>
 
-        {/* Simulated wrapped hook banner */}
-        <div className="rounded-lg border border-white/15 bg-black/70 px-2 py-1.5 text-center text-[10px] font-bold leading-tight text-white">
+        {/* Simulated wrapped hook banner at top */}
+        <div className="mt-2 rounded-lg border border-white/15 bg-black/70 px-2 py-1 text-center text-[9px] font-bold leading-tight text-white">
           Stop chasing someone else&apos;s scoreboard
         </div>
 
-        {/* Live animated caption preview */}
-        <div className="mb-4 px-1 text-center text-xs leading-snug">
+        {/* Live animated caption preview positioned at Top / Middle / Bottom Center */}
+        <div
+          className={`flex flex-1 flex-col items-center px-1 text-center text-xs leading-snug transition-all duration-200 ${verticalAlignClass}`}
+        >
           {active.kineticStack ? (
             (() => {
               const frame =

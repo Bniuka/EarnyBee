@@ -22,12 +22,16 @@ import {
   type MomentType,
   type PresetClipCount,
 } from "@/lib/pricing";
+import { DEFAULT_MUSIC_VOLUME } from "@/lib/captions";
 import {
+  CAPTION_POSITION_OPTIONS,
   CaptionStylePreview,
+  type CaptionPosition,
   type CaptionStylePreset,
 } from "./CaptionStylePreview";
 import { ClipCard, type StudioClip } from "./ClipCard";
 import { LivePricePanel } from "./LivePricePanel";
+import { MusicVolumeControl } from "./MusicVolumeControl";
 import {
   formatCredits,
   formatResetDate,
@@ -201,6 +205,10 @@ export function NewProjectWorkflow() {
   const [momentType, setMomentType] = useState<MomentType>("all");
   const [captionStyle, setCaptionStyle] =
     useState<CaptionStylePreset>("default");
+  const [captionPosition, setCaptionPosition] =
+    useState<CaptionPosition>("bottom");
+  const [musicEnabled, setMusicEnabled] = useState(true);
+  const [musicVolume, setMusicVolume] = useState<number>(DEFAULT_MUSIC_VOLUME);
   const [language, setLanguage] = useState("auto");
 
   const hookBannerEnabled =
@@ -358,6 +366,9 @@ export function NewProjectWorkflow() {
         formData.append("duration_seconds", String(Math.max(1, Math.round(durSec || 60))));
         formData.append("clips_requested", String(clipCount));
         formData.append("caption_style", captionStyle);
+        formData.append("caption_position", captionPosition);
+        formData.append("music_enabled", String(musicEnabled));
+        formData.append("music_volume", String(musicVolume));
         formData.append("hook_banner_enabled", String(hookBannerEnabled));
         formData.append("hook_voiceover_enabled", String(hookVoiceoverEnabled));
 
@@ -390,6 +401,9 @@ export function NewProjectWorkflow() {
           resolution,
           moment_type: momentType,
           caption_style: captionStyle,
+          caption_position: captionPosition,
+          music_enabled: clipStyle === "premium" ? musicEnabled : false,
+          music_volume: musicVolume,
           language,
           hook_banner_enabled: hookBannerEnabled,
           hook_voiceover_enabled: hookVoiceoverEnabled,
@@ -529,6 +543,9 @@ export function NewProjectWorkflow() {
           clip_style: clipStyle,
           resolution,
           caption_style: captionStyle,
+          caption_position: captionPosition,
+          music_enabled: clipStyle === "premium" ? musicEnabled : false,
+          music_volume: musicVolume,
           hook_banner_enabled: hookBannerEnabled,
           hook_voiceover_enabled: hookVoiceoverEnabled,
         }),
@@ -565,6 +582,7 @@ export function NewProjectWorkflow() {
     clipId: string,
     payload: {
       caption_style: CaptionStylePreset;
+      caption_position: CaptionPosition;
       clip_style: ClipStyle;
       hook_title: string;
     }
@@ -1098,6 +1116,50 @@ export function NewProjectWorkflow() {
                       );
                     })}
                   </div>
+
+                  {/* Text Animation Vertical Placement (all centered horizontally) */}
+                  <div className="mt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                        Text Animation Position
+                      </label>
+                      <span className="text-[11px] text-zinc-400">
+                        Horizontally centered in 9:16 frame
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-3 gap-2.5">
+                      {CAPTION_POSITION_OPTIONS.map((posOpt) => {
+                        const selected = captionPosition === posOpt.id;
+                        return (
+                          <button
+                            key={posOpt.id}
+                            type="button"
+                            onClick={() => setCaptionPosition(posOpt.id)}
+                            className={`rounded-xl border p-3 text-left transition ${
+                              selected
+                                ? "border-violet-400/70 bg-violet-500/15 ring-1 ring-violet-400/40"
+                                : "border-white/10 bg-white/[0.02] hover:border-white/20"
+                            }`}
+                          >
+                            <div className="text-sm font-semibold text-white">
+                              {posOpt.label}
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-zinc-400">
+                              {posOpt.hint}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Background Music Toggle (ON by default) + Windows-style Live Volume Slider */}
+                  <MusicVolumeControl
+                    enabled={musicEnabled}
+                    volume={musicVolume}
+                    onEnabledChange={setMusicEnabled}
+                    onVolumeChange={setMusicVolume}
+                  />
                 </div>
               )}
 
@@ -1226,6 +1288,8 @@ export function NewProjectWorkflow() {
                         <CaptionStylePreview
                           value={captionStyle}
                           onChange={setCaptionStyle}
+                          position={captionPosition}
+                          onPositionChange={setCaptionPosition}
                           disabled={clipStyle === "normal"}
                         />
                         {clipStyle === "normal" && (
@@ -1445,24 +1509,52 @@ export function NewProjectWorkflow() {
                   </span>
                 </p>
                 {clipStyle === "premium" && (
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] font-medium text-zinc-400">
-                      Intro Hook:
-                    </span>
-                    {INTRO_HOOK_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setIntroHookMode(opt.id)}
-                        className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold transition ${
-                          introHookMode === opt.id
-                            ? "bg-violet-500/25 text-violet-100 ring-1 ring-violet-400/50"
-                            : "bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                  <div className="mt-2 flex flex-col gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-zinc-400">
+                        Intro Hook:
+                      </span>
+                      {INTRO_HOOK_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setIntroHookMode(opt.id)}
+                          className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold transition ${
+                            introHookMode === opt.id
+                              ? "bg-violet-500/25 text-violet-100 ring-1 ring-violet-400/50"
+                              : "bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-medium text-zinc-400">
+                        Text Position:
+                      </span>
+                      {CAPTION_POSITION_OPTIONS.map((posOpt) => (
+                        <button
+                          key={posOpt.id}
+                          type="button"
+                          onClick={() => setCaptionPosition(posOpt.id)}
+                          className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold transition ${
+                            captionPosition === posOpt.id
+                              ? "bg-violet-500/25 text-violet-100 ring-1 ring-violet-400/50"
+                              : "bg-white/5 text-zinc-400 hover:bg-white/10 hover:text-zinc-200"
+                          }`}
+                        >
+                          {posOpt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <MusicVolumeControl
+                      enabled={musicEnabled}
+                      volume={musicVolume}
+                      onEnabledChange={setMusicEnabled}
+                      onVolumeChange={setMusicVolume}
+                      compact
+                    />
                   </div>
                 )}
               </div>

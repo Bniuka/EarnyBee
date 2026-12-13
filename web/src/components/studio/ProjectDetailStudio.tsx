@@ -18,7 +18,10 @@ import { PageTransition } from "@/components/cinematic/PageTransition";
 import { ScoreRing } from "@/components/cinematic/ScoreRing";
 import { VideoTimelineTrack } from "@/components/cinematic/VideoTimelineTrack";
 import {
+  CAPTION_POSITION_OPTIONS,
   CAPTION_PRESETS,
+  parseCaptionStyleAndPosition,
+  type CaptionPosition,
   type CaptionStylePreset,
 } from "@/components/studio/CaptionStylePreview";
 import { type StudioClip } from "@/components/studio/ClipCard";
@@ -114,6 +117,7 @@ interface VerticalClipCardProps {
     clipId: string,
     payload: {
       caption_style: CaptionStylePreset;
+      caption_position: CaptionPosition;
       clip_style: ClipStyle;
       hook_title: string;
     }
@@ -125,6 +129,10 @@ function VerticalClipShowpieceCard({
   highlighted,
   onFreeRerender,
 }: VerticalClipCardProps) {
+  const initialCaption = parseCaptionStyleAndPosition(
+    clip.caption_style,
+    clip.caption_position
+  );
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -132,7 +140,10 @@ function VerticalClipShowpieceCard({
   const [saving, setSaving] = useState(false);
   const [editMsg, setEditMsg] = useState<string | null>(null);
   const [captionStyle, setCaptionStyle] = useState<CaptionStylePreset>(
-    (clip.caption_style as CaptionStylePreset) || "default"
+    initialCaption.style
+  );
+  const [captionPosition, setCaptionPosition] = useState<CaptionPosition>(
+    initialCaption.position
   );
   const [clipStyle, setClipStyle] = useState<ClipStyle>(
     clip.clip_style || "premium"
@@ -185,6 +196,7 @@ function VerticalClipShowpieceCard({
     try {
       await onFreeRerender(clip.id, {
         caption_style: captionStyle,
+        caption_position: captionPosition,
         clip_style: clipStyle,
         hook_title: hookTitle.trim() || clip.hook_title || "Highlight",
       });
@@ -242,49 +254,103 @@ function VerticalClipShowpieceCard({
               <ScoreRing score={Number(clip.score ?? 85)} size={44} />
             </div>
 
-            {/* Center animated play indicator / Hook Banner */}
-            <div className="relative z-10 my-auto space-y-3 text-center">
-              <div
-                className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/55 text-white backdrop-blur-md transition duration-300 ${
-                  hovered
-                    ? "scale-110 border-violet-400/70 shadow-[0_0_24px_rgba(124,58,237,0.75)]"
-                    : ""
-                }`}
-              >
-                <Play className="ml-0.5 h-5 w-5 fill-current" />
+            {/* Top / Middle / Bottom centered Kinetic Captions + Play Stage */}
+            <div className="relative z-10 my-2 flex flex-1 flex-col justify-between text-center">
+              {/* Top Center slot */}
+              <div className="min-h-[28px]">
+                {captionPosition === "top" ? (
+                  <div className="flex flex-wrap justify-center gap-1 font-display text-xs font-black uppercase tracking-tight">
+                    {captionWords.map((word, idx) => (
+                      <span
+                        key={idx}
+                        className={`rounded px-1 py-0.5 transition-all duration-200 ${
+                          hovered && idx === 2
+                            ? "scale-105 text-black"
+                            : "text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
+                        }`}
+                        style={
+                          hovered && idx === 2
+                            ? { backgroundColor: cat.hex }
+                            : undefined
+                        }
+                      >
+                        {word}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-white/15 bg-black/70 px-3 py-1.5 font-display text-[11px] font-bold leading-snug text-white backdrop-blur-xs">
+                    {clip.hook_title}
+                  </div>
+                )}
               </div>
-              <div className="rounded-xl border border-white/15 bg-black/70 px-3 py-2 font-display text-xs font-bold leading-snug text-white backdrop-blur-xs">
-                {clip.hook_title}
+
+              {/* Middle Center slot */}
+              <div className="space-y-2.5">
+                <div
+                  className={`mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-black/55 text-white backdrop-blur-md transition duration-300 ${
+                    hovered
+                      ? "scale-110 border-violet-400/70 shadow-[0_0_24px_rgba(124,58,237,0.75)]"
+                      : ""
+                  }`}
+                >
+                  <Play className="ml-0.5 h-5 w-5 fill-current" />
+                </div>
+                {captionPosition === "middle" && (
+                  <div className="flex flex-wrap justify-center gap-1 font-display text-xs font-black uppercase tracking-tight">
+                    {captionWords.map((word, idx) => (
+                      <span
+                        key={idx}
+                        className={`rounded px-1 py-0.5 transition-all duration-200 ${
+                          hovered && idx === 2
+                            ? "scale-105 text-black"
+                            : "text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
+                        }`}
+                        style={
+                          hovered && idx === 2
+                            ? { backgroundColor: cat.hex }
+                            : undefined
+                        }
+                      >
+                        {word}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom Center slot */}
+              <div className="min-h-[28px]">
+                {captionPosition === "bottom" && (
+                  <div className="flex flex-wrap justify-center gap-1 font-display text-xs font-black uppercase tracking-tight">
+                    {captionWords.map((word, idx) => (
+                      <span
+                        key={idx}
+                        className={`rounded px-1 py-0.5 transition-all duration-200 ${
+                          hovered && idx === 2
+                            ? "scale-105 text-black"
+                            : "text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
+                        }`}
+                        style={
+                          hovered && idx === 2
+                            ? { backgroundColor: cat.hex }
+                            : undefined
+                        }
+                      >
+                        {word}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Kinetic Captions Preview */}
-            <div className="relative z-10 space-y-2 text-center">
-              <div className="flex flex-wrap justify-center gap-1 font-display text-xs font-black uppercase tracking-tight">
-                {captionWords.map((word, idx) => (
-                  <span
-                    key={idx}
-                    className={`rounded px-1 py-0.5 transition-all duration-200 ${
-                      hovered && idx === 2
-                        ? "scale-105 text-black"
-                        : "text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]"
-                    }`}
-                    style={
-                      hovered && idx === 2
-                        ? { backgroundColor: cat.hex }
-                        : undefined
-                    }
-                  >
-                    {word}
-                  </span>
-                ))}
-              </div>
-              <div className="flex items-center justify-between font-mono text-[10px] text-zinc-400">
-                <span>
-                  {formatSec(clip.start_time)}–{formatSec(clip.end_time)} ({durationSec}s)
-                </span>
-                <span>{hovered ? "● Previewing" : clip.resolution ?? "1080p"}</span>
-              </div>
+            {/* Bottom HUD */}
+            <div className="relative z-10 flex items-center justify-between font-mono text-[10px] text-zinc-400">
+              <span>
+                {formatSec(clip.start_time)}–{formatSec(clip.end_time)} ({durationSec}s)
+              </span>
+              <span>{hovered ? "● Previewing" : clip.resolution ?? "1080p"}</span>
             </div>
           </div>
         )}
@@ -418,7 +484,7 @@ function VerticalClipShowpieceCard({
               aria-label="Edit hook title"
               className="w-full rounded-lg border border-white/12 bg-zinc-900 px-2.5 py-1.5 text-xs text-white"
             />
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <select
                 value={clipStyle}
                 onChange={(e) => setClipStyle(e.target.value as ClipStyle)}
@@ -437,6 +503,20 @@ function VerticalClipShowpieceCard({
                 {CAPTION_PRESETS.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={captionPosition}
+                onChange={(e) =>
+                  setCaptionPosition(e.target.value as CaptionPosition)
+                }
+                aria-label="Text animation position"
+                className="rounded-lg border border-white/12 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+              >
+                {CAPTION_POSITION_OPTIONS.map((pos) => (
+                  <option key={pos.id} value={pos.id}>
+                    {pos.label}
                   </option>
                 ))}
               </select>
@@ -597,6 +677,7 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
     clipId: string,
     payload: {
       caption_style: CaptionStylePreset;
+      caption_position: CaptionPosition;
       clip_style: ClipStyle;
       hook_title: string;
     }
@@ -609,6 +690,7 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
                 ...c,
                 hook_title: payload.hook_title,
                 caption_style: payload.caption_style,
+                caption_position: payload.caption_position,
                 clip_style: payload.clip_style,
               }
             : c

@@ -1,6 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { assignPreviewStatuses } from "@/lib/abuse/protection";
 import {
+  encodeCaptionStyleWithPosition,
+  isMissingCaptionPositionColumnError,
+  parseCaptionStyleAndPosition,
+} from "@/lib/captions";
+import {
   getEnvPricingDefaults,
   type ClipDurationSeconds,
   type MomentType,
@@ -71,7 +76,7 @@ export async function runClipSelectionForJob(
   // 2. Load parent project metadata
   const { data: project, error: projectError } = await supabase
     .from("projects")
-    .select("id, title, duration_seconds, language, storage_path, caption_style")
+    .select("*")
     .eq("id", job.project_id)
     .eq("user_id", userId)
     .single();
@@ -147,33 +152,59 @@ export async function runClipSelectionForJob(
       ? assignPreviewStatuses(selection.clips, maxPreviewsPerJob)
       : selection.clips.map((c) => ({ ...c, preview_status: "none" as const }));
 
-    const rowsToInsert = clipsWithPreviewStatus.map((clip) => ({
-      job_id: job.id,
-      project_id: job.project_id,
-      user_id: userId,
-      start_time: clip.start_time,
-      end_time: clip.end_time,
-      score: clip.score,
-      category: clip.category,
-      hook_line: clip.hook_line,
-      hook_title: clip.hook_title,
-      moral_summary: clip.moral_summary,
-      reason: clip.reason,
-      virality_reasons: clip.virality_reasons,
-      caption_style: project.caption_style ?? "default",
-      clip_style: job.clip_style ?? "premium",
-      resolution: job.resolution ?? "480p",
-      preview_status: clip.preview_status,
-      selected_for_export: !usePreviewWorkflow,
-      status: "queued",
-    }));
-
-    const { data: insertedClips, error: insertError } = await supabase
-      .from("clips")
-      .insert(rowsToInsert)
-      .select(
-        "id, start_time, end_time, score, category, hook_line, hook_title, moral_summary, reason, virality_reasons, preview_status"
+    const { style: projectCaptionStyle, position: projectCaptionPosition } =
+      parseCaptionStyleAndPosition(
+        project.caption_style,
+        (project as { caption_position?: string | null }).caption_position
       );
+
+    const buildRowsToInsert = (includePositionColumn: boolean) =>
+      clipsWithPreviewStatus.map((clip) => ({
+        job_id: job.id,
+        project_id: job.project_id,
+        user_id: userId,
+        start_time: clip.start_time,
+        end_time: clip.end_time,
+        score: clip.score,
+        category: clip.category,
+        hook_line: clip.hook_line,
+        hook_title: clip.hook_title,
+        moral_summary: clip.moral_summary,
+        reason: clip.reason,
+        virality_reasons: clip.virality_reasons,
+        caption_style: includePositionColumn
+          ? projectCaptionStyle
+          : encodeCaptionStyleWithPosition(
+              projectCaptionStyle,
+              projectCaptionPosition
+            ),
+        ...(includePositionColumn
+          ? { caption_position: projectCaptionPosition }
+          : {}),
+        clip_style: job.clip_style ?? "premium",
+        resolution: job.resolution ?? "480p",
+        preview_status: clip.preview_status,
+        selected_for_export: !usePreviewWorkflow,
+        status: "queued",
+      }));
+
+    let { data: insertedClips, error: insertError } = await supabase
+      .from("clips")
+      .insert(buildRowsToInsert(true))
+      .select(
+        "id, start_time, end_time, score, category, hook_line, hook_title, moral_summary, reason, virality_reasons, caption_style, preview_status"
+      );
+
+    if (isMissingCaptionPositionColumnError(insertError)) {
+      const retryInsert = await supabase
+        .from("clips")
+        .insert(buildRowsToInsert(false))
+        .select(
+          "id, start_time, end_time, score, category, hook_line, hook_title, moral_summary, reason, virality_reasons, caption_style, preview_status"
+        );
+      insertedClips = retryInsert.data;
+      insertError = retryInsert.error;
+    }
 
     if (insertError || !insertedClips) {
       throw new Error(

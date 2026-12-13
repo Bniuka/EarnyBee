@@ -16,7 +16,10 @@ import cv2
 from app.config import Settings
 from app.db.supabase_client import WorkerRepository
 from app.services.audio_assets import resolve_clip_audio_bundle
-from app.services.captions import generate_animated_ass_subtitles
+from app.services.captions import (
+    generate_animated_ass_subtitles,
+    resolve_caption_style_and_position,
+)
 from app.services.ffmpeg_renderer import render_vertical_clip
 from app.services.reframe import compute_9x16_reframe_plan
 from app.services.transcriber import transcribe_with_groq_whisper
@@ -35,6 +38,19 @@ logger = logging.getLogger(__name__)
 ALLOWED_SOURCE_TYPES = ("youtube", "google_drive", "upload")
 ALLOWED_VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm", ".mkv")
 MAX_NORMAL_UPLOAD_DURATION_SECONDS = 600  # 10 minutes max for direct video uploads
+
+# Tracks which music files were already used per project so clips in the same project
+# get maximum variety (thread-safe across concurrent clip renders & follow-up jobs).
+_PROJECT_MUSIC_USAGE: Dict[str, Dict[str, int]] = {}
+_PROJECT_MUSIC_USAGE_LOCK = threading.Lock()
+
+
+def _get_project_music_usage(project_id: str) -> Dict[str, int]:
+    with _PROJECT_MUSIC_USAGE_LOCK:
+        if len(_PROJECT_MUSIC_USAGE) > 200 and project_id not in _PROJECT_MUSIC_USAGE:
+            oldest_key = next(iter(_PROJECT_MUSIC_USAGE))
+            _PROJECT_MUSIC_USAGE.pop(oldest_key, None)
+        return _PROJECT_MUSIC_USAGE.setdefault(project_id, {})
 
 
 @dataclass
@@ -446,11 +462,23 @@ def process_job(
         clip_errors: List[str] = []
 
         music_enabled = bool(project.get("music_enabled", True))
-        # Enable 5-stage cinematic sound layering (hook boom + reveal whoosh + ending impact) on Premium clips
-        sfx_enabled = music_enabled
+        raw_music_vol = project.get("music_volume")
+        music_volume_percent: Optional[int] = (
+            max(0, min(100, int(round(float(raw_music_vol)))))
+            if raw_music_vol is not None
+            else None
+        )
+        # Respect project sfx_enabled (defaults to False so smooth music fades stay clean with no mid-clip whoosh)
+        sfx_enabled = bool(project.get("sfx_enabled", False))
+        used_music_counts = _get_project_music_usage(project_id)
         hook_banner_enabled = bool(project.get("hook_banner_enabled", True))
         hook_voiceover_enabled = bool(project.get("hook_voiceover_enabled", False))
-        project_caption_style = str(project.get("caption_style") or "default")
+        project_caption_style, project_caption_position = (
+            resolve_caption_style_and_position(
+                project.get("caption_style"),
+                project.get("caption_position"),
+            )
+        )
         export_reservation_id = job.get("export_reservation_id")
 
         # Never reset progress backward after download (download moves 12% -> 45%)
@@ -488,11 +516,16 @@ def process_job(
             is_watermarked = bool(clip.get("watermarked", job.get("watermarked", False)))
             watermark_text = "CLIPPER" if is_watermarked else None
 
-            clip_caption_override = str(clip.get("caption_style") or "")
-            caption_style = (
-                clip_caption_override
-                if clip_caption_override and clip_caption_override != "default"
-                else project_caption_style
+            raw_clip_style = str(clip.get("caption_style") or "").strip()
+            raw_clip_pos = clip.get("caption_position")
+            parsed_clip_style, parsed_clip_pos = resolve_caption_style_and_position(
+                raw_clip_style or project_caption_style,
+                raw_clip_pos if raw_clip_pos else None,
+            )
+            caption_style = parsed_clip_style if raw_clip_style else project_caption_style
+            has_clip_pos_override = bool(raw_clip_pos) or ("@" in raw_clip_style)
+            caption_position = (
+                parsed_clip_pos if has_clip_pos_override else project_caption_position
             )
             clip_category = clip.get("category")
             clip_hook_title = clip.get("hook_title")
@@ -597,6 +630,7 @@ def process_job(
                         clip_end=caption_end,
                         output_path=ass_path,
                         caption_style=caption_style,
+                        caption_position=caption_position,
                         play_res_x=target_w,
                         play_res_y=target_h,
                         hook_title=str(clip_hook_title) if clip_hook_title else None,
@@ -605,11 +639,16 @@ def process_job(
                         narrator_words=narrator_vo.words if narrator_vo else None,
                         narrator_end_time=narrator_end_time,
                     )
-                    audio_bundle = resolve_clip_audio_bundle(
-                        category=str(clip_category) if clip_category else None,
-                        music_enabled=music_enabled,
-                        sfx_enabled=sfx_enabled,
-                    )
+                    clip_duration_sec = max(0.5, end_t - start_t)
+                    with _PROJECT_MUSIC_USAGE_LOCK:
+                        audio_bundle = resolve_clip_audio_bundle(
+                            category=str(clip_category) if clip_category else None,
+                            clip_duration_seconds=clip_duration_sec,
+                            music_enabled=music_enabled,
+                            music_volume_percent=music_volume_percent,
+                            sfx_enabled=sfx_enabled,
+                            used_music_counts=used_music_counts,
+                        )
 
                 local_mp4 = work_dir / f"{clip_id}.mp4"
                 local_jpg = work_dir / f"{clip_id}.jpg"

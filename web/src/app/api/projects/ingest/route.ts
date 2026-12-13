@@ -2,6 +2,14 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { checkJobCreationRateLimit } from "@/lib/abuse/protection";
 import {
+  CAPTION_POSITIONS,
+  CAPTION_STYLE_IDS,
+  DEFAULT_MUSIC_VOLUME,
+  encodeCaptionStyleWithPosition,
+  isMissingCaptionPositionColumnError,
+  isMissingMusicVolumeColumnError,
+} from "@/lib/captions";
+import {
   ApifyActorError,
   ApifyBudgetExceededError,
   YouTubeAccessError,
@@ -27,12 +35,12 @@ const ingestRequestSchema = z.object({
     .regex(/^[a-zA-Z]{2}$/, "preferred_language must be a 2-letter ISO 639-1 code.")
     .optional(),
   music_enabled: z.boolean().default(true),
+  music_volume: z.number().int().min(0).max(100).default(DEFAULT_MUSIC_VOLUME),
   sfx_enabled: z.boolean().default(false),
   hook_banner_enabled: z.boolean().default(true),
   hook_voiceover_enabled: z.boolean().default(false),
-  caption_style: z
-    .enum(["default", "bold_yellow", "word_by_word", "kinetic_editorial"])
-    .default("default"),
+  caption_style: z.enum(CAPTION_STYLE_IDS).default("default"),
+  caption_position: z.enum(CAPTION_POSITIONS).default("bottom"),
 });
 
 export async function POST(request: Request) {
@@ -110,10 +118,12 @@ export async function POST(request: Request) {
     rights_confirmed,
     preferred_language,
     music_enabled,
+    music_volume,
     sfx_enabled,
     hook_banner_enabled,
     hook_voiceover_enabled,
     caption_style,
+    caption_position,
   } = parsedBody.data;
 
   // 3. Validate YouTube video URL strictly
@@ -147,23 +157,51 @@ export async function POST(request: Request) {
   }
 
   // 5. Create project row (stores rights_confirmed = true)
-  const { data: project, error: projectError } = await supabase
+  const baseIngestProject = {
+    user_id: user.id,
+    source_type: "youtube" as const,
+    source_url: parsedYoutube.canonicalUrl,
+    video_id: parsedYoutube.videoId,
+    rights_confirmed,
+    language: preferred_language ?? "en",
+    music_enabled,
+    sfx_enabled,
+    hook_banner_enabled,
+    hook_voiceover_enabled,
+  };
+
+  let { data: project, error: projectError } = await supabase
     .from("projects")
     .insert({
-      user_id: user.id,
-      source_type: "youtube",
-      source_url: parsedYoutube.canonicalUrl,
-      video_id: parsedYoutube.videoId,
-      rights_confirmed,
-      language: preferred_language ?? "en",
-      music_enabled,
-      sfx_enabled,
-      hook_banner_enabled,
-      hook_voiceover_enabled,
+      ...baseIngestProject,
       caption_style,
+      caption_position,
+      music_volume,
     })
     .select()
     .single();
+
+  if (
+    isMissingCaptionPositionColumnError(projectError) ||
+    isMissingMusicVolumeColumnError(projectError)
+  ) {
+    const missingPos = isMissingCaptionPositionColumnError(projectError);
+    const missingVol = isMissingMusicVolumeColumnError(projectError);
+    const retryRes = await supabase
+      .from("projects")
+      .insert({
+        ...baseIngestProject,
+        caption_style: missingPos
+          ? encodeCaptionStyleWithPosition(caption_style, caption_position)
+          : caption_style,
+        ...(!missingPos ? { caption_position } : {}),
+        ...(!missingVol ? { music_volume } : {}),
+      })
+      .select()
+      .single();
+    project = retryRes.data;
+    projectError = retryRes.error;
+  }
 
   if (projectError || !project) {
     return NextResponse.json(

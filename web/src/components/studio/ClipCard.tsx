@@ -3,7 +3,10 @@
 import { useState } from "react";
 import { type ClipStyle } from "@/lib/pricing";
 import {
+  CAPTION_POSITION_OPTIONS,
   CAPTION_PRESETS,
+  parseCaptionStyleAndPosition,
+  type CaptionPosition,
   type CaptionStylePreset,
 } from "./CaptionStylePreview";
 import { formatCredits } from "./StudioContext";
@@ -20,6 +23,7 @@ export interface StudioClip {
   reason: string | null;
   virality_reasons?: string[] | null;
   caption_style?: string | null;
+  caption_position?: string | null;
   clip_style?: ClipStyle | null;
   resolution?: string | null;
   status: string;
@@ -134,6 +138,7 @@ interface ClipCardProps {
     clipId: string,
     payload: {
       caption_style: CaptionStylePreset;
+      caption_position: CaptionPosition;
       clip_style: ClipStyle;
       hook_title: string;
     }
@@ -147,11 +152,18 @@ export function ClipCard({
   onToggleSelect,
   onFreeRerender,
 }: ClipCardProps) {
+  const initialCaption = parseCaptionStyleAndPosition(
+    clip.caption_style,
+    clip.caption_position
+  );
   const [editing, setEditing] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [captionStyle, setCaptionStyle] = useState<CaptionStylePreset>(
-    (clip.caption_style as CaptionStylePreset) || "default"
+    initialCaption.style
+  );
+  const [captionPosition, setCaptionPosition] = useState<CaptionPosition>(
+    initialCaption.position
   );
   const [clipStyle, setClipStyle] = useState<ClipStyle>(
     clip.clip_style || "premium"
@@ -175,6 +187,7 @@ export function ClipCard({
     try {
       await onFreeRerender(clip.id, {
         caption_style: captionStyle,
+        caption_position: captionPosition,
         clip_style: clipStyle,
         hook_title: hookTitle.trim() || clip.hook_title || "Highlight",
       });
@@ -341,7 +354,7 @@ export function ClipCard({
                 className="mt-1 w-full rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs text-white"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <div>
                 <label className="block text-[11px] text-zinc-400">Style</label>
                 <select
@@ -365,6 +378,22 @@ export function ClipCard({
                   {CAPTION_PRESETS.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-400">Position</label>
+                <select
+                  value={captionPosition}
+                  onChange={(e) =>
+                    setCaptionPosition(e.target.value as CaptionPosition)
+                  }
+                  className="mt-1 w-full rounded-lg border border-white/10 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                >
+                  {CAPTION_POSITION_OPTIONS.map((pos) => (
+                    <option key={pos.id} value={pos.id}>
+                      {pos.label}
                     </option>
                   ))}
                 </select>

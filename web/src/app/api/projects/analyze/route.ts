@@ -19,6 +19,14 @@ import {
   reserveCredits,
 } from "@/lib/credits/service";
 import {
+  CAPTION_POSITIONS,
+  CAPTION_STYLE_IDS,
+  DEFAULT_MUSIC_VOLUME,
+  encodeCaptionStyleWithPosition,
+  isMissingCaptionPositionColumnError,
+  isMissingMusicVolumeColumnError,
+} from "@/lib/captions";
+import {
   CLIP_COUNTS,
   CLIP_DURATIONS,
   CLIP_RESOLUTIONS,
@@ -61,11 +69,11 @@ const analyzeRequestSchema = z.object({
   clip_style: z.enum(CLIP_STYLES).default("premium"),
   resolution: z.enum(CLIP_RESOLUTIONS).default("480p"),
   moment_type: z.enum(MOMENT_TYPES).default("all"),
-  caption_style: z
-    .enum(["default", "bold_yellow", "word_by_word", "kinetic_editorial"])
-    .default("default"),
+  caption_style: z.enum(CAPTION_STYLE_IDS).default("default"),
+  caption_position: z.enum(CAPTION_POSITIONS).default("bottom"),
   language: z.string().trim().min(2).max(12).default("auto"),
   music_enabled: z.boolean().default(true),
+  music_volume: z.number().int().min(0).max(100).default(DEFAULT_MUSIC_VOLUME),
   hook_banner_enabled: z.boolean().default(true),
   hook_voiceover_enabled: z.boolean().default(false),
 });
@@ -224,21 +232,50 @@ export async function POST(request: Request) {
     projectId = existingProject.id;
     durationSeconds = existingProject.duration_seconds;
 
-    await supabase
+    const baseProjectUpdate = {
+      rights_confirmed: true,
+      music_enabled: input.clip_style === "premium" ? input.music_enabled : false,
+      sfx_enabled: false,
+      hook_banner_enabled:
+        input.clip_style === "premium" ? input.hook_banner_enabled : false,
+      hook_voiceover_enabled:
+        input.clip_style === "premium" ? input.hook_voiceover_enabled : false,
+      language: input.language === "auto" ? "en" : input.language,
+    };
+
+    const { error: projUpdateErr } = await supabase
       .from("projects")
       .update({
-        rights_confirmed: true,
+        ...baseProjectUpdate,
         caption_style: input.caption_style,
-        music_enabled: input.clip_style === "premium" ? input.music_enabled : false,
-        sfx_enabled: false,
-        hook_banner_enabled:
-          input.clip_style === "premium" ? input.hook_banner_enabled : false,
-        hook_voiceover_enabled:
-          input.clip_style === "premium" ? input.hook_voiceover_enabled : false,
-        language: input.language === "auto" ? "en" : input.language,
+        caption_position: input.caption_position,
+        music_volume: input.music_volume,
       })
       .eq("id", projectId)
       .eq("user_id", user.id);
+
+    if (
+      isMissingCaptionPositionColumnError(projUpdateErr) ||
+      isMissingMusicVolumeColumnError(projUpdateErr)
+    ) {
+      const missingPos = isMissingCaptionPositionColumnError(projUpdateErr);
+      const missingVol = isMissingMusicVolumeColumnError(projUpdateErr);
+      await supabase
+        .from("projects")
+        .update({
+          ...baseProjectUpdate,
+          caption_style: missingPos
+            ? encodeCaptionStyleWithPosition(
+                input.caption_style,
+                input.caption_position
+              )
+            : input.caption_style,
+          ...(!missingPos ? { caption_position: input.caption_position } : {}),
+          ...(!missingVol ? { music_volume: input.music_volume } : {}),
+        })
+        .eq("id", projectId)
+        .eq("user_id", user.id);
+    }
   } else {
     youtubeParsed = parseYoutubeUrl(input.source_url!);
     if (!youtubeParsed) {
@@ -312,29 +349,60 @@ export async function POST(request: Request) {
 
   // 9. Create project (for YouTube) & job row
   if (!projectId && youtubeParsed && youtubeMeta) {
-    const { data: createdProject, error: projectCreateErr } = await supabase
+    const baseProjectInsert = {
+      user_id: user.id,
+      source_type: "youtube" as const,
+      source_url: youtubeParsed.canonicalUrl,
+      video_id: youtubeParsed.videoId,
+      title: youtubeMeta.title,
+      thumbnail_url: youtubeMeta.thumbnailUrl,
+      channel_name: youtubeMeta.channelName,
+      duration_seconds: youtubeMeta.durationSeconds,
+      language: input.language === "auto" ? "en" : input.language,
+      rights_confirmed: true,
+      music_enabled: input.clip_style === "premium" ? input.music_enabled : false,
+      sfx_enabled: false,
+      hook_banner_enabled:
+        input.clip_style === "premium" ? input.hook_banner_enabled : false,
+      hook_voiceover_enabled:
+        input.clip_style === "premium" ? input.hook_voiceover_enabled : false,
+    };
+
+    let { data: createdProject, error: projectCreateErr } = await supabase
       .from("projects")
       .insert({
-        user_id: user.id,
-        source_type: "youtube",
-        source_url: youtubeParsed.canonicalUrl,
-        video_id: youtubeParsed.videoId,
-        title: youtubeMeta.title,
-        thumbnail_url: youtubeMeta.thumbnailUrl,
-        channel_name: youtubeMeta.channelName,
-        duration_seconds: youtubeMeta.durationSeconds,
-        language: input.language === "auto" ? "en" : input.language,
-        rights_confirmed: true,
-        music_enabled: input.clip_style === "premium" ? input.music_enabled : false,
-        sfx_enabled: false,
-        hook_banner_enabled:
-          input.clip_style === "premium" ? input.hook_banner_enabled : false,
-        hook_voiceover_enabled:
-          input.clip_style === "premium" ? input.hook_voiceover_enabled : false,
+        ...baseProjectInsert,
         caption_style: input.caption_style,
+        caption_position: input.caption_position,
+        music_volume: input.music_volume,
       })
       .select("id")
       .single();
+
+    if (
+      isMissingCaptionPositionColumnError(projectCreateErr) ||
+      isMissingMusicVolumeColumnError(projectCreateErr)
+    ) {
+      const missingPos = isMissingCaptionPositionColumnError(projectCreateErr);
+      const missingVol = isMissingMusicVolumeColumnError(projectCreateErr);
+      const retryRes = await supabase
+        .from("projects")
+        .insert({
+          ...baseProjectInsert,
+          caption_style: missingPos
+            ? encodeCaptionStyleWithPosition(
+                input.caption_style,
+                input.caption_position
+              )
+            : input.caption_style,
+          ...(!missingPos ? { caption_position: input.caption_position } : {}),
+          ...(!missingVol ? { music_volume: input.music_volume } : {}),
+        })
+        .select("id")
+        .single();
+      createdProject = retryRes.data;
+      projectCreateErr = retryRes.error;
+    }
 
     if (projectCreateErr || !createdProject) {
       return NextResponse.json(

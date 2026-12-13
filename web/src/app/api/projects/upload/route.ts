@@ -2,6 +2,14 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { checkJobCreationRateLimit } from "@/lib/abuse/protection";
 import {
+  CAPTION_POSITIONS,
+  CAPTION_STYLE_IDS,
+  DEFAULT_MUSIC_VOLUME,
+  encodeCaptionStyleWithPosition,
+  isMissingCaptionPositionColumnError,
+  isMissingMusicVolumeColumnError,
+} from "@/lib/captions";
+import {
   ALLOWED_VIDEO_MIME_TYPES,
   MAX_NORMAL_UPLOAD_DURATION_SECONDS,
   copyGoogleDriveVideoToSourcesBucket,
@@ -26,12 +34,12 @@ const commonFields = {
     .regex(/^[a-zA-Z]{2}$/, "preferred_language must be a 2-letter ISO 639-1 code.")
     .optional(),
   music_enabled: z.boolean().default(true),
+  music_volume: z.number().int().min(0).max(100).default(DEFAULT_MUSIC_VOLUME),
   sfx_enabled: z.boolean().default(false),
   hook_banner_enabled: z.boolean().default(true),
   hook_voiceover_enabled: z.boolean().default(false),
-  caption_style: z
-    .enum(["default", "bold_yellow", "word_by_word", "kinetic_editorial"])
-    .default("default"),
+  caption_style: z.enum(CAPTION_STYLE_IDS).default("default"),
+  caption_position: z.enum(CAPTION_POSITIONS).default("bottom"),
 };
 
 const uploadRequestSchema = z.discriminatedUnion("source_type", [
@@ -170,24 +178,55 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: project, error: projectError } = await supabase
+    const baseUploadProject = {
+      user_id: user.id,
+      source_type: "upload" as const,
+      storage_path: body.storage_path,
+      title: body.title,
+      duration_seconds: Math.round(body.duration_seconds),
+      language: body.preferred_language ?? "en",
+      rights_confirmed: body.rights_confirmed,
+      music_enabled: body.music_enabled,
+      sfx_enabled: body.sfx_enabled,
+      hook_banner_enabled: body.hook_banner_enabled,
+      hook_voiceover_enabled: body.hook_voiceover_enabled,
+    };
+
+    let { data: project, error: projectError } = await supabase
       .from("projects")
       .insert({
-        user_id: user.id,
-        source_type: "upload",
-        storage_path: body.storage_path,
-        title: body.title,
-        duration_seconds: Math.round(body.duration_seconds),
-        language: body.preferred_language ?? "en",
-        rights_confirmed: body.rights_confirmed,
-        music_enabled: body.music_enabled,
-        sfx_enabled: body.sfx_enabled,
-        hook_banner_enabled: body.hook_banner_enabled,
-        hook_voiceover_enabled: body.hook_voiceover_enabled,
+        ...baseUploadProject,
         caption_style: body.caption_style,
+        caption_position: body.caption_position,
+        music_volume: body.music_volume,
       })
       .select()
       .single();
+
+    if (
+      isMissingCaptionPositionColumnError(projectError) ||
+      isMissingMusicVolumeColumnError(projectError)
+    ) {
+      const missingPos = isMissingCaptionPositionColumnError(projectError);
+      const missingVol = isMissingMusicVolumeColumnError(projectError);
+      const retryRes = await supabase
+        .from("projects")
+        .insert({
+          ...baseUploadProject,
+          caption_style: missingPos
+            ? encodeCaptionStyleWithPosition(
+                body.caption_style,
+                body.caption_position
+              )
+            : body.caption_style,
+          ...(!missingPos ? { caption_position: body.caption_position } : {}),
+          ...(!missingVol ? { music_volume: body.music_volume } : {}),
+        })
+        .select()
+        .single();
+      project = retryRes.data;
+      projectError = retryRes.error;
+    }
 
     if (projectError || !project) {
       return NextResponse.json(
@@ -270,25 +309,56 @@ export async function POST(request: Request) {
   }
 
   // Create project row first so we have project.id for storage path
-  const { data: project, error: projectError } = await supabase
+  const baseDriveProject = {
+    user_id: user.id,
+    source_type: "google_drive" as const,
+    google_drive_file_id: driveMeta.fileId,
+    source_url: `https://drive.google.com/file/d/${driveMeta.fileId}/view`,
+    title: body.title || driveMeta.name,
+    duration_seconds: driveMeta.durationSeconds,
+    language: body.preferred_language ?? "en",
+    rights_confirmed: body.rights_confirmed,
+    music_enabled: body.music_enabled,
+    sfx_enabled: body.sfx_enabled,
+    hook_banner_enabled: body.hook_banner_enabled,
+    hook_voiceover_enabled: body.hook_voiceover_enabled,
+  };
+
+  let { data: project, error: projectError } = await supabase
     .from("projects")
     .insert({
-      user_id: user.id,
-      source_type: "google_drive",
-      google_drive_file_id: driveMeta.fileId,
-      source_url: `https://drive.google.com/file/d/${driveMeta.fileId}/view`,
-      title: body.title || driveMeta.name,
-      duration_seconds: driveMeta.durationSeconds,
-      language: body.preferred_language ?? "en",
-      rights_confirmed: body.rights_confirmed,
-      music_enabled: body.music_enabled,
-      sfx_enabled: body.sfx_enabled,
-      hook_banner_enabled: body.hook_banner_enabled,
-      hook_voiceover_enabled: body.hook_voiceover_enabled,
+      ...baseDriveProject,
       caption_style: body.caption_style,
+      caption_position: body.caption_position,
+      music_volume: body.music_volume,
     })
     .select()
     .single();
+
+  if (
+    isMissingCaptionPositionColumnError(projectError) ||
+    isMissingMusicVolumeColumnError(projectError)
+  ) {
+    const missingPos = isMissingCaptionPositionColumnError(projectError);
+    const missingVol = isMissingMusicVolumeColumnError(projectError);
+    const retryRes = await supabase
+      .from("projects")
+      .insert({
+        ...baseDriveProject,
+        caption_style: missingPos
+          ? encodeCaptionStyleWithPosition(
+              body.caption_style,
+              body.caption_position
+            )
+          : body.caption_style,
+        ...(!missingPos ? { caption_position: body.caption_position } : {}),
+        ...(!missingVol ? { music_volume: body.music_volume } : {}),
+      })
+      .select()
+      .single();
+    project = retryRes.data;
+    projectError = retryRes.error;
+  }
 
   if (projectError || !project) {
     return NextResponse.json(
