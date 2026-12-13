@@ -25,6 +25,7 @@ import {
   type CaptionStylePreset,
 } from "@/components/studio/CaptionStylePreview";
 import { type StudioClip } from "@/components/studio/ClipCard";
+import { SocialPublishModal } from "@/components/studio/SocialPublishModal";
 import { formatCredits, useStudio } from "@/components/studio/StudioContext";
 import { VideoProcessingStage } from "@/components/studio/VideoProcessingStage";
 import { Badge } from "@/components/ui/badge";
@@ -35,6 +36,7 @@ import {
   MOCK_PROJECT_CLIPS,
 } from "@/lib/mock/studio-data";
 import type { ClipStyle } from "@/lib/pricing";
+import type { SocialPlatform } from "@/lib/social/types";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 
 const UUID_REGEX =
@@ -113,6 +115,9 @@ function formatSec(sec: number): string {
 interface VerticalClipCardProps {
   clip: StudioClip;
   highlighted: boolean;
+  showPublishInstagram: boolean;
+  showPublishTikTok: boolean;
+  onPublish: (clip: StudioClip, platform: SocialPlatform) => void;
   onFreeRerender: (
     clipId: string,
     payload: {
@@ -127,6 +132,9 @@ interface VerticalClipCardProps {
 function VerticalClipShowpieceCard({
   clip,
   highlighted,
+  showPublishInstagram,
+  showPublishTikTok,
+  onPublish,
   onFreeRerender,
 }: VerticalClipCardProps) {
   const initialCaption = parseCaptionStyleAndPosition(
@@ -465,6 +473,30 @@ function VerticalClipShowpieceCard({
           </button>
         </div>
 
+        {/* Conditional Publish to Instagram / TikTok (ONLY visible if configured in /social) */}
+        {clip.download_url && (showPublishInstagram || showPublishTikTok) && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {showPublishInstagram && (
+              <button
+                type="button"
+                onClick={() => onPublish(clip, "instagram")}
+                className="inline-flex flex-1 items-center justify-center rounded-xl border border-pink-400/40 bg-gradient-to-r from-[#F58529]/20 via-[#DD2A7B]/20 to-[#8134AF]/20 px-2.5 py-2 text-[11px] font-semibold text-pink-100 transition hover:brightness-125"
+              >
+                Publish Instagram
+              </button>
+            )}
+            {showPublishTikTok && (
+              <button
+                type="button"
+                onClick={() => onPublish(clip, "tiktok")}
+                className="inline-flex flex-1 items-center justify-center rounded-xl border border-cyan-400/40 bg-gradient-to-r from-cyan-500/15 to-fuchsia-500/15 px-2.5 py-2 text-[11px] font-semibold text-cyan-100 transition hover:brightness-125"
+              >
+                Publish TikTok
+              </button>
+            )}
+          </div>
+        )}
+
         {editMsg && (
           <p className="mt-2 text-[11px] text-cyan-300">{editMsg}</p>
         )}
@@ -539,10 +571,14 @@ function VerticalClipShowpieceCard({
 }
 
 export function ProjectDetailStudio({ projectId }: { projectId: string }) {
-  const { refreshBalance } = useStudio();
+  const { refreshBalance, socialAccounts } = useStudio();
   const [loading, setLoading] = useState(true);
   const [isDemo, setIsDemo] = useState(false);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
+  const [publishModal, setPublishModal] = useState<{
+    clip: StudioClip;
+    platform: SocialPlatform;
+  } | null>(null);
 
   const [projectTitle, setProjectTitle] = useState("EarnyBee Studio Project");
   const [channelName, setChannelName] = useState<string | null>(null);
@@ -978,12 +1014,26 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
                 key={clip.id}
                 clip={clip}
                 highlighted={clip.id === activeClipId}
+                showPublishInstagram={socialAccounts.instagram.enabled}
+                showPublishTikTok={socialAccounts.tiktok.enabled}
+                onPublish={(targetClip, platform) =>
+                  setPublishModal({ clip: targetClip, platform })
+                }
                 onFreeRerender={handleFreeRerender}
               />
             ))}
           </section>
         )}
       </div>
+
+      {publishModal && (
+        <SocialPublishModal
+          open={Boolean(publishModal)}
+          clip={publishModal.clip}
+          platform={publishModal.platform}
+          onClose={() => setPublishModal(null)}
+        />
+      )}
     </PageTransition>
   );
 }

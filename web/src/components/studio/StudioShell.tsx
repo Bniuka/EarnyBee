@@ -10,6 +10,7 @@ import {
   LogOut,
   Menu,
   ReceiptText,
+  Share2,
   Sparkles,
   Tag,
   X,
@@ -35,6 +36,12 @@ const NAV_ITEMS = [
     match: ["/new"],
     label: "New Project",
     icon: Sparkles,
+  },
+  {
+    href: "/social",
+    match: ["/social"],
+    label: "Social Media",
+    icon: Share2,
   },
   {
     href: "/pricing",

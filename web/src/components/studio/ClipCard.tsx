@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { type ClipStyle } from "@/lib/pricing";
+import type { SocialPlatform } from "@/lib/social/types";
 import {
   CAPTION_POSITION_OPTIONS,
   CAPTION_PRESETS,
@@ -9,7 +10,8 @@ import {
   type CaptionPosition,
   type CaptionStylePreset,
 } from "./CaptionStylePreview";
-import { formatCredits } from "./StudioContext";
+import { SocialPublishModal } from "./SocialPublishModal";
+import { formatCredits, useStudio } from "./StudioContext";
 
 export interface StudioClip {
   id: string;
@@ -152,11 +154,15 @@ export function ClipCard({
   onToggleSelect,
   onFreeRerender,
 }: ClipCardProps) {
+  const { socialAccounts } = useStudio();
   const initialCaption = parseCaptionStyleAndPosition(
     clip.caption_style,
     clip.caption_position
   );
   const [editing, setEditing] = useState(false);
+  const [publishPlatform, setPublishPlatform] = useState<SocialPlatform | null>(
+    null
+  );
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [captionStyle, setCaptionStyle] = useState<CaptionStylePreset>(
@@ -178,6 +184,12 @@ export function ClipCard({
   const freeRerenderActive = Boolean(
     clip.free_rerender_until &&
       new Date(clip.free_rerender_until).getTime() > Date.now()
+  );
+  const canPublishInstagram = Boolean(
+    clip.download_url && socialAccounts.instagram.enabled
+  );
+  const canPublishTikTok = Boolean(
+    clip.download_url && socialAccounts.tiktok.enabled
   );
 
   const handleSaveRerender = async () => {
@@ -336,6 +348,39 @@ export function ClipCard({
             )}
           </div>
         </div>
+
+        {/* Conditional Social Media Publish Buttons (visible ONLY when configured in /social) */}
+        {(canPublishInstagram || canPublishTikTok) && (
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            {canPublishInstagram && (
+              <button
+                type="button"
+                onClick={() => setPublishPlatform("instagram")}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-pink-400/40 bg-gradient-to-r from-[#F58529]/20 via-[#DD2A7B]/20 to-[#8134AF]/20 px-2.5 py-1.5 text-[11px] font-semibold text-pink-100 transition hover:brightness-125"
+              >
+                Publish to Instagram
+              </button>
+            )}
+            {canPublishTikTok && (
+              <button
+                type="button"
+                onClick={() => setPublishPlatform("tiktok")}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-cyan-400/40 bg-gradient-to-r from-cyan-500/15 to-fuchsia-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-100 transition hover:brightness-125"
+              >
+                Publish to TikTok
+              </button>
+            )}
+          </div>
+        )}
+
+        {publishPlatform && (
+          <SocialPublishModal
+            open={Boolean(publishPlatform)}
+            clip={clip}
+            platform={publishPlatform}
+            onClose={() => setPublishPlatform(null)}
+          />
+        )}
 
         {/* Step 8: 24-hour Free Caption/Style Re-render Drawer */}
         {editing && freeRerenderActive && (
