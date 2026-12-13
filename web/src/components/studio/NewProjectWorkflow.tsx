@@ -210,6 +210,7 @@ export function NewProjectWorkflow() {
     useState<CaptionPosition>("bottom");
   const [musicEnabled, setMusicEnabled] = useState(true);
   const [musicVolume, setMusicVolume] = useState<number>(DEFAULT_MUSIC_VOLUME);
+  const [smartTrackingEnabled, setSmartTrackingEnabled] = useState(true);
   const [language, setLanguage] = useState("auto");
 
   const hookBannerEnabled =
@@ -409,6 +410,7 @@ export function NewProjectWorkflow() {
           language,
           hook_banner_enabled: hookBannerEnabled,
           hook_voiceover_enabled: hookVoiceoverEnabled,
+          smart_tracking_enabled: smartTrackingEnabled,
         }),
       });
       const data = await res.json();
@@ -550,6 +552,7 @@ export function NewProjectWorkflow() {
           music_volume: musicVolume,
           hook_banner_enabled: hookBannerEnabled,
           hook_voiceover_enabled: hookVoiceoverEnabled,
+          smart_tracking_enabled: smartTrackingEnabled,
         }),
       });
       const data = await res.json();
@@ -1304,6 +1307,37 @@ export function NewProjectWorkflow() {
                           Switch style to <strong>Premium</strong> to add background music and control its volume.
                         </p>
                       )}
+                    </div>
+
+                    {/* Active Speaker & Body Motion Tracking (ON by default) */}
+                    <div className="rounded-xl border border-white/10 bg-white/[0.02] px-3.5 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <StudioCheckbox
+                          checked={smartTrackingEnabled}
+                          onChange={setSmartTrackingEnabled}
+                          label={
+                            <span className="text-sm font-semibold text-white">
+                              Active speaker &amp; body tracking
+                            </span>
+                          }
+                        />
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            smartTrackingEnabled
+                              ? "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/35"
+                              : "bg-white/10 text-zinc-300 ring-1 ring-white/15"
+                          }`}
+                        >
+                          {smartTrackingEnabled
+                            ? "Auto Track · Speaker Lock"
+                            : "Static Center Crop"}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 pl-7 text-[11px] leading-relaxed text-zinc-400">
+                        {smartTrackingEnabled
+                          ? "Detects camera cuts, locks onto the person actively speaking in 2-person podcast wide shots (no empty-middle crop), and smoothly follows streamers moving across the frame."
+                          : "Uses a fixed center 9:16 crop — best for centered screen recordings, slides, or gameplay."}
+                      </p>
                     </div>
 
                     {/* Language */}

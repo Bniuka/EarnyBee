@@ -8,6 +8,7 @@ import {
   encodeCaptionStyleWithPosition,
   isMissingCaptionPositionColumnError,
   isMissingMusicVolumeColumnError,
+  isMissingSmartTrackingColumnError,
   parseCaptionStyleAndPosition,
 } from "@/lib/captions";
 import {
@@ -40,6 +41,7 @@ const exportRequestSchema = z.object({
   music_volume: z.number().int().min(0).max(100).optional(),
   hook_banner_enabled: z.boolean().optional(),
   hook_voiceover_enabled: z.boolean().optional(),
+  smart_tracking_enabled: z.boolean().optional(),
 });
 
 /**
@@ -328,14 +330,15 @@ export async function POST(
     })
   );
 
-  // Persist optional intro hook, music & caption preferences onto the parent project before worker render
+  // Persist optional intro hook, music, caption & smart tracking preferences onto the parent project before worker render
   if (
     parsed.data.hook_banner_enabled !== undefined ||
     parsed.data.hook_voiceover_enabled !== undefined ||
     parsed.data.music_enabled !== undefined ||
     parsed.data.music_volume !== undefined ||
     parsed.data.caption_style !== undefined ||
-    parsed.data.caption_position !== undefined
+    parsed.data.caption_position !== undefined ||
+    parsed.data.smart_tracking_enabled !== undefined
   ) {
     const baseProjUpdate: Record<string, unknown> = {};
     if (parsed.data.hook_banner_enabled !== undefined) {
@@ -356,10 +359,12 @@ export async function POST(
 
     let includePosCol = parsed.data.caption_position !== undefined;
     let includeVolCol = parsed.data.music_volume !== undefined;
+    let includeTrackCol = parsed.data.smart_tracking_enabled !== undefined;
     let fallbackPos = false;
     let fallbackVol = false;
+    let fallbackTrack = false;
 
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       const projUpdate: Record<string, unknown> = {
         ...baseProjUpdate,
         ...(includePosCol && parsed.data.caption_position !== undefined
@@ -368,14 +373,18 @@ export async function POST(
         ...(includeVolCol && parsed.data.music_volume !== undefined
           ? { music_volume: parsed.data.music_volume }
           : {}),
+        ...(includeTrackCol && parsed.data.smart_tracking_enabled !== undefined
+          ? { smart_tracking_enabled: parsed.data.smart_tracking_enabled }
+          : {}),
       };
-      if (fallbackPos || fallbackVol) {
+      if (fallbackPos || fallbackVol || fallbackTrack) {
         projUpdate.caption_style = encodeCaptionStyleWithPosition(
           parsed.data.caption_style ?? "default",
           fallbackPos && parsed.data.caption_position
             ? parsed.data.caption_position
             : "bottom",
-          fallbackVol ? parsed.data.music_volume ?? null : null
+          fallbackVol ? parsed.data.music_volume ?? null : null,
+          fallbackTrack ? parsed.data.smart_tracking_enabled ?? null : null
         );
       }
       if (Object.keys(projUpdate).length === 0) break;
@@ -395,6 +404,11 @@ export async function POST(
       if (includeVolCol && isMissingMusicVolumeColumnError(projUpdErr)) {
         includeVolCol = false;
         fallbackVol = true;
+        continue;
+      }
+      if (includeTrackCol && isMissingSmartTrackingColumnError(projUpdErr)) {
+        includeTrackCol = false;
+        fallbackTrack = true;
         continue;
       }
       break;

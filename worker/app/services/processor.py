@@ -22,6 +22,7 @@ from app.services.audio_assets import (
 )
 from app.services.captions import (
     extract_fallback_music_volume,
+    extract_fallback_smart_tracking,
     generate_animated_ass_subtitles,
     resolve_caption_style_and_position,
 )
@@ -405,10 +406,18 @@ def process_job(
                         end_t=end_t,
                         max_height=480,
                     )
+                    raw_st_prev = project.get("smart_tracking_enabled")
+                    fb_st_prev = extract_fallback_smart_tracking(project.get("caption_style"))
+                    prev_smart_tracking = (
+                        bool(raw_st_prev)
+                        if raw_st_prev is not None
+                        else (fb_st_prev if fb_st_prev is not None else True)
+                    )
                     reframe_plan = compute_9x16_reframe_plan(
                         video_path=clip_src,
                         start_time=rel_start,
                         end_time=rel_end,
+                        smart_tracking=prev_smart_tracking,
                     )
 
                     local_mp4 = work_dir / f"preview_{clip_id}.mp4"
@@ -496,6 +505,13 @@ def process_job(
         used_music_counts = _get_project_music_usage(project_id)
         hook_banner_enabled = bool(project.get("hook_banner_enabled", True))
         hook_voiceover_enabled = bool(project.get("hook_voiceover_enabled", False))
+        raw_smart_tracking = project.get("smart_tracking_enabled")
+        fallback_smart_tracking = extract_fallback_smart_tracking(project.get("caption_style"))
+        smart_tracking_enabled = (
+            bool(raw_smart_tracking)
+            if raw_smart_tracking is not None
+            else (fallback_smart_tracking if fallback_smart_tracking is not None else True)
+        )
         project_caption_style, project_caption_position = (
             resolve_caption_style_and_position(
                 project.get("caption_style"),
@@ -796,6 +812,7 @@ def process_job(
                     video_path=clip_src,
                     start_time=rel_start,
                     end_time=rel_end,
+                    smart_tracking=smart_tracking_enabled,
                 )
 
                 ass_path: Optional[Path] = None

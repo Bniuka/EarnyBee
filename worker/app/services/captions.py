@@ -154,6 +154,16 @@ def extract_fallback_music_volume(caption_style: Optional[str]) -> Optional[int]
     return max(0, min(100, int(m.group(1))))
 
 
+def extract_fallback_smart_tracking(caption_style: Optional[str]) -> Optional[bool]:
+    """Extracts optional `#st0`/`#st1` fallback smart-tracking token if DB column isn't migrated yet."""
+    raw = str(caption_style or "").strip()
+    if "#st0" in raw:
+        return False
+    if "#st1" in raw:
+        return True
+    return None
+
+
 def resolve_caption_style_and_position(
     caption_style: Optional[str] = "default",
     caption_position: Optional[str] = None,

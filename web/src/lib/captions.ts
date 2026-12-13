@@ -89,18 +89,24 @@ export function parseCaptionStyleAndPosition(
 }
 
 /**
- * Fallback encoding when writing to a database where `caption_position` and/or
- * `music_volume` migrations have not yet been applied.
+ * Fallback encoding when writing to a database where `caption_position`,
+ * `music_volume`, and/or `smart_tracking_enabled` migrations have not yet been applied.
  */
 export function encodeCaptionStyleWithPosition(
   style: CaptionStylePreset,
   position: CaptionPosition,
-  musicVolume?: number | null
+  musicVolume?: number | null,
+  smartTracking?: boolean | null
 ): string {
   let encoded = position === "bottom" ? style : `${style}@${position}`;
   if (typeof musicVolume === "number" && Number.isFinite(musicVolume)) {
     const clamped = Math.max(0, Math.min(100, Math.round(musicVolume)));
     encoded += `#v${clamped}`;
+  }
+  if (smartTracking === false) {
+    encoded += "#st0";
+  } else if (smartTracking === true) {
+    encoded += "#st1";
   }
   return encoded;
 }
@@ -121,4 +127,12 @@ export function isMissingMusicVolumeColumnError(
   if (!err) return false;
   const combined = `${err.message ?? ""} ${err.details ?? ""}`.toLowerCase();
   return combined.includes("music_volume");
+}
+
+export function isMissingSmartTrackingColumnError(
+  err: { message?: string | null; details?: string | null } | null | undefined
+): boolean {
+  if (!err) return false;
+  const combined = `${err.message ?? ""} ${err.details ?? ""}`.toLowerCase();
+  return combined.includes("smart_tracking_enabled");
 }
