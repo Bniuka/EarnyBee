@@ -59,8 +59,8 @@ export function SocialMediaSettings() {
     text: string;
   } | null>(null);
 
-  // Manual token setup state — Instagram
-  const [showIgManual, setShowIgManual] = useState(false);
+  // Manual token setup state — Instagram (open by default until connected)
+  const [showIgManual, setShowIgManual] = useState(true);
   const [igAccountId, setIgAccountId] = useState("");
   const [igUsername, setIgUsername] = useState("");
   const [igToken, setIgToken] = useState("");
@@ -70,8 +70,8 @@ export function SocialMediaSettings() {
   >("graph.facebook.com");
   const [savingIg, setSavingIg] = useState(false);
 
-  // Manual token setup state — TikTok
-  const [showTtManual, setShowTtManual] = useState(false);
+  // Manual token setup state — TikTok (open by default until connected)
+  const [showTtManual, setShowTtManual] = useState(true);
   const [ttUsername, setTtUsername] = useState("");
   const [ttToken, setTtToken] = useState("");
   const [ttRefreshToken, setTtRefreshToken] = useState("");
@@ -110,6 +110,7 @@ export function SocialMediaSettings() {
     setIgUsername(ig.accountUsername ?? "");
     setIgShareToFeed(ig.settings.share_to_feed ?? true);
     setIgGraphHost(ig.settings.graph_api_host ?? "graph.facebook.com");
+    if (ig.connected) setShowIgManual(false);
 
     const tt = socialAccounts.tiktok;
     setTtUsername(tt.accountUsername ?? "");
@@ -118,6 +119,7 @@ export function SocialMediaSettings() {
     setTtAllowComment(tt.settings.allow_comment ?? true);
     setTtAllowDuet(tt.settings.allow_duet ?? true);
     setTtAllowStitch(tt.settings.allow_stitch ?? true);
+    if (tt.connected) setShowTtManual(false);
   }, [socialAccounts]);
 
   const handleSaveInstagram = async (opts?: { toggleEnabled?: boolean }) => {
@@ -470,62 +472,70 @@ export function SocialMediaSettings() {
                     </div>
                   </div>
                   <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="block text-[11px] font-medium text-zinc-300">
-                        Access Token {ig.connected ? "(leave blank to keep current)" : "*"}
-                      </label>
-                      <div className="flex flex-wrap items-center gap-2">
+                    <label className="block text-[11px] font-semibold text-zinc-200">
+                      Access Token {ig.connected ? "(leave blank to keep current)" : "*"}
+                    </label>
+
+                    {/* Direct clickable URL bar right above Access Token blank */}
+                    <div className="mt-1.5 rounded-xl border border-pink-400/35 bg-pink-500/10 p-3 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-pink-200">
+                            Where to get your Instagram Access Token:
+                          </div>
+                          <a
+                            href="https://developers.facebook.com/tools/explorer/"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-0.5 block break-all font-mono text-[11px] font-semibold text-white underline decoration-pink-400 underline-offset-2 hover:text-pink-200"
+                          >
+                            https://developers.facebook.com/tools/explorer/
+                          </a>
+                        </div>
                         <a
                           href="https://developers.facebook.com/tools/explorer/"
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-pink-400/35 bg-pink-500/15 px-2 py-0.5 text-[10px] font-semibold text-pink-200 transition hover:bg-pink-500/25"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-gradient-to-r from-[#F58529] via-[#DD2A7B] to-[#8134AF] px-2.5 py-1.5 text-[11px] font-bold text-white shadow-sm transition hover:brightness-110"
                         >
-                          Get Token (Meta Graph Explorer)
-                          <ExternalLink className="h-2.5 w-2.5" />
-                        </a>
-                        <a
-                          href="https://developers.facebook.com/apps/"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-zinc-300 transition hover:bg-white/10"
-                        >
-                          Meta Apps
-                          <ExternalLink className="h-2.5 w-2.5" />
+                          Open Token Page
+                          <ExternalLink className="h-3 w-3" />
                         </a>
                       </div>
+
+                      <ol className="mt-2 list-decimal space-y-1 border-t border-pink-400/20 pt-2 pl-4 text-[11px] leading-relaxed text-zinc-200">
+                        <li>
+                          Open the link above (or create a Meta App at{" "}
+                          <a
+                            href="https://developers.facebook.com/apps/"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-semibold text-pink-200 underline hover:text-white"
+                          >
+                            developers.facebook.com/apps
+                          </a>
+                          ). Make sure your Instagram is a Business/Creator account linked to a Facebook Page.
+                        </li>
+                        <li>
+                          Add permissions <code className="text-pink-200">instagram_basic</code>,{" "}
+                          <code className="text-pink-200">instagram_content_publish</code>, and{" "}
+                          <code className="text-pink-200">pages_show_list</code> → click{" "}
+                          <strong className="text-white">Generate Access Token</strong> and paste it below.
+                        </li>
+                        <li>
+                          For <strong className="text-white">Instagram Account ID</strong>: run{" "}
+                          <code className="text-pink-200">me/accounts?fields=instagram_business_account</code>{" "}
+                          and copy <code className="text-pink-200">instagram_business_account.id</code>.
+                        </li>
+                      </ol>
                     </div>
-                    <ol className="mt-1.5 list-decimal space-y-1 rounded-lg border border-pink-400/20 bg-pink-500/[0.06] py-2 pr-3 pl-6 text-[11px] leading-relaxed text-zinc-300">
-                      <li>
-                        Open{" "}
-                        <a
-                          href="https://developers.facebook.com/tools/explorer/"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-semibold text-pink-200 underline hover:text-white"
-                        >
-                          Meta Graph API Explorer
-                        </a>{" "}
-                        and select your Meta App (Instagram must be a Business/Creator account linked to a Facebook Page).
-                      </li>
-                      <li>
-                        Add permissions <code className="text-pink-200">instagram_basic</code>,{" "}
-                        <code className="text-pink-200">instagram_content_publish</code>, and{" "}
-                        <code className="text-pink-200">pages_show_list</code>, then click{" "}
-                        <strong className="text-white">Generate Access Token</strong> and paste it below.
-                      </li>
-                      <li>
-                        Need your Account ID? Query{" "}
-                        <code className="text-pink-200">me/accounts?fields=instagram_business_account</code>{" "}
-                        in Graph Explorer and copy <code className="text-pink-200">instagram_business_account.id</code>.
-                      </li>
-                    </ol>
+
                     <input
                       type="password"
                       value={igToken}
                       onChange={(e) => setIgToken(e.target.value)}
-                      placeholder="EAAG..."
-                      className="mt-2 w-full rounded-lg border border-white/12 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder:text-zinc-600"
+                      placeholder="Paste Instagram Access Token here (EAAG...)"
+                      className="mt-2 w-full rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder:text-zinc-500"
                     />
                   </div>
                   <div>
@@ -704,72 +714,71 @@ export function SocialMediaSettings() {
                     />
                   </div>
                   <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="block text-[11px] font-medium text-zinc-300">
-                        Access Token {tt.connected ? "(leave blank to keep current)" : "*"}
-                      </label>
-                      <div className="flex flex-wrap items-center gap-2">
+                    <label className="block text-[11px] font-semibold text-zinc-200">
+                      Access Token {tt.connected ? "(leave blank to keep current)" : "*"}
+                    </label>
+
+                    {/* Direct clickable URL bar right above Access Token blank */}
+                    <div className="mt-1.5 rounded-xl border border-cyan-400/35 bg-cyan-500/10 p-3 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-cyan-200">
+                            Where to get your TikTok Access Token:
+                          </div>
+                          <a
+                            href="https://developers.tiktok.com/apps/"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-0.5 block break-all font-mono text-[11px] font-semibold text-white underline decoration-cyan-400 underline-offset-2 hover:text-cyan-200"
+                          >
+                            https://developers.tiktok.com/apps/
+                          </a>
+                        </div>
                         <a
                           href="https://developers.tiktok.com/apps/"
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-cyan-400/35 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-gradient-to-r from-cyan-400 via-sky-500 to-fuchsia-500 px-2.5 py-1.5 text-[11px] font-bold text-zinc-950 shadow-sm transition hover:brightness-110"
                         >
-                          Open TikTok Developer Portal
-                          <ExternalLink className="h-2.5 w-2.5" />
-                        </a>
-                        <a
-                          href="https://developers.tiktok.com/doc/oauth-user-access-token-management/"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-zinc-300 transition hover:bg-white/10"
-                        >
-                          Token Guide
-                          <ExternalLink className="h-2.5 w-2.5" />
+                          Open Token Page
+                          <ExternalLink className="h-3 w-3" />
                         </a>
                       </div>
+
+                      <ol className="mt-2 list-decimal space-y-1 border-t border-cyan-400/20 pt-2 pl-4 text-[11px] leading-relaxed text-zinc-200">
+                        <li>
+                          Open the link above, select (or create) your app / Sandbox, and add{" "}
+                          <strong className="text-white">Login Kit</strong> +{" "}
+                          <strong className="text-white">Content Posting API</strong>.
+                        </li>
+                        <li>
+                          Authorize your TikTok account with scopes{" "}
+                          <code className="text-cyan-200">user.info.basic</code>,{" "}
+                          <code className="text-cyan-200">video.upload</code>, and{" "}
+                          <code className="text-cyan-200">video.publish</code> (
+                          <a
+                            href="https://developers.tiktok.com/doc/oauth-user-access-token-management/"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-semibold text-cyan-200 underline hover:text-white"
+                          >
+                            Token Management Docs
+                          </a>
+                          ).
+                        </li>
+                        <li>
+                          Copy the returned <code className="text-cyan-200">access_token</code> (starts with{" "}
+                          <code className="text-cyan-200">act.</code>) and paste it below.
+                        </li>
+                      </ol>
                     </div>
-                    <ol className="mt-1.5 list-decimal space-y-1 rounded-lg border border-cyan-400/20 bg-cyan-500/[0.06] py-2 pr-3 pl-6 text-[11px] leading-relaxed text-zinc-300">
-                      <li>
-                        Open{" "}
-                        <a
-                          href="https://developers.tiktok.com/apps/"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-semibold text-cyan-200 underline hover:text-white"
-                        >
-                          TikTok for Developers
-                        </a>{" "}
-                        → open or create your app (or Sandbox) and enable{" "}
-                        <strong className="text-white">Login Kit</strong> +{" "}
-                        <strong className="text-white">Content Posting API</strong>.
-                      </li>
-                      <li>
-                        Authorize your TikTok account with scopes{" "}
-                        <code className="text-cyan-200">user.info.basic</code>,{" "}
-                        <code className="text-cyan-200">video.upload</code>, and{" "}
-                        <code className="text-cyan-200">video.publish</code> (see{" "}
-                        <a
-                          href="https://developers.tiktok.com/doc/oauth-user-access-token-management/"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-semibold text-cyan-200 underline hover:text-white"
-                        >
-                          TikTok OAuth Token Guide
-                        </a>
-                        ).
-                      </li>
-                      <li>
-                        Copy the returned <code className="text-cyan-200">access_token</code> (starts with{" "}
-                        <code className="text-cyan-200">act.</code>) and paste it below.
-                      </li>
-                    </ol>
+
                     <input
                       type="password"
                       value={ttToken}
                       onChange={(e) => setTtToken(e.target.value)}
-                      placeholder="act.xxxx..."
-                      className="mt-2 w-full rounded-lg border border-white/12 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder:text-zinc-600"
+                      placeholder="Paste TikTok Access Token here (act.xxxx...)"
+                      className="mt-2 w-full rounded-lg border border-white/15 bg-zinc-950 px-3 py-2 font-mono text-xs text-white placeholder:text-zinc-500"
                     />
                   </div>
                   <div>
