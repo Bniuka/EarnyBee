@@ -5,6 +5,7 @@ import {
   checkJobCreationRateLimit,
   validateMaxSourceDuration,
 } from "@/lib/abuse/protection";
+import { qualifyCreditReferralOnProjectCreated } from "@/lib/affiliate/service";
 import { runClipSelectionForJob } from "@/lib/ai/run-clip-selection";
 import {
   ApifyActorError,
@@ -491,6 +492,12 @@ export async function POST(request: Request) {
       { status: 500 }
     );
   }
+
+  // Trigger Affiliate-for-Credits qualification (email verified + first project created)
+  void qualifyCreditReferralOnProjectCreated(adminSupabase, {
+    userId: user.id,
+    emailVerified,
+  });
 
   // 10. Reserve ONLY the analysis fee (atomic, idempotent)
   let analysisReservationId: string | null = null;

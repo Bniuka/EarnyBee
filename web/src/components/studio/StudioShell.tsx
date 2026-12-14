@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import React, { useState } from "react";
 import { motion } from "framer-motion";
 import {
+  BadgeDollarSign,
   LayoutGrid,
   LogIn,
   LogOut,
@@ -42,6 +43,12 @@ const NAV_ITEMS = [
     match: ["/social"],
     label: "Social Media",
     icon: Share2,
+  },
+  {
+    href: "/affiliate",
+    match: ["/affiliate"],
+    label: "Affiliate",
+    icon: BadgeDollarSign,
   },
   {
     href: "/pricing",

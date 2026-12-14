@@ -1,7 +1,21 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { checkSignupRateLimit, getClientIp } from "@/lib/abuse/protection";
-import { createRequestSupabaseClient } from "@/lib/supabase/server";
+import { AFFILIATE_REF_COOKIE } from "@/lib/affiliate/constants";
+import { attributeUserSignupToReferral } from "@/lib/affiliate/service";
+import {
+  createRequestSupabaseClient,
+  createServiceRoleSupabaseClient,
+} from "@/lib/supabase/server";
+
+function readCookieValue(cookieHeader: string | null, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) return decodeURIComponent(rest.join("="));
+  }
+  return null;
+}
 
 const signupSchema = z.object({
   firstName: z
@@ -19,6 +33,7 @@ const signupSchema = z.object({
     .string()
     .min(8, "Password must be at least 8 characters long.")
     .max(128, "Password is too long."),
+  referralCode: z.string().trim().max(40).optional(),
 });
 
 /**
@@ -103,6 +118,25 @@ export async function POST(request: Request) {
   }
 
   const emailVerified = Boolean(data.user?.email_confirmed_at);
+
+  // Lock affiliate attribution at signup (non-fatal if affiliate migration not yet applied)
+  const refCode =
+    parsed.data.referralCode?.trim() ||
+    readCookieValue(request.headers.get("cookie"), AFFILIATE_REF_COOKIE);
+  if (data.user?.id && refCode) {
+    try {
+      const adminSupabase = createServiceRoleSupabaseClient();
+      await attributeUserSignupToReferral(adminSupabase, {
+        referredUserId: data.user.id,
+        referredEmail: parsed.data.email,
+        referralCode: refCode,
+        ip,
+        emailVerified,
+      });
+    } catch {
+      // Non-fatal: never block user signup
+    }
+  }
 
   return NextResponse.json(
     {

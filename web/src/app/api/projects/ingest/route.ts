@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { checkJobCreationRateLimit } from "@/lib/abuse/protection";
+import { qualifyCreditReferralOnProjectCreated } from "@/lib/affiliate/service";
 import {
   CAPTION_POSITIONS,
   CAPTION_STYLE_IDS,
@@ -15,7 +16,10 @@ import {
   YouTubeAccessError,
 } from "@/lib/apify/errors";
 import { fetchYoutubeTranscriptAndMetadata } from "@/lib/apify/transcript";
-import { createRequestSupabaseClient } from "@/lib/supabase/server";
+import {
+  createRequestSupabaseClient,
+  createServiceRoleSupabaseClient,
+} from "@/lib/supabase/server";
 import { parseYoutubeUrl } from "@/lib/youtube";
 
 const ingestRequestSchema = z.object({
@@ -245,6 +249,16 @@ export async function POST(request: Request) {
   }
 
   // 7. Transition job to 'fetching' and run Apify ingest (primary + fallback + spend guard)
+  try {
+    const adminSupabase = createServiceRoleSupabaseClient();
+    void qualifyCreditReferralOnProjectCreated(adminSupabase, {
+      userId: user.id,
+      emailVerified: Boolean(user.email_confirmed_at),
+    });
+  } catch {
+    // Non-fatal
+  }
+
   await supabase
     .from("jobs")
     .update({ status: "fetching", progress: 10 })

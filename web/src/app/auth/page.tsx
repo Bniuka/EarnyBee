@@ -93,7 +93,11 @@ export default function AuthPage() {
 
     try {
       if (mode === "signup") {
-        // Uses our Section 7 IP rate-limited signup route
+        // Uses our Section 7 IP rate-limited signup route (plus optional `?ref=` affiliate attribution)
+        const refParam =
+          typeof window !== "undefined"
+            ? new URLSearchParams(window.location.search).get("ref")?.trim()
+            : undefined;
         const res = await fetch("/api/auth/signup", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -102,6 +106,7 @@ export default function AuthPage() {
             lastName: lastName.trim(),
             email: email.trim(),
             password,
+            ...(refParam ? { referralCode: refParam } : {}),
           }),
         });
         const data = await res.json();

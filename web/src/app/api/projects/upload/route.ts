@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { checkJobCreationRateLimit } from "@/lib/abuse/protection";
+import { qualifyCreditReferralOnProjectCreated } from "@/lib/affiliate/service";
 import {
   CAPTION_POSITIONS,
   CAPTION_STYLE_IDS,
@@ -16,7 +17,10 @@ import {
   fetchGoogleDriveVideoMetadata,
   parseGoogleDriveFileId,
 } from "@/lib/google-drive";
-import { createRequestSupabaseClient } from "@/lib/supabase/server";
+import {
+  createRequestSupabaseClient,
+  createServiceRoleSupabaseClient,
+} from "@/lib/supabase/server";
 
 const commonFields = {
   clips_requested: z
@@ -266,6 +270,16 @@ export async function POST(request: Request) {
       );
     }
 
+    try {
+      const adminSupabase = createServiceRoleSupabaseClient();
+      void qualifyCreditReferralOnProjectCreated(adminSupabase, {
+        userId: user.id,
+        emailVerified: Boolean(user.email_confirmed_at),
+      });
+    } catch {
+      // Non-fatal
+    }
+
     return NextResponse.json(
       {
         project,
@@ -422,6 +436,16 @@ export async function POST(request: Request) {
       .eq("id", job.id)
       .select()
       .single();
+
+    try {
+      const adminSupabase = createServiceRoleSupabaseClient();
+      void qualifyCreditReferralOnProjectCreated(adminSupabase, {
+        userId: user.id,
+        emailVerified: Boolean(user.email_confirmed_at),
+      });
+    } catch {
+      // Non-fatal
+    }
 
     return NextResponse.json(
       {

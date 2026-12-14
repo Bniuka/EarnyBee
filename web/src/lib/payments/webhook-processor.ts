@@ -1,5 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  recordMoneyReferralCommission,
+  reverseMoneyReferralCommission,
+} from "@/lib/affiliate/service";
+import {
   clawbackPurchasedCredits,
   grantPurchasedCredits,
 } from "@/lib/credits/service";
@@ -68,6 +72,18 @@ export interface PaymentWebhookStore {
     freeBalance: number;
     purchasedBalance: number;
   }>;
+  recordAffiliateCommission?(input: {
+    buyerUserId: string;
+    paddleEventId: string;
+    paddleTransactionId: string;
+    packId: string | null;
+    saleAmountCents: number;
+    currency: string;
+  }): Promise<void>;
+  reverseAffiliateCommission?(input: {
+    paddleTransactionId: string;
+    reason: string;
+  }): Promise<void>;
 }
 
 export interface WebhookProcessResult {
@@ -195,6 +211,12 @@ export function createSupabasePaymentWebhookStore(
     grantPurchasedCredits: (input) => grantPurchasedCredits(adminSupabase, input),
     clawbackPurchasedCredits: (input) =>
       clawbackPurchasedCredits(adminSupabase, input),
+    recordAffiliateCommission: async (input) => {
+      await recordMoneyReferralCommission(adminSupabase, input);
+    },
+    reverseAffiliateCommission: async (input) => {
+      await reverseMoneyReferralCommission(adminSupabase, input);
+    },
   };
 }
 
@@ -362,6 +384,9 @@ export async function processPaddleWebhookEvent(params: {
       const totals = getNestedRecord(details, "totals");
       const amountCents =
         parseCentsString(totals?.total) ?? pack.priceCents * quantity;
+      // Commission is calculated on subtotal excluding VAT/tax when available
+      const commissionableCents =
+        parseCentsString(totals?.subtotal) ?? amountCents;
       const currency =
         typeof data.currency_code === "string"
           ? data.currency_code
@@ -374,6 +399,17 @@ export async function processPaddleWebhookEvent(params: {
         idempotencyKey: `paddle:purchase:${eventId}`,
         note: `Purchased ${pack.name} pack (${creditsToGrant} credits, txn ${txnId})`,
       });
+
+      if (!grantRes.alreadyProcessed && params.store.recordAffiliateCommission) {
+        await params.store.recordAffiliateCommission({
+          buyerUserId: userId,
+          paddleEventId: eventId,
+          paddleTransactionId: txnId,
+          packId: pack.id,
+          saleAmountCents: commissionableCents,
+          currency,
+        });
+      }
 
       await params.store.finalizeEvent("paddle", eventId, {
         userId,
@@ -490,6 +526,13 @@ export async function processPaddleWebhookEvent(params: {
         idempotencyKey: `paddle:clawback:${eventId}`,
         note: `${reasonLabel} credit removal (${creditsToRemove} cr, txn ${transactionId || eventId})`,
       });
+
+      if (transactionId && params.store.reverseAffiliateCommission) {
+        await params.store.reverseAffiliateCommission({
+          paddleTransactionId: transactionId,
+          reason: `${reasonLabel} (Paddle event ${eventId})`,
+        });
+      }
 
       await params.store.finalizeEvent("paddle", eventId, {
         userId,

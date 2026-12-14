@@ -1,6 +1,7 @@
 "use client";
 
 import { usePathname } from "next/navigation";
+import { AffiliateRefTracker } from "./AffiliateRefTracker";
 import { BuyCreditsModal } from "./BuyCreditsModal";
 import { StudioShell } from "./StudioShell";
 
@@ -9,8 +10,8 @@ const STANDALONE_ROUTES = new Set(["/", "/auth"]);
 /**
  * Renders full-bleed cinematic pages (Landing `/` and Auth `/auth`) without
  * the app sidebar, while wrapping all studio routes (`/dashboard`, `/new`,
- * `/projects/*`, `/pricing`, `/billing`) inside `StudioShell`.
- * Always mounts the global `BuyCreditsModal` so any page can open checkout.
+ * `/projects/*`, `/pricing`, `/billing`, `/affiliate`) inside `StudioShell`.
+ * Always mounts the global `BuyCreditsModal` and `AffiliateRefTracker`.
  */
 export function AppShellRouter({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -19,11 +20,17 @@ export function AppShellRouter({ children }: { children: React.ReactNode }) {
   if (isStandalone) {
     return (
       <>
+        <AffiliateRefTracker />
         {children}
         <BuyCreditsModal />
       </>
     );
   }
 
-  return <StudioShell>{children}</StudioShell>;
+  return (
+    <>
+      <AffiliateRefTracker />
+      <StudioShell>{children}</StudioShell>
+    </>
+  );
 }
