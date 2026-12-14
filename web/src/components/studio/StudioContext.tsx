@@ -15,14 +15,6 @@ import {
   type PricingConfig,
 } from "@/lib/pricing";
 import {
-  DEFAULT_INSTAGRAM_SETTINGS,
-  DEFAULT_TIKTOK_SETTINGS,
-  type SocialAccountPublic,
-  type SocialOAuthAvailability,
-  type SocialPlatform,
-  type SocialPostRecord,
-} from "@/lib/social/types";
-import {
   clearRememberMePreference,
   createBrowserSupabaseClient,
   shouldExpireUnrememberedSession,
@@ -70,11 +62,6 @@ interface StudioContextValue {
   pricingConfig: PricingConfig;
   creditPacks: readonly CreditPack[];
   transactions: StudioTransaction[];
-  socialAccounts: Record<SocialPlatform, SocialAccountPublic>;
-  socialAvailability: SocialOAuthAvailability;
-  recentSocialPosts: SocialPostRecord[];
-  socialLoading: boolean;
-  refreshSocialAccounts: () => Promise<void>;
   loading: boolean;
   authenticated: boolean;
   isLowCredits: boolean;
@@ -85,44 +72,6 @@ interface StudioContextValue {
   openBuyCreditsModal: (opts?: Omit<BuyModalState, "open">) => void;
   closeBuyCreditsModal: () => void;
 }
-
-const DEFAULT_SOCIAL_ACCOUNTS: Record<SocialPlatform, SocialAccountPublic> = {
-  instagram: {
-    id: null,
-    platform: "instagram",
-    connected: false,
-    enabled: false,
-    authMode: "oauth",
-    accountId: null,
-    accountUsername: null,
-    accountName: null,
-    avatarUrl: null,
-    tokenExpiresAt: null,
-    settings: { ...DEFAULT_INSTAGRAM_SETTINGS },
-    updatedAt: null,
-  },
-  tiktok: {
-    id: null,
-    platform: "tiktok",
-    connected: false,
-    enabled: false,
-    authMode: "oauth",
-    accountId: null,
-    accountUsername: null,
-    accountName: null,
-    avatarUrl: null,
-    tokenExpiresAt: null,
-    settings: { ...DEFAULT_TIKTOK_SETTINGS },
-    updatedAt: null,
-  },
-};
-
-const DEFAULT_SOCIAL_AVAILABILITY: SocialOAuthAvailability = {
-  instagramOAuthConfigured: false,
-  tiktokOAuthConfigured: false,
-  apifyConfigured: false,
-  migrationReady: true,
-};
 
 const LOW_CREDIT_THRESHOLD = 25;
 
@@ -151,41 +100,9 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
   const [creditPacks, setCreditPacks] =
     useState<readonly CreditPack[]>(CREDIT_PACKS);
   const [transactions, setTransactions] = useState<StudioTransaction[]>([]);
-  const [socialAccounts, setSocialAccounts] = useState<
-    Record<SocialPlatform, SocialAccountPublic>
-  >(DEFAULT_SOCIAL_ACCOUNTS);
-  const [socialAvailability, setSocialAvailability] =
-    useState<SocialOAuthAvailability>(DEFAULT_SOCIAL_AVAILABILITY);
-  const [recentSocialPosts, setRecentSocialPosts] = useState<
-    SocialPostRecord[]
-  >([]);
-  const [socialLoading, setSocialLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [authenticated, setAuthenticated] = useState(false);
   const [buyModal, setBuyModal] = useState<BuyModalState>({ open: false });
-
-  const refreshSocialAccounts = useCallback(async () => {
-    setSocialLoading(true);
-    try {
-      const res = await fetch("/api/social/accounts", { cache: "no-store" });
-      if (res.status === 401) {
-        setSocialAccounts(DEFAULT_SOCIAL_ACCOUNTS);
-        setRecentSocialPosts([]);
-        return;
-      }
-      if (!res.ok) return;
-      const data = await res.json();
-      if (data.accounts) setSocialAccounts(data.accounts);
-      if (data.availability) setSocialAvailability(data.availability);
-      if (Array.isArray(data.recentPosts)) {
-        setRecentSocialPosts(data.recentPosts);
-      }
-    } catch {
-      // Keep previous/default state safely when offline
-    } finally {
-      setSocialLoading(false);
-    }
-  }, []);
 
   const refreshBalance = useCallback(async () => {
     setLoading(true);
@@ -195,7 +112,6 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       });
       if (res.status === 401) {
         setAuthenticated(false);
-        setSocialAccounts(DEFAULT_SOCIAL_ACCOUNTS);
         return;
       }
       if (!res.ok) return;
@@ -209,13 +125,12 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       if (Array.isArray(data.transactions)) {
         setTransactions(data.transactions);
       }
-      void refreshSocialAccounts();
     } catch {
       // Keep fallback state cleanly when offline/unauthenticated
     } finally {
       setLoading(false);
     }
-  }, [refreshSocialAccounts]);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -298,11 +213,6 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       pricingConfig,
       creditPacks,
       transactions,
-      socialAccounts,
-      socialAvailability,
-      recentSocialPosts,
-      socialLoading,
-      refreshSocialAccounts,
       loading,
       authenticated,
       isLowCredits: balance.totalCredits <= LOW_CREDIT_THRESHOLD,
@@ -318,11 +228,6 @@ export function StudioProvider({ children }: { children: React.ReactNode }) {
       pricingConfig,
       creditPacks,
       transactions,
-      socialAccounts,
-      socialAvailability,
-      recentSocialPosts,
-      socialLoading,
-      refreshSocialAccounts,
       loading,
       authenticated,
       refreshBalance,

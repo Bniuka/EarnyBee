@@ -11,6 +11,7 @@ import {
   Edit3,
   Play,
   Radio,
+  Share2,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
@@ -121,8 +122,6 @@ interface VerticalClipCardProps {
   clip: StudioClip;
   highlighted: boolean;
   transcriptSegments?: readonly TranscriptSegmentInput[];
-  showPublishInstagram: boolean;
-  showPublishTikTok: boolean;
   onPublish: (clip: StudioClip, platform: SocialPlatform) => void;
   onFreeRerender: (
     clipId: string,
@@ -140,8 +139,6 @@ function VerticalClipShowpieceCard({
   clip,
   highlighted,
   transcriptSegments,
-  showPublishInstagram,
-  showPublishTikTok,
   onPublish,
   onFreeRerender,
 }: VerticalClipCardProps) {
@@ -486,28 +483,16 @@ function VerticalClipShowpieceCard({
           </button>
         </div>
 
-        {/* Conditional Publish to Instagram / TikTok (ONLY visible if configured in /social) */}
-        {clip.download_url && (showPublishInstagram || showPublishTikTok) && (
-          <div className="mt-2 flex flex-wrap gap-2">
-            {showPublishInstagram && (
-              <button
-                type="button"
-                onClick={() => onPublish(clip, "instagram")}
-                className="inline-flex flex-1 items-center justify-center rounded-xl border border-pink-400/40 bg-gradient-to-r from-[#F58529]/20 via-[#DD2A7B]/20 to-[#8134AF]/20 px-2.5 py-2 text-[11px] font-semibold text-pink-100 transition hover:brightness-125"
-              >
-                Publish Instagram
-              </button>
-            )}
-            {showPublishTikTok && (
-              <button
-                type="button"
-                onClick={() => onPublish(clip, "tiktok")}
-                className="inline-flex flex-1 items-center justify-center rounded-xl border border-cyan-400/40 bg-gradient-to-r from-cyan-500/15 to-fuchsia-500/15 px-2.5 py-2 text-[11px] font-semibold text-cyan-100 transition hover:brightness-125"
-              >
-                Publish TikTok
-              </button>
-            )}
-          </div>
+        {/* 1-Tap Share to Instagram Reels / YouTube Shorts / TikTok (Zero setup) */}
+        {clip.download_url && (
+          <button
+            type="button"
+            onClick={() => onPublish(clip, "instagram")}
+            className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-violet-400/40 bg-violet-500/15 px-3 py-2 text-[11px] font-semibold text-violet-100 transition hover:bg-violet-500/25"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            Share · IG / Shorts / TikTok
+          </button>
         )}
 
         {editMsg && (
@@ -594,7 +579,7 @@ function VerticalClipShowpieceCard({
 }
 
 export function ProjectDetailStudio({ projectId }: { projectId: string }) {
-  const { refreshBalance, socialAccounts } = useStudio();
+  const { refreshBalance } = useStudio();
   const [loading, setLoading] = useState(true);
   const [isDemo, setIsDemo] = useState(false);
   const [realtimeConnected, setRealtimeConnected] = useState(false);
@@ -1046,8 +1031,6 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
                 clip={clip}
                 highlighted={clip.id === activeClipId}
                 transcriptSegments={transcriptSegments}
-                showPublishInstagram={socialAccounts.instagram.enabled}
-                showPublishTikTok={socialAccounts.tiktok.enabled}
                 onPublish={(targetClip, platform) =>
                   setPublishModal({ clip: targetClip, platform })
                 }
@@ -1062,7 +1045,7 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
         <SocialPublishModal
           open={Boolean(publishModal)}
           clip={publishModal.clip}
-          platform={publishModal.platform}
+          initialPlatform={publishModal.platform}
           onClose={() => setPublishModal(null)}
         />
       )}

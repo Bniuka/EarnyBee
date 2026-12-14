@@ -16,7 +16,7 @@ import {
 } from "./CaptionStylePreview";
 import { EditorialMixPhraseEditor } from "./EditorialMixPhraseEditor";
 import { SocialPublishModal } from "./SocialPublishModal";
-import { formatCredits, useStudio } from "./StudioContext";
+import { formatCredits } from "./StudioContext";
 
 export interface StudioClip {
   id: string;
@@ -172,7 +172,6 @@ export function ClipCard({
   onToggleSelect,
   onFreeRerender,
 }: ClipCardProps) {
-  const { socialAccounts } = useStudio();
   const initialCaption = parseCaptionStyleAndPosition(
     clip.caption_style,
     clip.caption_position
@@ -206,12 +205,6 @@ export function ClipCard({
   const freeRerenderActive = Boolean(
     clip.free_rerender_until &&
       new Date(clip.free_rerender_until).getTime() > Date.now()
-  );
-  const canPublishInstagram = Boolean(
-    clip.download_url && socialAccounts.instagram.enabled
-  );
-  const canPublishTikTok = Boolean(
-    clip.download_url && socialAccounts.tiktok.enabled
   );
 
   const handleSaveRerender = async () => {
@@ -384,27 +377,16 @@ export function ClipCard({
           </div>
         </div>
 
-        {/* Conditional Social Media Publish Buttons (visible ONLY when configured in /social) */}
-        {(canPublishInstagram || canPublishTikTok) && (
-          <div className="mt-2.5 flex flex-wrap gap-2">
-            {canPublishInstagram && (
-              <button
-                type="button"
-                onClick={() => setPublishPlatform("instagram")}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-pink-400/40 bg-gradient-to-r from-[#F58529]/20 via-[#DD2A7B]/20 to-[#8134AF]/20 px-2.5 py-1.5 text-[11px] font-semibold text-pink-100 transition hover:brightness-125"
-              >
-                Publish to Instagram
-              </button>
-            )}
-            {canPublishTikTok && (
-              <button
-                type="button"
-                onClick={() => setPublishPlatform("tiktok")}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-cyan-400/40 bg-gradient-to-r from-cyan-500/15 to-fuchsia-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-cyan-100 transition hover:brightness-125"
-              >
-                Publish to TikTok
-              </button>
-            )}
+        {/* 1-Tap Share to Instagram Reels / YouTube Shorts / TikTok (Zero setup) */}
+        {clip.download_url && (
+          <div className="mt-2.5">
+            <button
+              type="button"
+              onClick={() => setPublishPlatform("instagram")}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-violet-400/40 bg-violet-500/15 px-3 py-1.5 text-[11px] font-semibold text-violet-100 transition hover:bg-violet-500/25"
+            >
+              Share to Instagram · Shorts · TikTok
+            </button>
           </div>
         )}
 
@@ -412,7 +394,7 @@ export function ClipCard({
           <SocialPublishModal
             open={Boolean(publishPlatform)}
             clip={clip}
-            platform={publishPlatform}
+            initialPlatform={publishPlatform}
             onClose={() => setPublishPlatform(null)}
           />
         )}

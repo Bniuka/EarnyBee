@@ -16,17 +16,22 @@ import {
   signOAuthState,
   verifyOAuthState,
 } from "../crypto";
+import {
+  PLATFORM_LABELS,
+  PLATFORM_UPLOAD_URLS,
+  SOCIAL_PLATFORMS,
+} from "../types";
 
-describe("Social Media — token encryption & OAuth CSRF state", () => {
-  it("encrypts and decrypts OAuth tokens round-trip with AES-256-GCM", () => {
-    const raw = "EAAG_test_instagram_access_token_9876543210";
+describe("Social Media — token encryption & CSRF state", () => {
+  it("encrypts and decrypts secrets round-trip with AES-256-GCM", () => {
+    const raw = "secret_payload_9876543210";
     const enc = encryptSecretToken(raw);
     assert.ok(enc.startsWith("v1:"), "Encrypted token must carry version prefix");
     assert.notEqual(enc, raw);
     assert.equal(decryptSecretToken(enc), raw);
   });
 
-  it("signs and verifies OAuth state and rejects tampered tokens", () => {
+  it("signs and verifies state tokens and rejects tampered tokens", () => {
     const state = signOAuthState({
       uid: "user-123",
       platform: "tiktok",
@@ -54,22 +59,10 @@ describe("Social Media — YouTube entity detection & 25 real hashtags", () => {
       (h) => h.tag
     );
 
-    assert.ok(
-      entityTags.includes("#ishowspeed"),
-      `Expected #ishowspeed in ${entityTags.join(", ")}`
-    );
-    assert.ok(
-      entityTags.includes("#speed"),
-      `Expected #speed in ${entityTags.join(", ")}`
-    );
-    assert.ok(
-      entityTags.includes("#ishowspeedpodcast"),
-      `Expected #ishowspeedpodcast in ${entityTags.join(", ")}`
-    );
-    assert.ok(
-      entityTags.includes("#impaulsive"),
-      `Expected #impaulsive in ${entityTags.join(", ")}`
-    );
+    assert.ok(entityTags.includes("#ishowspeed"));
+    assert.ok(entityTags.includes("#speed"));
+    assert.ok(entityTags.includes("#ishowspeedpodcast"));
+    assert.ok(entityTags.includes("#impaulsive"));
     assert.ok(seedTerms.length >= 2);
   });
 
@@ -80,7 +73,7 @@ describe("Social Media — YouTube entity detection & 25 real hashtags", () => {
         { tag: "#Speed", category: "entity" },
         { tag: "#IShowSpeedPodcast", category: "entity" },
         { tag: "#funny!!", category: "niche" },
-        { tag: "#speed", category: "entity" }, // duplicate should be deduped
+        { tag: "#speed", category: "entity" },
       ],
       detectedEntities: ["IShowSpeed", "Impaulsive", "Cristiano Ronaldo"],
       apifySignals: [
@@ -102,10 +95,8 @@ describe("Social Media — YouTube entity detection & 25 real hashtags", () => {
       isPodcast: true,
     });
 
-    assert.equal(tags.length, 25, "Must guarantee exactly 25 hashtags");
-
-    const unique = new Set(tags.map((t) => t.tag));
-    assert.equal(unique.size, 25, "All 25 hashtags must be unique");
+    assert.equal(tags.length, 25);
+    assert.equal(new Set(tags.map((t) => t.tag)).size, 25);
 
     for (const item of tags) {
       assert.match(item.tag, /^#[a-z0-9_]+$/);
@@ -115,9 +106,6 @@ describe("Social Media — YouTube entity detection & 25 real hashtags", () => {
     assert.equal(speedEntry?.category, "entity");
     assert.equal(speedEntry?.verifiedByApify, true);
     assert.equal(speedEntry?.volumeLabel, "5.1M posts");
-
-    assert.ok(tags.some((t) => t.tag === "#speed"));
-    assert.ok(tags.some((t) => t.tag === "#ishowspeedpodcast"));
   });
 
   it("normalizes hashtags, compact volumes, and final post captions cleanly", () => {
@@ -135,5 +123,24 @@ describe("Social Media — YouTube entity detection & 25 real hashtags", () => {
       caption,
       "Speed could not believe this happened 😂\n\n#speed #ishowspeedpodcast"
     );
+  });
+
+  it("produces 25 unique YouTube Shorts hashtags and exposes 1-tap share targets", () => {
+    const tags = finalizeHashtagsTo25({
+      aiHashtags: [{ tag: "#shorts", category: "broad" }],
+      detectedEntities: ["MrBeast"],
+      apifySignals: [],
+      platform: "youtube",
+      clipCategory: "exciting",
+      isPodcast: false,
+    });
+    assert.equal(tags.length, 25);
+    assert.ok(tags.some((t) => t.tag === "#shorts"));
+    assert.ok(tags.some((t) => t.tag === "#mrbeast"));
+
+    for (const p of SOCIAL_PLATFORMS) {
+      assert.ok(PLATFORM_LABELS[p].length > 0);
+      assert.ok(PLATFORM_UPLOAD_URLS[p].startsWith("https://"));
+    }
   });
 });

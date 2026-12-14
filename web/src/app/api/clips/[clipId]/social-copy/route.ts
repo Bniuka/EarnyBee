@@ -80,7 +80,7 @@ export async function POST(
     return NextResponse.json(
       {
         error: "VALIDATION_ERROR",
-        message: "platform must be 'instagram' or 'tiktok'.",
+        message: "platform must be 'instagram', 'youtube', or 'tiktok'.",
       },
       { status: 400 }
     );

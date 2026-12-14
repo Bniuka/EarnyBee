@@ -262,6 +262,71 @@ const FALLBACK_NICHE_TAGS: Record<SocialPlatform, Record<string, string[]>> = {
       "#instareels",
     ],
   },
+  youtube: {
+    funny: [
+      "#shorts",
+      "#youtubeshorts",
+      "#funnyshorts",
+      "#comedyshorts",
+      "#funny",
+      "#comedy",
+      "#laughoutloud",
+      "#funnymoments",
+      "#podcastclips",
+      "#hilarious",
+    ],
+    exciting: [
+      "#shorts",
+      "#youtubeshorts",
+      "#viralshorts",
+      "#trendingshorts",
+      "#mindblown",
+      "#mustwatch",
+      "#podcastclips",
+      "#insanemoment",
+      "#waitforit",
+      "#viral",
+    ],
+    emotional: [
+      "#shorts",
+      "#youtubeshorts",
+      "#emotional",
+      "#storytime",
+      "#realstory",
+      "#lifelessons",
+      "#motivation",
+      "#inspiring",
+      "#heartfelt",
+      "#deep",
+    ],
+    default: [
+      "#shorts",
+      "#youtubeshorts",
+      "#viralshorts",
+      "#trendingshorts",
+      "#viral",
+      "#trending",
+      "#podcastclips",
+      "#viralclips",
+      "#mustwatch",
+      "#shortclips",
+      "#storytime",
+      "#mindset",
+      "#motivation",
+      "#lifelessons",
+      "#watchtilltheend",
+      "#interviewclips",
+      "#contentcreator",
+      "#clipoftheday",
+      "#trendingnow",
+      "#dailyclips",
+      "#creatorclips",
+      "#podcast",
+      "#youtube",
+      "#shortform",
+      "#explore",
+    ],
+  },
   tiktok: {
     funny: [
       "#funnytiktok",
@@ -561,7 +626,20 @@ export async function generateSocialCopyForClip(
               .join(", ")
           : "(none fetched — choose real, active, widely-used hashtags only)";
 
-      const prompt = `You are an elite viral short-form growth strategist for ${input.platform === "instagram" ? "Instagram Reels" : "TikTok"}.
+      const platformLabel =
+        input.platform === "instagram"
+          ? "Instagram Reels"
+          : input.platform === "youtube"
+            ? "YouTube Shorts"
+            : "TikTok";
+      const platformShort =
+        input.platform === "instagram"
+          ? "Instagram"
+          : input.platform === "youtube"
+            ? "YouTube Shorts"
+            : "TikTok";
+
+      const prompt = `You are an elite viral short-form growth strategist for ${platformLabel}.
 
 Generate a scroll-stopping post title/caption AND exactly 25 REAL, high-performing hashtags for this clip.
 
@@ -589,14 +667,14 @@ CRITICAL RULES:
    - Example: If a company like Tesla, Apple, Nike, OpenAI, or MrBeast is featured or discussed, include real hashtags for them (#tesla, #elonmusk, #mrbeast, etc.).
    - NEVER invent people/brands that aren't actually in the video metadata or transcript.
 2. TITLE / CAPTION:
-   - Write 1 punchy, curiosity-driven ${input.platform === "instagram" ? "Instagram Reels" : "TikTok"} title (8–20 words, natural human creator voice, optional 1–2 fitting emojis, NO hashtags inside the title).
+   - Write 1 punchy, curiosity-driven ${platformLabel} title (${input.platform === "youtube" ? "6–14 words, under 85 characters so it fits YouTube Shorts cleanly" : "8–20 words"}, natural human creator voice, optional 1–2 fitting emojis, NO hashtags inside the title).
 3. EXACTLY 25 REAL WORKING HASHTAGS:
-   - Use ONLY real hashtags people actually search and follow on ${input.platform === "instagram" ? "Instagram" : "TikTok"} (no weird invented 5-word tags).
+   - Use ONLY real hashtags people actually search and follow on ${platformShort} (no weird invented 5-word tags).
    - Mix cleanly:
      - 4–8 "entity" hashtags (people, nicknames, podcast/channel names, companies/brands detected in the video)
      - 6–8 "trending" hashtags (prefer relevant tags from the live Apify pool above!)
      - 6–8 "niche" hashtags (exact topic/emotion/category of this clip)
-     - 3–5 "broad" discovery hashtags (#fyp, #reels, #podcastclips, etc.)
+     - 3–5 "broad" discovery hashtags (${input.platform === "youtube" ? "#shorts, #youtubeshorts, #viralshorts, #podcastclips" : "#fyp, #reels, #podcastclips"}, etc.)
    - Every hashtag must start with # and contain only letters/numbers (no spaces or punctuation).
 
 Return strict JSON matching this exact shape:
