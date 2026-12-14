@@ -5,6 +5,11 @@ import type {
   EditorialClipOverrides,
   TranscriptSegmentInput,
 } from "@/lib/editorial-mix/types";
+import {
+  REFRAME_LAYOUT_OPTIONS,
+  parseLayoutMode,
+  type ReframeLayoutMode,
+} from "@/lib/captions";
 import { type ClipStyle } from "@/lib/pricing";
 import type { SocialPlatform } from "@/lib/social/types";
 import {
@@ -32,6 +37,7 @@ export interface StudioClip {
   caption_style?: string | null;
   caption_position?: string | null;
   caption_overrides?: EditorialClipOverrides | null;
+  layout_mode?: ReframeLayoutMode | null;
   clip_style?: ClipStyle | null;
   resolution?: string | null;
   status: string;
@@ -155,6 +161,7 @@ interface ClipCardProps {
       caption_style: CaptionStylePreset;
       caption_position: CaptionPosition;
       caption_overrides?: EditorialClipOverrides;
+      layout_mode?: ReframeLayoutMode;
       clip_style: ClipStyle;
       hook_title: string;
     }
@@ -195,6 +202,9 @@ export function ClipCard({
   const [clipStyle, setClipStyle] = useState<ClipStyle>(
     clip.clip_style || "premium"
   );
+  const [layoutMode, setLayoutMode] = useState<ReframeLayoutMode>(
+    parseLayoutMode(clip.layout_mode, clip.caption_style)
+  );
   const [hookTitle, setHookTitle] = useState(clip.hook_title || "");
 
   const cat = CATEGORY_STYLES[clip.category ?? "insight"] ?? {
@@ -217,6 +227,7 @@ export function ClipCard({
         caption_position: captionPosition,
         caption_overrides:
           captionStyle === "editorial_mix" ? localOverrides : undefined,
+        layout_mode: layoutMode,
         clip_style: clipStyle,
         hook_title: hookTitle.trim() || clip.hook_title || "Highlight",
       });
@@ -479,6 +490,24 @@ export function ClipCard({
                   ))}
                 </select>
               </div>
+            </div>
+            <div>
+              <label className="block text-[11px] text-zinc-400">
+                AI Reframe Layout
+              </label>
+              <select
+                value={layoutMode}
+                onChange={(e) =>
+                  setLayoutMode(e.target.value as ReframeLayoutMode)
+                }
+                className="mt-1 w-full rounded-lg border border-white/10 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+              >
+                {REFRAME_LAYOUT_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
             </div>
             {captionStyle === "editorial_mix" && (
               <EditorialMixPhraseEditor

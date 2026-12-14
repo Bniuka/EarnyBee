@@ -450,38 +450,55 @@ def render_vertical_clip(
     )
 
     if intro_in_idx is not None and intro_dur > 0.0:
-        intro_crop_x = (
-            reframe_plan.segments[0].crop_x
-            if reframe_plan.segments
-            else reframe_plan.default_crop_x
-        )
-        intro_crop = f"crop={reframe_plan.crop_w}:{reframe_plan.crop_h}:{intro_crop_x}:{reframe_plan.crop_y}"
         slow_pts_factor = 1.0 / NARRATOR_INTRO_SPEED  # 1.6667x PTS = 0.60x slow motion
-        fc_parts.append(
-            f"[{intro_in_idx}:v]{intro_crop},"
-            f"scale={target_w}:{target_h}:flags=fast_bilinear,setsar=1,"
+        intro_post = (
             f"setpts=(PTS-STARTPTS)*{slow_pts_factor:.6f},"
             f"hue=s=0,eq=contrast=1.08:brightness=-0.02,"
             f"fps={settings.output_fps},format=yuv420p,"
             f"tpad=stop_mode=clone:stop_duration=0.5,"
-            f"trim=0:{intro_dur:.3f},setpts=PTS-STARTPTS[intro_v]"
+            f"trim=0:{intro_dur:.3f},setpts=PTS-STARTPTS"
         )
-        fc_parts.append(
-            f"[{main_in_idx}:v]{reframe_plan.to_ffmpeg_crop_filter()},"
-            f"scale={target_w}:{target_h}:flags=fast_bilinear,setsar=1,"
+        fc_parts.extend(
+            reframe_plan.build_ffmpeg_video_filter(
+                input_label=f"{intro_in_idx}:v",
+                output_label="intro_v",
+                target_w=target_w,
+                target_h=target_h,
+                post_vf=intro_post,
+                static_only=True,
+                tag_prefix="rfi",
+            )
+        )
+        main_post = (
             f"fps={settings.output_fps},format=yuv420p,"
-            f"trim=0:{main_dur:.3f},setpts=PTS-STARTPTS[main_v]"
+            f"trim=0:{main_dur:.3f},setpts=PTS-STARTPTS"
+        )
+        fc_parts.extend(
+            reframe_plan.build_ffmpeg_video_filter(
+                input_label=f"{main_in_idx}:v",
+                output_label="main_v",
+                target_w=target_w,
+                target_h=target_h,
+                post_vf=main_post,
+                static_only=False,
+                tag_prefix="rfm",
+            )
         )
         fc_parts.append(
             f"[intro_v][main_v]concat=n=2:v=1:a=0,format=yuv420p{overlay_suffix}[vout]"
         )
     else:
-        base_vf = (
-            f"{reframe_plan.to_ffmpeg_crop_filter()},"
-            f"scale={target_w}:{target_h}:flags=fast_bilinear,setsar=1"
-            f"{overlay_suffix}"
+        fc_parts.extend(
+            reframe_plan.build_ffmpeg_video_filter(
+                input_label=f"{main_in_idx}:v",
+                output_label="vout",
+                target_w=target_w,
+                target_h=target_h,
+                post_vf=overlay_suffix.lstrip(","),
+                static_only=False,
+                tag_prefix="rfm",
+            )
         )
-        fc_parts.append(f"[{main_in_idx}:v]{base_vf}[vout]")
 
     # Voiceover: broadcast clarity at native 44.1kHz (dynaudnorm avoids loudnorm's slow 192kHz upsampling)
     voice_vol = audio_bundle.voice_volume if audio_bundle else 0.96

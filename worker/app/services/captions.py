@@ -179,6 +179,15 @@ def extract_fallback_smart_tracking(caption_style: Optional[str]) -> Optional[bo
     return None
 
 
+def extract_fallback_layout_mode(caption_style: Optional[str]) -> Optional[str]:
+    """Extracts optional `#lm_<mode>` fallback AI reframe layout token if DB column isn't migrated yet."""
+    raw = str(caption_style or "").strip()
+    m = re.search(r"#lm_(auto|fill|split|three_person|gameplay|screenshare)\b", raw, re.IGNORECASE)
+    if not m:
+        return None
+    return m.group(1).lower()
+
+
 def resolve_caption_style_and_position(
     caption_style: Optional[str] = "default",
     caption_position: Optional[str] = None,

@@ -23,8 +23,10 @@ import {
   CAPTION_POSITIONS,
   CAPTION_STYLE_IDS,
   DEFAULT_MUSIC_VOLUME,
+  REFRAME_LAYOUT_MODES,
   encodeCaptionStyleWithPosition,
   isMissingCaptionPositionColumnError,
+  isMissingLayoutModeColumnError,
   isMissingMusicVolumeColumnError,
   isMissingSmartTrackingColumnError,
 } from "@/lib/captions";
@@ -80,6 +82,7 @@ const analyzeRequestSchema = z.object({
   hook_banner_enabled: z.boolean().default(true),
   hook_voiceover_enabled: z.boolean().default(false),
   smart_tracking_enabled: z.boolean().default(true),
+  layout_mode: z.enum(REFRAME_LAYOUT_MODES).default("auto"),
 });
 
 /**
@@ -250,15 +253,17 @@ export async function POST(request: Request) {
     let includePosCol = true;
     let includeVolCol = true;
     let includeTrackCol = true;
-    for (let attempt = 0; attempt < 4; attempt++) {
+    let includeLayoutCol = true;
+    for (let attempt = 0; attempt < 5; attempt++) {
       const encodedStyle =
-        includePosCol && includeVolCol && includeTrackCol
+        includePosCol && includeVolCol && includeTrackCol && includeLayoutCol
           ? input.caption_style
           : encodeCaptionStyleWithPosition(
               input.caption_style,
               includePosCol ? "bottom" : input.caption_position,
               includeVolCol ? null : input.music_volume,
-              includeTrackCol ? null : input.smart_tracking_enabled
+              includeTrackCol ? null : input.smart_tracking_enabled,
+              includeLayoutCol ? null : input.layout_mode
             );
       const { error: projUpdateErr } = await supabase
         .from("projects")
@@ -270,6 +275,7 @@ export async function POST(request: Request) {
           ...(includeTrackCol
             ? { smart_tracking_enabled: input.smart_tracking_enabled }
             : {}),
+          ...(includeLayoutCol ? { layout_mode: input.layout_mode } : {}),
         })
         .eq("id", projectId)
         .eq("user_id", user.id);
@@ -285,6 +291,10 @@ export async function POST(request: Request) {
       }
       if (includeTrackCol && isMissingSmartTrackingColumnError(projUpdateErr)) {
         includeTrackCol = false;
+        continue;
+      }
+      if (includeLayoutCol && isMissingLayoutModeColumnError(projUpdateErr)) {
+        includeLayoutCol = false;
         continue;
       }
       break;
@@ -386,15 +396,17 @@ export async function POST(request: Request) {
     let includePosCol = true;
     let includeVolCol = true;
     let includeTrackCol = true;
-    for (let attempt = 0; attempt < 4; attempt++) {
+    let includeLayoutCol = true;
+    for (let attempt = 0; attempt < 5; attempt++) {
       const encodedStyle =
-        includePosCol && includeVolCol && includeTrackCol
+        includePosCol && includeVolCol && includeTrackCol && includeLayoutCol
           ? input.caption_style
           : encodeCaptionStyleWithPosition(
               input.caption_style,
               includePosCol ? "bottom" : input.caption_position,
               includeVolCol ? null : input.music_volume,
-              includeTrackCol ? null : input.smart_tracking_enabled
+              includeTrackCol ? null : input.smart_tracking_enabled,
+              includeLayoutCol ? null : input.layout_mode
             );
       const res = await supabase
         .from("projects")
@@ -406,6 +418,7 @@ export async function POST(request: Request) {
           ...(includeTrackCol
             ? { smart_tracking_enabled: input.smart_tracking_enabled }
             : {}),
+          ...(includeLayoutCol ? { layout_mode: input.layout_mode } : {}),
         })
         .select("id")
         .single();
@@ -422,6 +435,10 @@ export async function POST(request: Request) {
       }
       if (includeTrackCol && isMissingSmartTrackingColumnError(projectCreateErr)) {
         includeTrackCol = false;
+        continue;
+      }
+      if (includeLayoutCol && isMissingLayoutModeColumnError(projectCreateErr)) {
+        includeLayoutCol = false;
         continue;
       }
       break;

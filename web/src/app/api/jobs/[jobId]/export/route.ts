@@ -5,9 +5,11 @@ import { checkConcurrentFreeJobCap } from "@/lib/abuse/protection";
 import {
   CAPTION_POSITIONS,
   CAPTION_STYLE_IDS,
+  REFRAME_LAYOUT_MODES,
   encodeCaptionStyleWithPosition,
   isMissingCaptionOverridesColumnError,
   isMissingCaptionPositionColumnError,
+  isMissingLayoutModeColumnError,
   isMissingMusicVolumeColumnError,
   isMissingSmartTrackingColumnError,
   parseCaptionStyleAndPosition,
@@ -56,6 +58,7 @@ const exportRequestSchema = z.object({
   hook_banner_enabled: z.boolean().optional(),
   hook_voiceover_enabled: z.boolean().optional(),
   smart_tracking_enabled: z.boolean().optional(),
+  layout_mode: z.enum(REFRAME_LAYOUT_MODES).optional(),
 });
 
 /**
@@ -352,7 +355,7 @@ export async function POST(
     })
   );
 
-  // Persist optional intro hook, music, caption & smart tracking preferences onto the parent project before worker render
+  // Persist optional intro hook, music, caption, smart tracking & layout preferences onto the parent project before worker render
   if (
     parsed.data.hook_banner_enabled !== undefined ||
     parsed.data.hook_voiceover_enabled !== undefined ||
@@ -360,7 +363,8 @@ export async function POST(
     parsed.data.music_volume !== undefined ||
     parsed.data.caption_style !== undefined ||
     parsed.data.caption_position !== undefined ||
-    parsed.data.smart_tracking_enabled !== undefined
+    parsed.data.smart_tracking_enabled !== undefined ||
+    parsed.data.layout_mode !== undefined
   ) {
     const baseProjUpdate: Record<string, unknown> = {};
     if (parsed.data.hook_banner_enabled !== undefined) {
@@ -382,11 +386,13 @@ export async function POST(
     let includePosCol = parsed.data.caption_position !== undefined;
     let includeVolCol = parsed.data.music_volume !== undefined;
     let includeTrackCol = parsed.data.smart_tracking_enabled !== undefined;
+    let includeLayoutCol = parsed.data.layout_mode !== undefined;
     let fallbackPos = false;
     let fallbackVol = false;
     let fallbackTrack = false;
+    let fallbackLayout = false;
 
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       const projUpdate: Record<string, unknown> = {
         ...baseProjUpdate,
         ...(includePosCol && parsed.data.caption_position !== undefined
@@ -398,15 +404,19 @@ export async function POST(
         ...(includeTrackCol && parsed.data.smart_tracking_enabled !== undefined
           ? { smart_tracking_enabled: parsed.data.smart_tracking_enabled }
           : {}),
+        ...(includeLayoutCol && parsed.data.layout_mode !== undefined
+          ? { layout_mode: parsed.data.layout_mode }
+          : {}),
       };
-      if (fallbackPos || fallbackVol || fallbackTrack) {
+      if (fallbackPos || fallbackVol || fallbackTrack || fallbackLayout) {
         projUpdate.caption_style = encodeCaptionStyleWithPosition(
           parsed.data.caption_style ?? "default",
           fallbackPos && parsed.data.caption_position
             ? parsed.data.caption_position
             : "bottom",
           fallbackVol ? parsed.data.music_volume ?? null : null,
-          fallbackTrack ? parsed.data.smart_tracking_enabled ?? null : null
+          fallbackTrack ? parsed.data.smart_tracking_enabled ?? null : null,
+          fallbackLayout ? parsed.data.layout_mode ?? null : null
         );
       }
       if (Object.keys(projUpdate).length === 0) break;
@@ -431,6 +441,11 @@ export async function POST(
       if (includeTrackCol && isMissingSmartTrackingColumnError(projUpdErr)) {
         includeTrackCol = false;
         fallbackTrack = true;
+        continue;
+      }
+      if (includeLayoutCol && isMissingLayoutModeColumnError(projUpdErr)) {
+        includeLayoutCol = false;
+        fallbackLayout = true;
         continue;
       }
       break;

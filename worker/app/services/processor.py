@@ -21,6 +21,7 @@ from app.services.audio_assets import (
     resolve_clip_audio_bundle,
 )
 from app.services.captions import (
+    extract_fallback_layout_mode,
     extract_fallback_music_volume,
     extract_fallback_smart_tracking,
     generate_animated_ass_subtitles,
@@ -413,11 +414,19 @@ def process_job(
                         if raw_st_prev is not None
                         else (fb_st_prev if fb_st_prev is not None else True)
                     )
+                    prev_layout_mode = (
+                        clip.get("layout_mode")
+                        or extract_fallback_layout_mode(clip.get("caption_style"))
+                        or project.get("layout_mode")
+                        or extract_fallback_layout_mode(project.get("caption_style"))
+                        or "auto"
+                    )
                     reframe_plan = compute_9x16_reframe_plan(
                         video_path=clip_src,
                         start_time=rel_start,
                         end_time=rel_end,
                         smart_tracking=prev_smart_tracking,
+                        layout_mode=str(prev_layout_mode),
                     )
 
                     local_mp4 = work_dir / f"preview_{clip_id}.mp4"
@@ -511,6 +520,11 @@ def process_job(
             bool(raw_smart_tracking)
             if raw_smart_tracking is not None
             else (fallback_smart_tracking if fallback_smart_tracking is not None else True)
+        )
+        project_layout_mode = str(
+            project.get("layout_mode")
+            or extract_fallback_layout_mode(project.get("caption_style"))
+            or "auto"
         )
         project_caption_style, project_caption_position = (
             resolve_caption_style_and_position(
@@ -808,12 +822,28 @@ def process_job(
                         _prefetch_whisper, clip_id, clip_src, rel_start, rel_end
                     )
 
+                clip_layout_mode = str(
+                    clip.get("layout_mode")
+                    or extract_fallback_layout_mode(clip.get("caption_style"))
+                    or project_layout_mode
+                    or "auto"
+                )
                 reframe_plan = compute_9x16_reframe_plan(
                     video_path=clip_src,
                     start_time=rel_start,
                     end_time=rel_end,
                     smart_tracking=smart_tracking_enabled,
+                    layout_mode=clip_layout_mode,
                 )
+
+                # For Split / 3-Person / ScreenShare layouts, place captions cleanly on the
+                # center seam if the user left caption position at the default ("bottom")
+                if (
+                    reframe_plan.layout in ("split", "three_person", "screenshare")
+                    and caption_position == "bottom"
+                    and not has_clip_pos_override
+                ):
+                    caption_position = "middle"
 
                 ass_path: Optional[Path] = None
                 audio_bundle = None

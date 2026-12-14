@@ -28,6 +28,11 @@ import {
 import { type StudioClip } from "@/components/studio/ClipCard";
 import { EditorialMixPhraseEditor } from "@/components/studio/EditorialMixPhraseEditor";
 import { SocialPublishModal } from "@/components/studio/SocialPublishModal";
+import {
+  REFRAME_LAYOUT_OPTIONS,
+  parseLayoutMode,
+  type ReframeLayoutMode,
+} from "@/lib/captions";
 import type {
   EditorialClipOverrides,
   TranscriptSegmentInput,
@@ -129,6 +134,7 @@ interface VerticalClipCardProps {
       caption_style: CaptionStylePreset;
       caption_position: CaptionPosition;
       caption_overrides?: EditorialClipOverrides;
+      layout_mode?: ReframeLayoutMode;
       clip_style: ClipStyle;
       hook_title: string;
     }
@@ -163,6 +169,9 @@ function VerticalClipShowpieceCard({
   );
   const [clipStyle, setClipStyle] = useState<ClipStyle>(
     clip.clip_style || "premium"
+  );
+  const [layoutMode, setLayoutMode] = useState<ReframeLayoutMode>(
+    parseLayoutMode(clip.layout_mode, clip.caption_style)
   );
   const [hookTitle, setHookTitle] = useState(clip.hook_title || "");
 
@@ -215,6 +224,7 @@ function VerticalClipShowpieceCard({
         caption_position: captionPosition,
         caption_overrides:
           captionStyle === "editorial_mix" ? captionOverrides : undefined,
+        layout_mode: layoutMode,
         clip_style: clipStyle,
         hook_title: hookTitle.trim() || clip.hook_title || "Highlight",
       });
@@ -551,6 +561,20 @@ function VerticalClipShowpieceCard({
                 ))}
               </select>
             </div>
+            <select
+              value={layoutMode}
+              onChange={(e) =>
+                setLayoutMode(e.target.value as ReframeLayoutMode)
+              }
+              aria-label="AI Reframe layout"
+              className="w-full rounded-lg border border-white/12 bg-zinc-900 px-2.5 py-1.5 text-xs text-white"
+            >
+              {REFRAME_LAYOUT_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  Layout: {opt.label}
+                </option>
+              ))}
+            </select>
             {captionStyle === "editorial_mix" && (
               <EditorialMixPhraseEditor
                 clipStart={clip.start_time}
@@ -729,6 +753,7 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
       caption_style: CaptionStylePreset;
       caption_position: CaptionPosition;
       caption_overrides?: EditorialClipOverrides;
+      layout_mode?: ReframeLayoutMode;
       clip_style: ClipStyle;
       hook_title: string;
     }

@@ -38,6 +38,82 @@ export const CAPTION_POSITION_OPTIONS: ReadonlyArray<{
   },
 ];
 
+export const REFRAME_LAYOUT_MODES = [
+  "auto",
+  "fill",
+  "split",
+  "three_person",
+  "gameplay",
+  "screenshare",
+] as const;
+
+export type ReframeLayoutMode = (typeof REFRAME_LAYOUT_MODES)[number];
+
+export const REFRAME_LAYOUT_OPTIONS: ReadonlyArray<{
+  id: ReframeLayoutMode;
+  label: string;
+  shortLabel: string;
+  hint: string;
+}> = [
+  {
+    id: "auto",
+    label: "Auto (AI)",
+    shortLabel: "Auto AI",
+    hint: "AI picks Fill, Split, 3-Person, Gameplay, or ScreenShare per clip",
+  },
+  {
+    id: "fill",
+    label: "Fill",
+    shortLabel: "Fill",
+    hint: "Single full-frame 9:16 active-speaker & action tracking",
+  },
+  {
+    id: "split",
+    label: "Split (2-Person)",
+    shortLabel: "Split",
+    hint: "2 speakers stacked 50/50 top & bottom",
+  },
+  {
+    id: "three_person",
+    label: "3-Person",
+    shortLabel: "3-Person",
+    hint: "1 speaker on top + 2 speakers side-by-side below",
+  },
+  {
+    id: "gameplay",
+    label: "Gameplay",
+    shortLabel: "Gameplay",
+    hint: "Corner webcam on top + gameplay action below",
+  },
+  {
+    id: "screenshare",
+    label: "ScreenShare",
+    shortLabel: "Screen",
+    hint: "Speaker on top + full uncropped screen/slides below",
+  },
+];
+
+export function isReframeLayoutMode(val: unknown): val is ReframeLayoutMode {
+  return (
+    typeof val === "string" &&
+    (REFRAME_LAYOUT_MODES as readonly string[]).includes(val)
+  );
+}
+
+export function parseLayoutMode(
+  rawLayout?: string | null,
+  rawStyle?: string | null
+): ReframeLayoutMode {
+  const direct = (rawLayout ?? "").trim().toLowerCase();
+  if (isReframeLayoutMode(direct)) return direct;
+  const styleStr = (rawStyle ?? "").trim();
+  const m = styleStr.match(/#lm_([a-z_]+)\b/i);
+  if (m && m[1] && isReframeLayoutMode(m[1].toLowerCase())) {
+    return m[1].toLowerCase() as ReframeLayoutMode;
+  }
+  return "auto";
+}
+
 export function isCaptionStylePreset(val: unknown): val is CaptionStylePreset {
   return (
     typeof val === "string" &&
@@ -91,13 +167,14 @@ export function parseCaptionStyleAndPosition(
 
 /**
  * Fallback encoding when writing to a database where `caption_position`,
- * `music_volume`, and/or `smart_tracking_enabled` migrations have not yet been applied.
+ * `music_volume`, `smart_tracking_enabled`, and/or `layout_mode` migrations have not yet been applied.
  */
 export function encodeCaptionStyleWithPosition(
   style: CaptionStylePreset,
   position: CaptionPosition,
   musicVolume?: number | null,
-  smartTracking?: boolean | null
+  smartTracking?: boolean | null,
+  layoutMode?: ReframeLayoutMode | null
 ): string {
   let encoded = position === "bottom" ? style : `${style}@${position}`;
   if (typeof musicVolume === "number" && Number.isFinite(musicVolume)) {
@@ -109,10 +186,21 @@ export function encodeCaptionStyleWithPosition(
   } else if (smartTracking === true) {
     encoded += "#st1";
   }
+  if (layoutMode && layoutMode !== "auto") {
+    encoded += `#lm_${layoutMode}`;
+  }
   return encoded;
 }
 
 export const DEFAULT_MUSIC_VOLUME = 25;
+
+export function isMissingLayoutModeColumnError(
+  err: { message?: string | null; details?: string | null } | null | undefined
+): boolean {
+  if (!err) return false;
+  const combined = `${err.message ?? ""} ${err.details ?? ""}`.toLowerCase();
+  return combined.includes("layout_mode");
+}
 
 export function isMissingCaptionPositionColumnError(
   err: { message?: string | null; details?: string | null } | null | undefined

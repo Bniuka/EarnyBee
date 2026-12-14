@@ -3,10 +3,13 @@ import { z } from "zod";
 import {
   CAPTION_POSITIONS,
   CAPTION_STYLE_IDS,
+  REFRAME_LAYOUT_MODES,
   encodeCaptionStyleWithPosition,
   isMissingCaptionOverridesColumnError,
   isMissingCaptionPositionColumnError,
+  isMissingLayoutModeColumnError,
   parseCaptionStyleAndPosition,
+  parseLayoutMode,
 } from "@/lib/captions";
 import { evaluateFreeRerenderEligibility } from "@/lib/credits/service";
 import { CLIP_STYLES } from "@/lib/pricing";
@@ -35,6 +38,7 @@ const rerenderSchema = z.object({
   caption_style: z.enum(CAPTION_STYLE_IDS).optional(),
   caption_position: z.enum(CAPTION_POSITIONS).optional(),
   caption_overrides: captionOverridesSchema.optional(),
+  layout_mode: z.enum(REFRAME_LAYOUT_MODES).optional(),
   clip_style: z.enum(CLIP_STYLES).optional(),
   hook_title: z.string().trim().min(1).max(160).optional(),
   /** Optional echo to enforce Step 8 rule: start_time & end_time must NOT change. */
@@ -148,6 +152,12 @@ export async function POST(
   );
   const nextStyle = parsed.data.caption_style ?? existingCaption.style;
   const nextPosition = parsed.data.caption_position ?? existingCaption.position;
+  const nextLayoutMode =
+    parsed.data.layout_mode ??
+    parseLayoutMode(
+      (clip as { layout_mode?: string | null }).layout_mode,
+      clip.caption_style
+    );
 
   const baseRerenderUpdate = {
     clip_style: parsed.data.clip_style ?? clip.clip_style,
@@ -157,19 +167,30 @@ export async function POST(
     status: "queued" as const,
   };
 
-  // Update caption/style/position/overrides fields and re-queue clip without charging extra credits
+  // Update caption/style/position/overrides/layout fields and re-queue clip without charging extra credits
   let includePos = true;
   let includeOverrides = parsed.data.caption_overrides !== undefined;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  let includeLayout = parsed.data.layout_mode !== undefined;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const needsFallbackLayout =
+      parsed.data.layout_mode !== undefined && !includeLayout;
     const updatePayload: Record<string, unknown> = {
       ...baseRerenderUpdate,
-      caption_style: includePos
-        ? nextStyle
-        : encodeCaptionStyleWithPosition(nextStyle, nextPosition),
+      caption_style:
+        includePos && !needsFallbackLayout
+          ? nextStyle
+          : encodeCaptionStyleWithPosition(
+              nextStyle,
+              includePos ? "bottom" : nextPosition,
+              null,
+              null,
+              needsFallbackLayout ? nextLayoutMode : null
+            ),
       ...(includePos ? { caption_position: nextPosition } : {}),
       ...(includeOverrides
         ? { caption_overrides: parsed.data.caption_overrides }
         : {}),
+      ...(includeLayout ? { layout_mode: nextLayoutMode } : {}),
     };
     const { error: clipUpdateErr } = await adminSupabase
       .from("clips")
@@ -187,6 +208,10 @@ export async function POST(
       isMissingCaptionOverridesColumnError(clipUpdateErr)
     ) {
       includeOverrides = false;
+      continue;
+    }
+    if (includeLayout && isMissingLayoutModeColumnError(clipUpdateErr)) {
+      includeLayout = false;
       continue;
     }
     break;
