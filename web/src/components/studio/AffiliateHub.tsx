@@ -1,41 +1,35 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  BadgeDollarSign,
+  ArrowRight,
   Building2,
   Check,
-  Coins,
+  ChevronDown,
   Copy,
-  ExternalLink,
   KeyRound,
   Lock,
-  MousePointerClick,
   ShieldCheck,
   Sparkles,
-  TrendingUp,
-  Users,
   Wallet,
 } from "lucide-react";
 import { PageTransition } from "@/components/cinematic/PageTransition";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { StudioCheckbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
+import { StudioCheckbox } from "@/components/ui/checkbox";
 import {
   ADMIN_PROMO_COMMISSION_RATE,
   COMMISSION_HOLD_DAYS,
   COUNTRY_OPTIONS,
-  CREDITS_PER_QUALIFIED_REFERRAL,
   CREDIT_UNLOCK_COMMISSION_RATE,
+  CREDITS_PER_QUALIFIED_REFERRAL,
   MIN_WITHDRAWAL_CENTS,
   PROMOTION_CHANNELS,
   REQUIRED_CREDIT_REFERRALS_FOR_MONEY,
   SRI_LANKA_BANKS,
   type AffiliateAccountPublic,
-  type AffiliateLinkType,
   type AffiliatePayoutMethod,
   type AffiliateStatsSummary,
   type PromotionChannel,
@@ -45,7 +39,7 @@ import { useStudio } from "./StudioContext";
 
 interface ReferralRow {
   id: string;
-  linkType: AffiliateLinkType;
+  linkType: "credits" | "money";
   status: string;
   creditsAwarded: number;
   abuseReason: string | null;
@@ -76,9 +70,22 @@ interface WithdrawalRow {
 }
 
 type ActiveTab = "credits" | "money" | "admin";
+type MoneySubTab = "withdraw" | "payout" | "history";
+type HistoryView = "commissions" | "withdrawals";
 
 function fmtUsd(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
+}
+
+function fmtShortDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+  } catch {
+    return "";
+  }
 }
 
 export function AffiliateHub() {
@@ -94,12 +101,17 @@ export function AffiliateHub() {
   const [withdrawals, setWithdrawals] = useState<WithdrawalRow[]>([]);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("credits");
+  const [moneySubTab, setMoneySubTab] = useState<MoneySubTab>("withdraw");
+  const [historyView, setHistoryView] = useState<HistoryView>("commissions");
+  const [showUpgradeInput, setShowUpgradeInput] = useState(false);
+  const [showRules, setShowRules] = useState(false);
+
   const [origin, setOrigin] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
 
-  // Registration form fields
+  // Registration form
   const [fullName, setFullName] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [country, setCountry] = useState("Sri Lanka");
@@ -109,11 +121,11 @@ export function AffiliateHub() {
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [registering, setRegistering] = useState(false);
 
-  // Admin promo code unlock form
+  // Admin promo code
   const [promoCodeInput, setPromoCodeInput] = useState("");
   const [redeemingPromo, setRedeemingPromo] = useState(false);
 
-  // Payout method form
+  // Payout method
   const [payoutMethod, setPayoutMethod] =
     useState<AffiliatePayoutMethod>("sri_lanka_bank");
   const [paypalTarget, setPaypalTarget] = useState("");
@@ -123,7 +135,7 @@ export function AffiliateHub() {
   const [accountNumber, setAccountNumber] = useState("");
   const [savingPayout, setSavingPayout] = useState(false);
 
-  // Withdraw form
+  // Withdrawal
   const [withdrawDollars, setWithdrawDollars] = useState("10.00");
   const [requestingWithdraw, setRequestingWithdraw] = useState(false);
 
@@ -145,13 +157,15 @@ export function AffiliateHub() {
       }
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.message ?? "Could not load affiliate dashboard.");
+        throw new Error(data.message ?? "Could not load affiliate data.");
       }
       setMigrationReady(data.migrationReady !== false);
       setIsAdmin(Boolean(data.isAdmin));
       setAccount(data.account ?? null);
       setStats(data.stats ?? null);
-      setReferrals(Array.isArray(data.recentReferrals) ? data.recentReferrals : []);
+      setReferrals(
+        Array.isArray(data.recentReferrals) ? data.recentReferrals : []
+      );
       setCommissions(
         Array.isArray(data.recentCommissions) ? data.recentCommissions : []
       );
@@ -194,34 +208,30 @@ export function AffiliateHub() {
     e.preventDefault();
     setBannerError(null);
     setBannerSuccess(null);
-    if (!agreedToTerms) {
-      setBannerError("Please agree to the Affiliate Program anti-fraud rules.");
-      return;
-    }
     setRegistering(true);
     try {
       const res = await fetch("/api/affiliate/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          fullName: fullName.trim(),
-          phoneNumber: phoneNumber.trim(),
+          fullName,
+          phoneNumber,
           country,
           promotionChannel,
-          channelUrl: channelUrl.trim(),
-          agreedToTerms: true,
+          channelUrl: channelUrl.trim() || undefined,
+          agreedToTerms,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.message ?? "Could not create affiliate account.");
       }
-      setBannerSuccess(
-        "Affiliate account created! Your Credits referral link is ready to share."
-      );
+      setBannerSuccess("Your affiliate account is active. Share your link below!");
       await loadAffiliate();
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "Registration failed.");
+      setBannerError(
+        err instanceof Error ? err.message : "Registration failed."
+      );
     } finally {
       setRegistering(false);
     }
@@ -243,13 +253,16 @@ export function AffiliateHub() {
         throw new Error(data.message ?? "Invalid promo code.");
       }
       setPromoCodeInput("");
+      setShowUpgradeInput(false);
       setBannerSuccess(
-        data.message ?? "Affiliate for Money unlocked at 30% lifetime commission!"
+        data.message ?? "30% lifetime Cash Affiliate unlocked!"
       );
       setActiveTab("money");
       await loadAffiliate();
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "Could not redeem code.");
+      setBannerError(
+        err instanceof Error ? err.message : "Could not apply promo code."
+      );
     } finally {
       setRedeemingPromo(false);
     }
@@ -271,18 +284,24 @@ export function AffiliateHub() {
               branchName: branchName.trim(),
               accountNumber: accountNumber.trim(),
             };
-
       const res = await fetch("/api/affiliate/payout-method", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? "Could not save payout details.");
-      setBannerSuccess("Withdrawal details encrypted and saved securely.");
+      if (!res.ok) {
+        throw new Error(data.message ?? "Could not save payout method.");
+      }
+      setBannerSuccess("Payout method saved.");
+      setPaypalTarget("");
+      setAccountNumber("");
+      setMoneySubTab("withdraw");
       await loadAffiliate();
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "Save failed.");
+      setBannerError(
+        err instanceof Error ? err.message : "Failed to save payout details."
+      );
     } finally {
       setSavingPayout(false);
     }
@@ -292,196 +311,284 @@ export function AffiliateHub() {
     e.preventDefault();
     setBannerError(null);
     setBannerSuccess(null);
-    const parsed = Number.parseFloat(withdrawDollars);
-    const cents = Number.isFinite(parsed) ? Math.round(parsed * 100) : 0;
-    if (cents < MIN_WITHDRAWAL_CENTS) {
-      setBannerError(
-        `Minimum withdrawal amount is ${fmtUsd(MIN_WITHDRAWAL_CENTS)}.`
-      );
+    const parsedDollars = Number.parseFloat(withdrawDollars);
+    if (!Number.isFinite(parsedDollars) || parsedDollars <= 0) {
+      setBannerError("Enter a valid dollar amount.");
       return;
     }
-
+    const amountCents = Math.round(parsedDollars * 100);
     setRequestingWithdraw(true);
     try {
       const res = await fetch("/api/affiliate/withdraw", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ amountCents: cents }),
+        body: JSON.stringify({ amountCents }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message ?? "Withdrawal request failed.");
+      if (!res.ok) {
+        throw new Error(data.message ?? "Withdrawal request failed.");
+      }
       setBannerSuccess(
-        data.message ?? "Withdrawal requested! You can track its status below."
+        data.message ?? "Withdrawal requested! We will process it shortly."
       );
       await loadAffiliate();
-      void refreshBalance();
+      await refreshBalance();
     } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "Withdrawal failed.");
+      setBannerError(
+        err instanceof Error ? err.message : "Could not submit withdrawal."
+      );
     } finally {
       setRequestingWithdraw(false);
     }
   };
 
-  const creditsLink = account
-    ? `${origin || "https://earnybee.com"}/signup?ref=${account.creditsCode}`
-    : "";
+  const baseUrl = origin || "https://earnybee.com";
+  const creditsLink = account ? `${baseUrl}/?ref=${account.creditsCode}` : "";
   const moneyLink =
-    account && account.moneyCode
-      ? `${origin || "https://earnybee.com"}/signup?ref=${account.moneyCode}`
-      : "";
+    account && account.moneyCode ? `${baseUrl}/?ref=${account.moneyCode}` : "";
 
-  const creditReferrals = referrals.filter((r) => r.linkType === "credits");
+  const creditReferrals = useMemo(
+    () => referrals.filter((r) => r.linkType === "credits"),
+    [referrals]
+  );
+
+  const unlockPercent = stats
+    ? Math.min(
+        100,
+        Math.round(
+          (stats.unlockProgress / Math.max(1, stats.unlockTarget)) * 100
+        )
+      )
+    : 0;
 
   if (loading) {
     return (
-      <div className="space-y-6">
-        <Skeleton className="h-28 w-full rounded-2xl" />
-        <div className="grid gap-4 md:grid-cols-2">
-          <Skeleton className="h-64 rounded-2xl" />
-          <Skeleton className="h-64 rounded-2xl" />
+      <div className="mx-auto max-w-4xl space-y-5">
+        <div className="h-20 animate-pulse rounded-2xl border border-white/[0.06] bg-[#0B0D16]" />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="h-36 animate-pulse rounded-2xl border border-white/[0.06] bg-[#0B0D16]" />
+          <div className="h-36 animate-pulse rounded-2xl border border-white/[0.06] bg-[#0B0D16]" />
         </div>
+        <div className="h-56 animate-pulse rounded-2xl border border-white/[0.06] bg-[#0B0D16]" />
       </div>
     );
   }
 
   return (
     <PageTransition>
-      <div className="space-y-6">
-        {/* Top Hero Header */}
-        <section className="studio-card-highlight relative overflow-hidden rounded-2xl p-6 sm:p-7">
-          <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
+      <div className="mx-auto max-w-4xl space-y-6 pb-8">
+        {/* Clean Top Brand Header */}
+        <header className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="relative h-12 w-12 shrink-0 sm:h-14 sm:w-14">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-1 rounded-full bg-violet-500/35 blur-md"
+              />
+              <Image
+                src="/brand/coin-logo.png"
+                alt="EarnyBee Affiliate Coin"
+                width={56}
+                height={56}
+                priority
+                className="relative h-full w-full object-contain drop-shadow-[0_6px_16px_rgba(124,58,237,0.5)]"
+              />
+            </div>
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="amber">EarnyBee Affiliate Program</Badge>
-                {account?.moneyUnlocked ? (
-                  <Badge variant="emerald">
-                    {account.commissionRate}% Lifetime Cash Partner
-                  </Badge>
-                ) : account ? (
-                  <Badge variant="cyan">Credits Partner Active</Badge>
-                ) : null}
-                {isAdmin && <Badge variant="violet">Admin Access</Badge>}
-              </div>
-              <h1 className="mt-2 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
-                Earn Free Credits or Lifetime Cash Commissions
+              <h1 className="font-display text-xl font-bold tracking-tight text-white sm:text-2xl">
+                EarnyBee Affiliate
               </h1>
-              <p className="mt-1.5 max-w-2xl text-sm text-zinc-300">
-                Two dedicated tracks with strictly separate links: earn{" "}
-                <strong className="text-cyan-300">
-                  +{CREDITS_PER_QUALIFIED_REFERRAL} free credits
-                </strong>{" "}
-                per qualified user on your Credits link, and unlock{" "}
-                <strong className="text-emerald-300">
-                  {CREDIT_UNLOCK_COMMISSION_RATE}%–{ADMIN_PROMO_COMMISSION_RATE}% lifetime cash
-                </strong>{" "}
-                on every credit pack your Money-link users ever buy.
+              <p className="text-xs text-zinc-400 sm:text-sm">
+                Invite friends. Earn free credits or lifetime cash.
               </p>
             </div>
-
-            {isAdmin && (
-              <Button
-                type="button"
-                variant={activeTab === "admin" ? "gradient" : "glass"}
-                size="sm"
-                onClick={() =>
-                  setActiveTab((t) => (t === "admin" ? "credits" : "admin"))
-                }
-              >
-                <KeyRound className="h-4 w-4" />
-                {activeTab === "admin" ? "Back to Affiliate" : "Open Admin Panel"}
-              </Button>
-            )}
           </div>
-        </section>
 
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() =>
+                setActiveTab((t) => (t === "admin" ? "credits" : "admin"))
+              }
+              className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+                activeTab === "admin"
+                  ? "border-violet-400/60 bg-violet-600 text-white shadow-[0_0_24px_-6px_rgba(124,58,237,0.8)]"
+                  : "border-white/12 bg-white/[0.04] text-zinc-200 hover:border-violet-400/40 hover:bg-violet-500/10"
+              }`}
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              {activeTab === "admin" ? "Back to Affiliate" : "Admin Panel"}
+            </button>
+          )}
+        </header>
+
+        {/* Alerts */}
         {!migrationReady && (
-          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
-            Database migration{" "}
-            <code className="rounded bg-black/50 px-1.5 py-0.5">
-              supabase/migrations/20261214000002_add_affiliate_program.sql
+          <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+            Run{" "}
+            <code className="rounded bg-black/40 px-1.5 py-0.5">
+              20261214000002_add_affiliate_program.sql
             </code>{" "}
-            needs to be applied in Supabase to store live affiliate accounts &amp; payouts.
+            in Supabase SQL Editor to activate live affiliate tracking.
           </div>
         )}
 
         {bannerError && (
-          <div className="rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
-            {bannerError}
-          </div>
-        )}
-        {bannerSuccess && (
-          <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200">
-            {bannerSuccess}
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 sm:text-sm">
+            <span>{bannerError}</span>
+            <button
+              type="button"
+              onClick={() => setBannerError(null)}
+              className="shrink-0 text-xs text-rose-300 hover:text-white"
+            >
+              Dismiss
+            </button>
           </div>
         )}
 
-        {/* ADMIN CONTROL TAB (binukadin2009@gmail.com ONLY) */}
+        {bannerSuccess && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200 sm:text-sm">
+            <span>{bannerSuccess}</span>
+            <button
+              type="button"
+              onClick={() => setBannerSuccess(null)}
+              className="shrink-0 text-xs text-emerald-300 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* =============================================================== */}
+        {/* VIEW 0: ADMIN PANEL (binukadin2009@gmail.com ONLY)              */}
+        {/* =============================================================== */}
         {isAdmin && activeTab === "admin" ? (
           <AffiliateAdminPanel />
         ) : !authenticated ? (
-          /* UNAUTHENTICATED PREVIEW & SIGN-IN CTA */
-          <div className="space-y-6">
-            <div className="grid gap-5 md:grid-cols-2">
-              <div className="studio-card rounded-2xl p-6">
-                <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-300 ring-1 ring-cyan-400/35">
-                  <Coins className="h-5 w-5" />
+          /* ============================================================= */
+          /* VIEW 1: LOGGED OUT — INSTANT 3-SECOND EXPLAINER               */
+          /* ============================================================= */
+          <div className="space-y-5">
+            <div className="grid gap-4 sm:grid-cols-2">
+              {/* Track 1 Card */}
+              <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-5 sm:p-6">
+                <div className="flex items-center justify-between">
+                  <Image
+                    src="/brand/coin-logo.png"
+                    alt="Earn Credits"
+                    width={40}
+                    height={40}
+                    className="h-10 w-10 object-contain"
+                  />
+                  <span className="rounded-full border border-violet-400/30 bg-violet-500/15 px-2.5 py-0.5 text-[11px] font-medium text-violet-200">
+                    Open right away
+                  </span>
                 </div>
-                <h2 className="mt-4 font-display text-xl font-bold text-white">
-                  1. Affiliate for Credits
-                </h2>
-                <p className="mt-1.5 text-sm text-zinc-400">
-                  Generate your Credits link instantly. Earn{" "}
-                  <strong className="text-white">
-                    +{CREDITS_PER_QUALIFIED_REFERRAL} free credits
-                  </strong>{" "}
-                  every time someone signs up, verifies their email, and creates their first
+                <p className="mt-4 text-xs font-medium uppercase tracking-wider text-zinc-400">
+                  1 · Affiliate for Credits
+                </p>
+                <div className="mt-1 flex items-baseline gap-1.5">
+                  <span className="font-display text-3xl font-bold text-white">
+                    +{CREDITS_PER_QUALIFIED_REFERRAL}
+                  </span>
+                  <span className="text-sm text-zinc-400">
+                    free credits / friend
+                  </span>
+                </div>
+                <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
+                  Share your Credits link. Earn {CREDITS_PER_QUALIFIED_REFERRAL}{" "}
+                  credits every time a friend signs up and creates their first
                   project.
                 </p>
-                <ul className="mt-4 space-y-2 text-xs text-zinc-300">
-                  <li>• Instant access after creating your affiliate profile</li>
-                  <li>• Reach {REQUIRED_CREDIT_REFERRALS_FOR_MONEY} qualified users to auto-unlock 25% lifetime cash</li>
-                  <li>• Separate link strictly for credit rewards &amp; progress</li>
-                </ul>
+                <div className="mt-4 border-t border-white/[0.07] pt-3.5 text-xs text-zinc-400">
+                  Reach{" "}
+                  <span className="font-semibold text-white">
+                    {REQUIRED_CREDIT_REFERRALS_FOR_MONEY} friends
+                  </span>{" "}
+                  to auto-unlock Cash at {CREDIT_UNLOCK_COMMISSION_RATE}%.
+                </div>
               </div>
 
-              <div className="studio-card rounded-2xl p-6">
-                <div className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/35">
-                  <BadgeDollarSign className="h-5 w-5" />
+              {/* Track 2 Card */}
+              <div className="rounded-2xl border border-violet-500/30 bg-gradient-to-b from-violet-950/35 to-[#0B0D16]/95 p-5 sm:p-6">
+                <div className="flex items-center justify-between">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-full border border-violet-400/35 bg-violet-500/15 text-violet-200">
+                    <Wallet className="h-5 w-5" />
+                  </div>
+                  <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200">
+                    Lifetime cash
+                  </span>
                 </div>
-                <h2 className="mt-4 font-display text-xl font-bold text-white">
-                  2. Affiliate for Money
-                </h2>
-                <p className="mt-1.5 text-sm text-zinc-400">
-                  Unlock by referring{" "}
-                  <strong className="text-white">
-                    {REQUIRED_CREDIT_REFERRALS_FOR_MONEY} users ({CREDIT_UNLOCK_COMMISSION_RATE}% lifetime)
-                  </strong>{" "}
-                  or entering an{" "}
-                  <strong className="text-amber-300">
-                    Admin Promo Code ({ADMIN_PROMO_COMMISSION_RATE}% lifetime)
-                  </strong>
-                  .
+                <p className="mt-4 text-xs font-medium uppercase tracking-wider text-zinc-400">
+                  2 · Affiliate for Money
                 </p>
-                <ul className="mt-4 space-y-2 text-xs text-zinc-300">
-                  <li>• Earn on every pack your Money-link users ever purchase</li>
-                  <li>• Withdraw starting at just {fmtUsd(MIN_WITHDRAWAL_CENTS)}</li>
-                  <li>• Supports PayPal &amp; zero-fee Sri Lanka Bank Transfers</li>
-                </ul>
+                <div className="mt-1 flex items-baseline gap-1.5">
+                  <span className="font-display text-3xl font-bold text-white">
+                    {CREDIT_UNLOCK_COMMISSION_RATE}% – {ADMIN_PROMO_COMMISSION_RATE}%
+                  </span>
+                  <span className="text-sm text-zinc-400">forever</span>
+                </div>
+                <p className="mt-2.5 text-sm leading-relaxed text-zinc-400">
+                  Unlock with {REQUIRED_CREDIT_REFERRALS_FOR_MONEY} friends (
+                  {CREDIT_UNLOCK_COMMISSION_RATE}%) or an Admin promo code (
+                  {ADMIN_PROMO_COMMISSION_RATE}%). Earn on every pack they buy.
+                </p>
+                <div className="mt-4 border-t border-white/[0.07] pt-3.5 text-xs text-zinc-400">
+                  Withdraw from{" "}
+                  <span className="font-semibold text-white">
+                    {fmtUsd(MIN_WITHDRAWAL_CENTS)}
+                  </span>{" "}
+                  via Sri Lanka Bank (no fees) or PayPal.
+                </div>
               </div>
             </div>
 
-            <div className="studio-card flex flex-col items-center justify-between gap-4 rounded-2xl p-6 text-center sm:flex-row sm:text-left">
+            {/* Clean 3-Step Strip */}
+            <div className="grid gap-3 rounded-2xl border border-white/[0.08] bg-[#0B0D16]/80 p-4 sm:grid-cols-3 sm:p-5">
+              {[
+                {
+                  n: "1",
+                  title: "Create profile",
+                  desc: "Takes 30 seconds",
+                },
+                {
+                  n: "2",
+                  title: "Share your link",
+                  desc: "Separate links for Credits & Cash",
+                },
+                {
+                  n: "3",
+                  title: "Get paid",
+                  desc: "Auto credits or $10+ withdrawals",
+                },
+              ].map((step) => (
+                <div key={step.n} className="flex items-center gap-3">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-violet-500/20 font-mono text-xs font-bold text-violet-200 ring-1 ring-violet-400/35">
+                    {step.n}
+                  </span>
+                  <div>
+                    <div className="text-sm font-semibold text-white">
+                      {step.title}
+                    </div>
+                    <div className="text-xs text-zinc-400">{step.desc}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Sign-in CTA */}
+            <div className="flex flex-col items-center justify-between gap-4 rounded-2xl border border-violet-500/30 bg-[#0B0D16]/90 p-5 text-center sm:flex-row sm:p-6 sm:text-left">
               <div>
-                <h3 className="font-display text-lg font-bold text-white">
-                  Ready to join the EarnyBee Affiliate Program?
-                </h3>
-                <p className="mt-1 text-xs text-zinc-400">
-                  Sign in or create your free EarnyBee account first, then complete your affiliate profile.
+                <h2 className="font-display text-lg font-bold text-white">
+                  Ready to start earning?
+                </h2>
+                <p className="mt-0.5 text-xs text-zinc-400 sm:text-sm">
+                  Sign in to generate your EarnyBee affiliate link in seconds.
                 </p>
               </div>
               <Link
                 href="/auth?mode=signup&next=/affiliate"
-                className="btn-sheen inline-flex shrink-0 items-center gap-2 rounded-xl bg-gradient-to-r from-[#7C3AED] via-[#EC4899] to-[#22D3EE] px-5 py-3 text-sm font-bold text-white shadow-lg"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-[0_8px_24px_-6px_rgba(124,58,237,0.75)] transition hover:bg-violet-500 sm:w-auto"
               >
                 <Sparkles className="h-4 w-4" />
                 Sign In to Start
@@ -489,39 +596,76 @@ export function AffiliateHub() {
             </div>
           </div>
         ) : !account ? (
-          /* SIGNED IN — AFFILIATE PROFILE ONBOARDING FORM */
-          <div className="grid gap-6 lg:grid-cols-[1.15fr_0.85fr]">
+          /* ============================================================= */
+          /* VIEW 2: CLEAN ONBOARDING FORM                                 */
+          /* ============================================================= */
+          <div className="space-y-5">
+            {/* Compact 2-Track Preview Strip */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex items-center gap-3 rounded-2xl border border-white/[0.08] bg-[#0B0D16]/85 p-3.5 sm:p-4">
+                <Image
+                  src="/brand/coin-logo.png"
+                  alt="Credits"
+                  width={36}
+                  height={36}
+                  className="h-8 w-8 shrink-0 object-contain sm:h-9 sm:w-9"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white sm:text-sm">
+                    +{CREDITS_PER_QUALIFIED_REFERRAL} Credits
+                  </div>
+                  <div className="truncate text-[11px] text-zinc-400">
+                    Per qualified friend
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-3 rounded-2xl border border-white/[0.08] bg-[#0B0D16]/85 p-3.5 sm:p-4">
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-violet-500/15 text-violet-300 ring-1 ring-violet-400/30 sm:h-9 sm:w-9">
+                  <Wallet className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white sm:text-sm">
+                    {CREDIT_UNLOCK_COMMISSION_RATE}%–{ADMIN_PROMO_COMMISSION_RATE}% Cash
+                  </div>
+                  <div className="truncate text-[11px] text-zinc-400">
+                    25 friends or Admin code
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Clean Single-Column Registration Card */}
             <form
               onSubmit={handleRegister}
-              className="studio-card space-y-4 rounded-2xl p-6"
+              className="space-y-4 rounded-2xl border border-white/[0.09] bg-[#0B0D16]/90 p-5 sm:p-7"
             >
               <div>
-                <Badge variant="violet">Step 1 · Affiliate Profile</Badge>
-                <h2 className="mt-2 font-display text-xl font-bold text-white">
-                  Create your Affiliate Marketer Account
+                <h2 className="font-display text-lg font-bold text-white sm:text-xl">
+                  Set up your Affiliate Profile
                 </h2>
-                <p className="mt-1 text-xs text-zinc-400">
-                  Tell us a few contact &amp; channel details so we can activate your Credits
-                  referral link and verify future payouts.
+                <p className="mt-1 text-xs text-zinc-400 sm:text-sm">
+                  Fill in your contact details to activate your referral link
+                  and payout account.
                 </p>
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                    Full Name <span className="text-rose-400">*</span>
+                    Full Name <span className="text-violet-400">*</span>
                   </label>
                   <Input
                     type="text"
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="Your legal / payout name"
+                    placeholder="Your full name"
+                    className="min-h-[44px]"
                   />
                 </div>
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                    Phone Number (with country code) <span className="text-rose-400">*</span>
+                    Phone / WhatsApp <span className="text-violet-400">*</span>
                   </label>
                   <Input
                     type="tel"
@@ -529,6 +673,7 @@ export function AffiliateHub() {
                     value={phoneNumber}
                     onChange={(e) => setPhoneNumber(e.target.value)}
                     placeholder="+94 77 123 4567"
+                    className="min-h-[44px]"
                   />
                 </div>
               </div>
@@ -536,12 +681,12 @@ export function AffiliateHub() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                    Country <span className="text-rose-400">*</span>
+                    Country <span className="text-violet-400">*</span>
                   </label>
                   <select
                     value={country}
                     onChange={(e) => setCountry(e.target.value)}
-                    className="w-full rounded-xl border border-white/12 bg-zinc-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-violet-400"
+                    className="min-h-[44px] w-full rounded-xl border border-white/12 bg-[#101320] px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-violet-400"
                   >
                     {COUNTRY_OPTIONS.map((c) => (
                       <option key={c} value={c}>
@@ -553,14 +698,14 @@ export function AffiliateHub() {
 
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                    Main Promotion Channel <span className="text-rose-400">*</span>
+                    Where do you share? <span className="text-violet-400">*</span>
                   </label>
                   <select
                     value={promotionChannel}
                     onChange={(e) =>
                       setPromotionChannel(e.target.value as PromotionChannel)
                     }
-                    className="w-full rounded-xl border border-white/12 bg-zinc-900 px-3.5 py-2.5 text-sm text-white outline-none focus:border-violet-400"
+                    className="min-h-[44px] w-full rounded-xl border border-white/12 bg-[#101320] px-3.5 py-2.5 text-sm text-white outline-none transition focus:border-violet-400"
                   >
                     {PROMOTION_CHANNELS.map((ch) => (
                       <option key={ch.id} value={ch.id}>
@@ -573,791 +718,663 @@ export function AffiliateHub() {
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                  Channel / Social Profile Link{" "}
+                  Channel or Profile Link{" "}
                   <span className="text-zinc-500">(optional)</span>
                 </label>
                 <Input
                   type="url"
                   value={channelUrl}
                   onChange={(e) => setChannelUrl(e.target.value)}
-                  placeholder="https://youtube.com/@yourchannel or https://tiktok.com/@handle"
+                  placeholder="https://youtube.com/@yourchannel"
+                  className="min-h-[44px]"
                 />
               </div>
 
-              <StudioCheckbox
-                checked={agreedToTerms}
-                onChange={setAgreedToTerms}
-                required
-                label={
-                  <span className="text-xs leading-relaxed text-zinc-300">
-                    I agree to the Anti-Fraud rules: no self-referrals, no disposable/fake
-                    accounts, and I understand Credits links and Money links are tracked
-                    strictly separately.
-                  </span>
-                }
-              />
+              <div className="pt-1">
+                <StudioCheckbox
+                  checked={agreedToTerms}
+                  onChange={setAgreedToTerms}
+                  required
+                  label={
+                    <span className="text-xs leading-relaxed text-zinc-300">
+                      I agree to real-user referrals only (no self-signups or
+                      fake accounts) and understand Credits and Cash links are
+                      tracked separately.
+                    </span>
+                  }
+                />
+              </div>
 
               <Button
                 type="submit"
-                variant="gradient"
-                size="lg"
                 disabled={registering}
-                className="w-full"
+                className="min-h-[46px] w-full rounded-xl bg-violet-600 text-sm font-semibold text-white shadow-[0_8px_24px_-6px_rgba(124,58,237,0.75)] hover:bg-violet-500"
               >
-                <Sparkles className="h-4 w-4" />
                 {registering
-                  ? "Creating affiliate account..."
-                  : "Create Affiliate Account & Get My Link"}
+                  ? "Creating account..."
+                  : "Activate Affiliate Account"}
               </Button>
             </form>
-
-            {/* Right: Program Rules Summary */}
-            <div className="space-y-4">
-              <div className="studio-card rounded-2xl p-5">
-                <h3 className="font-display text-sm font-bold text-white">
-                  How the Two-Track Program Works
-                </h3>
-                <div className="mt-3 space-y-3 text-xs text-zinc-300">
-                  <div className="rounded-xl border border-cyan-400/25 bg-cyan-500/[0.06] p-3">
-                    <div className="font-semibold text-cyan-200">
-                      Track 1 · Affiliate for Credits
-                    </div>
-                    <p className="mt-1 text-zinc-400">
-                      Share your Credits link → earn{" "}
-                      <strong className="text-white">+100 free credits</strong> per real user
-                      (email verified + first project created). Counts toward your 25-user
-                      Cash unlock.
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/[0.06] p-3">
-                    <div className="font-semibold text-emerald-200">
-                      Track 2 · Affiliate for Money
-                    </div>
-                    <p className="mt-1 text-zinc-400">
-                      Unlock via <strong className="text-white">25 Credits users (25% lifetime)</strong>{" "}
-                      or an <strong className="text-amber-200">Admin Promo Code (30% lifetime)</strong>.
-                      Get a separate Money link and withdraw from{" "}
-                      <strong className="text-white">$10</strong> via PayPal or Sri Lanka Bank.
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="studio-card rounded-2xl p-5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
-                  <ShieldCheck className="h-4 w-4 text-amber-300" />
-                  Built-in Anti-Farming Protection
-                </div>
-                <ul className="mt-2.5 space-y-1.5 text-[11px] text-zinc-400">
-                  <li>• Disposable/temporary emails &amp; self-referrals are automatically blocked.</li>
-                  <li>• Duplicate signups from the same IP are flagged and excluded.</li>
-                  <li>• Cash commissions clear after a {COMMISSION_HOLD_DAYS}-day refund safety hold.</li>
-                  <li>• Credits links never pay cash; Money links never award signup credits.</li>
-                </ul>
-              </div>
-            </div>
           </div>
         ) : (
-          /* REGISTERED AFFILIATE DASHBOARD */
-          <div className="space-y-6">
+          /* ============================================================= */
+          /* VIEW 3: CLEAN, INSTANT-SCAN AFFILIATE DASHBOARD               */
+          /* ============================================================= */
+          <div className="space-y-5">
             {account.status === "suspended" && (
-              <div className="rounded-2xl border border-rose-500/45 bg-rose-500/12 px-4 py-3 text-sm text-rose-200">
-                Your affiliate account is currently suspended. Contact support if you believe
-                this is a mistake.
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200 sm:text-sm">
+                Your affiliate account is currently paused. Please contact
+                support for review.
               </div>
             )}
 
-            {/* Two-Track Switcher Tabs */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="inline-flex rounded-xl border border-white/10 bg-black/50 p-1 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("credits")}
-                  className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 transition ${
-                    activeTab === "credits"
-                      ? "bg-cyan-500/20 text-cyan-100 ring-1 ring-cyan-400/50"
-                      : "text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  <Coins className="h-4 w-4" />
-                  Affiliate for Credits
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("money")}
-                  className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 transition ${
-                    activeTab === "money"
-                      ? "bg-emerald-500/20 text-emerald-100 ring-1 ring-emerald-400/50"
-                      : "text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  {account.moneyUnlocked ? (
-                    <BadgeDollarSign className="h-4 w-4" />
-                  ) : (
-                    <Lock className="h-3.5 w-3.5" />
-                  )}
-                  Affiliate for Money
-                  {account.moneyUnlocked && (
-                    <span className="rounded-full bg-emerald-400/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-200">
-                      {account.commissionRate}%
-                    </span>
-                  )}
-                </button>
-              </div>
+            {/* TWO VISUAL TRACK SELECTOR CARDS */}
+            <div className="grid grid-cols-2 gap-3 sm:gap-4">
+              {/* Credits Track Card */}
+              <button
+                type="button"
+                onClick={() => setActiveTab("credits")}
+                className={`group relative rounded-2xl border p-4 text-left transition sm:p-5 ${
+                  activeTab === "credits"
+                    ? "border-violet-400/75 bg-violet-500/[0.11] shadow-[0_0_32px_-12px_rgba(139,92,246,0.65)]"
+                    : "border-white/[0.08] bg-[#0B0D16]/85 hover:border-white/20"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <Image
+                    src="/brand/coin-logo.png"
+                    alt="Earn Credits"
+                    width={36}
+                    height={36}
+                    className="h-8 w-8 object-contain sm:h-9 sm:w-9"
+                  />
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold sm:text-[11px] ${
+                      activeTab === "credits"
+                        ? "bg-violet-500/25 text-violet-100"
+                        : "bg-white/[0.06] text-zinc-400"
+                    }`}
+                  >
+                    +100 cr
+                  </span>
+                </div>
+                <div className="mt-3 text-xs font-medium text-zinc-400 sm:text-sm">
+                  Earn Credits
+                </div>
+                <div className="mt-0.5 font-display text-lg font-bold text-white sm:text-2xl">
+                  +{stats?.creditsEarned ?? 0}{" "}
+                  <span className="text-xs font-normal text-zinc-400 sm:text-sm">
+                    cr
+                  </span>
+                </div>
+                <div className="mt-1.5 truncate text-[11px] text-zinc-400">
+                  {account.moneyUnlocked
+                    ? "Cash unlocked"
+                    : `${stats?.unlockProgress ?? 0} / ${stats?.unlockTarget ?? REQUIRED_CREDIT_REFERRALS_FOR_MONEY} to unlock Cash`}
+                </div>
+              </button>
 
-              <div className="text-xs text-zinc-400">
-                Marketer:{" "}
-                <strong className="text-zinc-200">{account.fullName}</strong> ·{" "}
-                {account.country} ({account.phoneNumber})
-              </div>
+              {/* Cash Track Card */}
+              <button
+                type="button"
+                onClick={() => setActiveTab("money")}
+                className={`group relative rounded-2xl border p-4 text-left transition sm:p-5 ${
+                  activeTab === "money"
+                    ? "border-violet-400/75 bg-violet-500/[0.11] shadow-[0_0_32px_-12px_rgba(139,92,246,0.65)]"
+                    : "border-white/[0.08] bg-[#0B0D16]/85 hover:border-white/20"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div
+                    className={`flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 ${
+                      account.moneyUnlocked
+                        ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/35"
+                        : "bg-white/[0.06] text-zinc-300 ring-1 ring-white/10"
+                    }`}
+                  >
+                    {account.moneyUnlocked ? (
+                      <Wallet className="h-4 w-4" />
+                    ) : (
+                      <Lock className="h-4 w-4" />
+                    )}
+                  </div>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold sm:text-[11px] ${
+                      account.moneyUnlocked
+                        ? "bg-emerald-500/20 text-emerald-200"
+                        : "bg-white/[0.06] text-zinc-400"
+                    }`}
+                  >
+                    {account.moneyUnlocked
+                      ? `${account.commissionRate}%`
+                      : "Locked"}
+                  </span>
+                </div>
+                <div className="mt-3 text-xs font-medium text-zinc-400 sm:text-sm">
+                  Earn Cash
+                </div>
+                <div className="mt-0.5 font-display text-lg font-bold text-white sm:text-2xl">
+                  {account.moneyUnlocked
+                    ? fmtUsd(stats?.availableCents ?? 0)
+                    : `${CREDIT_UNLOCK_COMMISSION_RATE}%–${ADMIN_PROMO_COMMISSION_RATE}%`}
+                </div>
+                <div className="mt-1.5 truncate text-[11px] text-zinc-400">
+                  {account.moneyUnlocked
+                    ? "Available to withdraw"
+                    : "Tap to unlock cash"}
+                </div>
+              </button>
             </div>
 
-            {/* ============================================================= */}
-            {/* PART 1: AFFILIATE FOR CREDITS                                 */}
-            {/* ============================================================= */}
+            {/* =========================================================== */}
+            {/* TAB 1: EARN CREDITS                                         */}
+            {/* =========================================================== */}
             {activeTab === "credits" && stats && (
-              <div className="space-y-6">
-                {/* Credits Link Box */}
-                <section className="studio-card rounded-2xl p-6">
+              <div className="space-y-5">
+                {/* Credits Link Card */}
+                <section className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-5 sm:p-6">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <Badge variant="cyan">Credits Link · +100 Free Credits / Qualified User</Badge>
-                      <h2 className="mt-2 font-display text-lg font-bold text-white">
-                        Share Your Affiliate for Credits Link
-                      </h2>
-                      <p className="mt-0.5 text-xs text-zinc-400">
-                        Users who sign up here, verify their email, and create their first
-                        project award you{" "}
-                        <strong className="text-cyan-300">+100 free credits</strong> and count
-                        toward unlocking Cash. (Strict separation: this link never earns cash.)
-                      </p>
-                    </div>
+                    <h2 className="font-display text-base font-bold text-white sm:text-lg">
+                      Your Credits Link
+                    </h2>
+                    <span className="text-xs font-medium text-violet-300">
+                      +{CREDITS_PER_QUALIFIED_REFERRAL} credits / qualified friend
+                    </span>
                   </div>
+                  <p className="mt-1 text-xs text-zinc-400 sm:text-sm">
+                    Share this link. You get {CREDITS_PER_QUALIFIED_REFERRAL}{" "}
+                    free credits once your friend verifies their email and
+                    creates 1 project.
+                  </p>
 
-                  <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                  <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
                     <input
                       type="text"
                       readOnly
                       value={creditsLink}
                       aria-label="Your Credits referral link"
-                      className="flex-1 rounded-xl border border-cyan-400/35 bg-black/60 px-4 py-2.5 font-mono text-xs text-cyan-100 outline-none"
+                      className="min-h-[44px] min-w-0 flex-1 truncate rounded-xl border border-white/12 bg-black/50 px-3.5 py-2.5 font-mono text-xs text-zinc-100 outline-none"
                     />
-                    <Button
+                    <button
                       type="button"
-                      variant="gradient"
                       onClick={() => void handleCopy("credits-link", creditsLink)}
+                      className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-xs font-semibold text-white shadow-[0_8px_20px_-6px_rgba(124,58,237,0.7)] transition hover:bg-violet-500 sm:text-sm"
                     >
                       {copiedKey === "credits-link" ? (
                         <>
                           <Check className="h-4 w-4" />
-                          Copied!
+                          Copied
                         </>
                       ) : (
                         <>
                           <Copy className="h-4 w-4" />
-                          Copy Credits Link
+                          Copy Link
                         </>
                       )}
-                    </Button>
+                    </button>
                   </div>
 
-                  {/* 25-User Cash Unlock Progress Bar */}
-                  <div className="mt-5 rounded-xl border border-white/10 bg-black/40 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-white">
-                        Unlock Affiliate for Money ({CREDIT_UNLOCK_COMMISSION_RATE}% Lifetime)
+                  {/* Cash Unlock Progress */}
+                  <div className="mt-5 rounded-xl border border-white/[0.07] bg-white/[0.02] p-4">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-zinc-200">
+                        {account.moneyUnlocked
+                          ? `Cash Track Unlocked (${account.commissionRate}% lifetime)`
+                          : `Progress to Unlock Cash (${CREDIT_UNLOCK_COMMISSION_RATE}%)`}
                       </span>
-                      <span className="font-mono font-bold text-cyan-300">
-                        {stats.unlockProgress} / {stats.unlockTarget} qualified users
+                      <span className="font-mono font-semibold text-violet-300">
+                        {stats.unlockProgress} / {stats.unlockTarget}
                       </span>
                     </div>
-                    <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-white/10">
+                    <div className="mt-2.5 h-2 overflow-hidden rounded-full bg-white/10">
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-[#22D3EE] via-[#7C3AED] to-[#34D399] transition-all duration-500"
+                        className="h-full rounded-full bg-gradient-to-r from-violet-500 to-fuchsia-400 transition-all duration-500"
                         style={{
-                          width: `${Math.min(
-                            100,
-                            (stats.unlockProgress / Math.max(1, stats.unlockTarget)) * 100
-                          )}%`,
+                          width: `${account.moneyUnlocked ? 100 : unlockPercent}%`,
                         }}
                       />
                     </div>
-                    <p className="mt-2 text-[11px] text-zinc-400">
-                      {account.moneyUnlocked
-                        ? `Unlocked! You now earn ${account.commissionRate}% lifetime commission on your separate Money link.`
-                        : `${Math.max(
-                            0,
-                            stats.unlockTarget - stats.unlockProgress
-                          )} more qualified users needed — or switch to Affiliate for Money to enter a 30% Admin Promo Code.`}
-                    </p>
+                    {!account.moneyUnlocked && (
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                        <span>
+                          {Math.max(0, stats.unlockTarget - stats.unlockProgress)}{" "}
+                          more friends needed
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("money")}
+                          className="inline-flex items-center gap-1 font-medium text-violet-300 hover:text-violet-200"
+                        >
+                          Have a 30% promo code?
+                          <ArrowRight className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </section>
 
-                {/* Credits Analytics KPI Strip */}
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="studio-card rounded-2xl p-4">
-                    <div className="flex items-center justify-between text-xs text-zinc-400">
-                      <span>Link Clicks</span>
-                      <MousePointerClick className="h-4 w-4 text-cyan-300" />
-                    </div>
-                    <div className="mt-2 font-mono text-2xl font-bold text-white">
+                {/* Clean 2x2 / 4-Col Metrics */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+                  <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-4">
+                    <div className="text-xs text-zinc-400">Clicks</div>
+                    <div className="mt-1.5 font-mono text-2xl font-bold text-white">
                       {stats.creditsClicks}
                     </div>
-                    <p className="mt-1 text-[11px] text-zinc-500">
-                      {stats.creditsUniqueVisitors} unique visitors
-                    </p>
+                    <div className="mt-1 text-[11px] text-zinc-500">
+                      {stats.creditsUniqueVisitors} unique
+                    </div>
                   </div>
 
-                  <div className="studio-card rounded-2xl p-4">
-                    <div className="flex items-center justify-between text-xs text-zinc-400">
-                      <span>Signups &amp; Conv.</span>
-                      <TrendingUp className="h-4 w-4 text-violet-300" />
-                    </div>
-                    <div className="mt-2 font-mono text-2xl font-bold text-white">
+                  <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-4">
+                    <div className="text-xs text-zinc-400">Signups</div>
+                    <div className="mt-1.5 font-mono text-2xl font-bold text-white">
                       {stats.creditsTotalSignups}
                     </div>
-                    <p className="mt-1 text-[11px] text-zinc-500">
-                      {stats.creditsConversionRate}% click-to-signup rate
-                    </p>
+                    <div className="mt-1 text-[11px] text-zinc-500">
+                      {stats.creditsConversionRate}% conv.
+                    </div>
                   </div>
 
-                  <div className="studio-card rounded-2xl p-4">
-                    <div className="flex items-center justify-between text-xs text-zinc-400">
-                      <span>Qualified Users</span>
-                      <Users className="h-4 w-4 text-emerald-300" />
-                    </div>
-                    <div className="mt-2 font-mono text-2xl font-bold text-emerald-300">
+                  <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-4">
+                    <div className="text-xs text-zinc-400">Qualified</div>
+                    <div className="mt-1.5 font-mono text-2xl font-bold text-emerald-300">
                       {stats.creditsQualifiedSignups}
                     </div>
-                    <p className="mt-1 text-[11px] text-zinc-500">
-                      {stats.creditsPendingSignups} pending · {stats.creditsFlaggedSignups} blocked
-                    </p>
+                    <div className="mt-1 text-[11px] text-zinc-500">
+                      {stats.creditsPendingSignups} pending
+                    </div>
                   </div>
 
-                  <div className="studio-card rounded-2xl p-4">
-                    <div className="flex items-center justify-between text-xs text-zinc-400">
-                      <span>Free Credits Earned</span>
-                      <Coins className="h-4 w-4 text-amber-300" />
+                  <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-4">
+                    <div className="text-xs text-zinc-400">Earned</div>
+                    <div className="mt-1.5 font-mono text-2xl font-bold text-violet-300">
+                      +{stats.creditsEarned}
                     </div>
-                    <div className="mt-2 font-mono text-2xl font-bold text-amber-300">
-                      +{stats.creditsEarned} cr
+                    <div className="mt-1 text-[11px] text-zinc-500">
+                      Free credits
                     </div>
-                    <p className="mt-1 text-[11px] text-zinc-500">
-                      Added automatically to your credit balance
-                    </p>
                   </div>
                 </div>
 
-                {/* Recent Credits Referrals Table */}
-                <section className="studio-card rounded-2xl p-5">
-                  <h3 className="font-display text-sm font-bold text-white">
-                    Recent Credits-Link Activity
-                  </h3>
-                  <p className="mt-0.5 text-[11px] text-zinc-400">
-                    Signups qualify automatically once the user verifies their email and creates
-                    their first project.
-                  </p>
-                  <div className="mt-3 overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-white/10 text-[11px] uppercase tracking-wider text-zinc-400">
-                        <tr>
-                          <th className="py-2 pr-3">Signed Up</th>
-                          <th className="py-2 pr-3">Status</th>
-                          <th className="py-2 pr-3">Credits Awarded</th>
-                          <th className="py-2">Notes</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/[0.06]">
-                        {creditReferrals.length === 0 ? (
-                          <tr>
-                            <td colSpan={4} className="py-6 text-center text-zinc-500">
-                              Share your Credits link above to see signups and rewards appear
-                              here in real time.
-                            </td>
-                          </tr>
-                        ) : (
-                          creditReferrals.map((r) => (
-                            <tr key={r.id}>
-                              <td className="py-2.5 pr-3 text-zinc-300">
-                                {new Date(r.createdAt).toLocaleDateString()}
-                              </td>
-                              <td className="py-2.5 pr-3">
-                                <Badge
-                                  variant={
-                                    r.status === "qualified"
-                                      ? "emerald"
-                                      : r.status === "flagged_abuse"
-                                        ? "magenta"
-                                        : "amber"
-                                  }
-                                >
-                                  {r.status === "qualified"
-                                    ? "Qualified"
-                                    : r.status === "flagged_abuse"
-                                      ? "Blocked (Anti-Fraud)"
-                                      : "Awaiting 1st Project"}
-                                </Badge>
-                              </td>
-                              <td className="py-2.5 pr-3 font-mono font-bold text-cyan-300">
-                                {r.creditsAwarded > 0 ? `+${r.creditsAwarded} cr` : "—"}
-                              </td>
-                              <td className="py-2.5 text-zinc-400">
-                                {r.abuseReason ??
-                                  (r.qualifiedAt
-                                    ? `Qualified ${new Date(r.qualifiedAt).toLocaleDateString()}`
-                                    : "Pending email verify + 1st project")}
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
+                {/* Recent Activity (Mobile-Friendly List) */}
+                <section className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-bold text-white">
+                      Recent Invites
+                    </h3>
+                    <span className="text-[11px] text-zinc-500">
+                      Credits link only
+                    </span>
                   </div>
+
+                  {creditReferrals.length === 0 ? (
+                    <p className="py-8 text-center text-xs text-zinc-500">
+                      No signups yet. Share your link above to start earning
+                      credits.
+                    </p>
+                  ) : (
+                    <div className="mt-3 divide-y divide-white/[0.06]">
+                      {creditReferrals.map((r) => (
+                        <div
+                          key={r.id}
+                          className="flex items-center justify-between gap-3 py-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${
+                                  r.status === "qualified"
+                                    ? "bg-emerald-400"
+                                    : r.status === "flagged_abuse"
+                                      ? "bg-rose-400"
+                                      : "bg-amber-400"
+                                }`}
+                              />
+                              <span className="text-xs font-medium text-white sm:text-sm">
+                                {r.status === "qualified"
+                                  ? "Qualified friend"
+                                  : r.status === "flagged_abuse"
+                                    ? "Blocked"
+                                    : "Waiting for 1st project"}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 truncate pl-4 text-[11px] text-zinc-500">
+                              {fmtShortDate(r.createdAt)}
+                              {r.abuseReason ? ` · ${r.abuseReason}` : ""}
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 font-mono text-xs font-semibold sm:text-sm ${
+                              r.creditsAwarded > 0
+                                ? "text-violet-300"
+                                : "text-zinc-500"
+                            }`}
+                          >
+                            {r.creditsAwarded > 0
+                              ? `+${r.creditsAwarded} cr`
+                              : "—"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </section>
               </div>
             )}
 
-            {/* ============================================================= */}
-            {/* PART 2: AFFILIATE FOR MONEY                                   */}
-            {/* ============================================================= */}
+            {/* =========================================================== */}
+            {/* TAB 2: EARN CASH                                            */}
+            {/* =========================================================== */}
             {activeTab === "money" && stats && (
-              <div className="space-y-6">
+              <div className="space-y-5">
                 {!account.moneyUnlocked ? (
-                  /* LOCKED STATE: 2 UNLOCK PATHS */
-                  <div className="grid gap-5 md:grid-cols-2">
-                    <div className="studio-card flex flex-col justify-between rounded-2xl p-6">
-                      <div>
-                        <Badge variant="cyan">Path 1 · 25% Lifetime Commission</Badge>
-                        <h3 className="mt-3 font-display text-lg font-bold text-white">
-                          Bring {REQUIRED_CREDIT_REFERRALS_FOR_MONEY} Users via Credits Link
-                        </h3>
-                        <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
-                          Once {REQUIRED_CREDIT_REFERRALS_FOR_MONEY} people sign up through your{" "}
-                          <strong>Affiliate for Credits</strong> link and create their first
-                          project, this track unlocks automatically at{" "}
-                          <strong className="text-emerald-300">25% lifetime commission</strong>.
-                        </p>
+                  /* LOCKED STATE: 2 CLEAN UNLOCK OPTIONS */
+                  <div className="space-y-4">
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-5 sm:p-6">
+                      <h2 className="font-display text-base font-bold text-white sm:text-lg">
+                        Unlock Affiliate for Money
+                      </h2>
+                      <p className="mt-1 text-xs text-zinc-400 sm:text-sm">
+                        Choose either option to unlock your dedicated cash link
+                        and withdrawals from {fmtUsd(MIN_WITHDRAWAL_CENTS)}.
+                      </p>
 
-                        <div className="mt-5">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="text-zinc-300">Your progress</span>
-                            <span className="font-mono font-bold text-cyan-300">
-                              {stats.unlockProgress} / {stats.unlockTarget}
+                      <div className="mt-5 grid gap-4 sm:grid-cols-2">
+                        {/* Option 1: 25 Referrals */}
+                        <div className="flex flex-col justify-between rounded-xl border border-white/[0.08] bg-white/[0.02] p-4 sm:p-5">
+                          <div>
+                            <span className="rounded-full bg-white/[0.07] px-2.5 py-0.5 text-[11px] font-medium text-zinc-200">
+                              25% Lifetime
                             </span>
+                            <h3 className="mt-3 font-display text-base font-bold text-white">
+                              Invite {REQUIRED_CREDIT_REFERRALS_FOR_MONEY} Friends
+                            </h3>
+                            <p className="mt-1 text-xs text-zinc-400">
+                              Share your Credits link. Unlocks automatically at{" "}
+                              {REQUIRED_CREDIT_REFERRALS_FOR_MONEY} qualified
+                              users.
+                            </p>
+                            <div className="mt-4">
+                              <div className="flex justify-between text-xs">
+                                <span className="text-zinc-400">Progress</span>
+                                <span className="font-mono font-semibold text-violet-300">
+                                  {stats.unlockProgress} / {stats.unlockTarget}
+                                </span>
+                              </div>
+                              <div className="mt-2 h-2 overflow-hidden rounded-full bg-white/10">
+                                <div
+                                  className="h-full rounded-full bg-violet-500 transition-all"
+                                  style={{ width: `${unlockPercent}%` }}
+                                />
+                              </div>
+                            </div>
                           </div>
-                          <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-white/10">
-                            <div
-                              className="h-full rounded-full bg-gradient-to-r from-[#22D3EE] to-[#7C3AED]"
-                              style={{
-                                width: `${Math.min(
-                                  100,
-                                  (stats.unlockProgress /
-                                    Math.max(1, stats.unlockTarget)) *
-                                    100
-                                )}%`,
-                              }}
-                            />
-                          </div>
-                        </div>
-                      </div>
 
-                      <Button
-                        type="button"
-                        variant="glass"
-                        className="mt-6 w-full"
-                        onClick={() => setActiveTab("credits")}
-                      >
-                        Go to My Credits Link →
-                      </Button>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab("credits")}
+                            className="mt-5 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-4 py-2 text-xs font-semibold text-white transition hover:bg-white/10"
+                          >
+                            Go to Credits Link
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        {/* Option 2: Admin Promo Code */}
+                        <form
+                          onSubmit={handleRedeemPromo}
+                          className="flex flex-col justify-between rounded-xl border border-violet-500/40 bg-violet-500/[0.07] p-4 sm:p-5"
+                        >
+                          <div>
+                            <span className="rounded-full bg-violet-500/25 px-2.5 py-0.5 text-[11px] font-semibold text-violet-100">
+                              30% VIP Lifetime
+                            </span>
+                            <h3 className="mt-3 font-display text-base font-bold text-white">
+                              Have an Admin Code?
+                            </h3>
+                            <p className="mt-1 text-xs text-zinc-300">
+                              Enter your invite code to unlock{" "}
+                              {ADMIN_PROMO_COMMISSION_RATE}% lifetime cash
+                              immediately.
+                            </p>
+
+                            <div className="mt-4">
+                              <Input
+                                type="text"
+                                required
+                                value={promoCodeInput}
+                                onChange={(e) =>
+                                  setPromoCodeInput(
+                                    e.target.value.toUpperCase()
+                                  )
+                                }
+                                placeholder="BEE30-XXXXXX"
+                                className="min-h-[42px] font-mono text-sm uppercase"
+                              />
+                            </div>
+                          </div>
+
+                          <Button
+                            type="submit"
+                            disabled={redeemingPromo || !promoCodeInput.trim()}
+                            className="mt-5 min-h-[42px] w-full rounded-xl bg-violet-600 text-xs font-semibold text-white hover:bg-violet-500"
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            {redeemingPromo
+                              ? "Checking code..."
+                              : "Unlock 30% Cash"}
+                          </Button>
+                        </form>
+                      </div>
                     </div>
-
-                    <form
-                      onSubmit={handleRedeemPromo}
-                      className="studio-card-highlight flex flex-col justify-between rounded-2xl p-6"
-                    >
-                      <div>
-                        <Badge variant="amber">Path 2 · 30% Lifetime VIP Commission</Badge>
-                        <h3 className="mt-3 font-display text-lg font-bold text-white">
-                          Have an Admin Promo Code?
-                        </h3>
-                        <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
-                          If the EarnyBee Admin sent you an invite promo code, enter it below to
-                          unlock Affiliate for Money immediately at{" "}
-                          <strong className="text-amber-300">30% lifetime commission</strong>.
-                        </p>
-
-                        <div className="mt-5">
-                          <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                            Admin Promo Code
-                          </label>
-                          <Input
-                            type="text"
-                            required
-                            value={promoCodeInput}
-                            onChange={(e) =>
-                              setPromoCodeInput(e.target.value.toUpperCase())
-                            }
-                            placeholder="e.g. BEE30-A1B2C3"
-                            className="font-mono uppercase"
-                          />
-                        </div>
-                      </div>
-
-                      <Button
-                        type="submit"
-                        variant="gradient"
-                        disabled={redeemingPromo || !promoCodeInput.trim()}
-                        className="mt-6 w-full"
-                      >
-                        <KeyRound className="h-4 w-4" />
-                        {redeemingPromo
-                          ? "Verifying code..."
-                          : "Unlock 30% Cash Affiliate"}
-                      </Button>
-                    </form>
                   </div>
                 ) : (
-                  /* UNLOCKED CASH AFFILIATE DASHBOARD */
+                  /* UNLOCKED CASH DASHBOARD */
                   <>
-                    {/* Dedicated Money Link Card */}
-                    <section className="studio-card rounded-2xl p-6">
+                    {/* Money Link Card */}
+                    <section className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-5 sm:p-6">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant="emerald">
-                              Money Link · {account.commissionRate}% Lifetime Commission
-                            </Badge>
-                            <Badge variant="glass">
-                              Unlocked via{" "}
-                              {account.moneyUnlockSource === "admin_promo"
-                                ? "Admin Promo Code (30%)"
-                                : "25 Credit Referrals (25%)"}
-                            </Badge>
-                          </div>
-                          <h2 className="mt-2 font-display text-lg font-bold text-white">
-                            Share Your Dedicated Affiliate for Money Link
-                          </h2>
-                          <p className="mt-0.5 text-xs text-zinc-400">
-                            Earn{" "}
-                            <strong className="text-emerald-300">
-                              {account.commissionRate}% cash
-                            </strong>{" "}
-                            on EVERY credit pack purchased by users you refer through this link
-                            for as long as they stay active on EarnyBee. (Separate link: does
-                            not grant signup credits.)
-                          </p>
-                        </div>
+                        <h2 className="font-display text-base font-bold text-white sm:text-lg">
+                          Your Money Link
+                        </h2>
+                        <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-200">
+                          {account.commissionRate}% Lifetime
+                        </span>
                       </div>
+                      <p className="mt-1 text-xs text-zinc-400 sm:text-sm">
+                        Earn {account.commissionRate}% cash on every credit pack
+                        purchased by users who join with this link.
+                      </p>
 
-                      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                      <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
                         <input
                           type="text"
                           readOnly
                           value={moneyLink}
                           aria-label="Your Money referral link"
-                          className="flex-1 rounded-xl border border-emerald-400/35 bg-black/60 px-4 py-2.5 font-mono text-xs text-emerald-100 outline-none"
+                          className="min-h-[44px] min-w-0 flex-1 truncate rounded-xl border border-white/12 bg-black/50 px-3.5 py-2.5 font-mono text-xs text-zinc-100 outline-none"
                         />
-                        <Button
+                        <button
                           type="button"
-                          variant="gradient"
                           onClick={() => void handleCopy("money-link", moneyLink)}
+                          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-xs font-semibold text-white shadow-[0_8px_20px_-6px_rgba(124,58,237,0.7)] transition hover:bg-violet-500 sm:text-sm"
                         >
                           {copiedKey === "money-link" ? (
                             <>
                               <Check className="h-4 w-4" />
-                              Copied!
+                              Copied
                             </>
                           ) : (
                             <>
                               <Copy className="h-4 w-4" />
-                              Copy Money Link
+                              Copy Link
                             </>
                           )}
-                        </Button>
+                        </button>
                       </div>
 
-                      {/* Optional 25% -> 30% Promo Upgrade strip */}
+                      {/* Optional 25% -> 30% Upgrade Toggle */}
                       {account.commissionRate < ADMIN_PROMO_COMMISSION_RATE && (
-                        <form
-                          onSubmit={handleRedeemPromo}
-                          className="mt-4 flex flex-col gap-2 rounded-xl border border-amber-400/25 bg-amber-500/[0.06] p-3 sm:flex-row sm:items-center"
-                        >
-                          <span className="text-xs text-amber-200">
-                            Got a 30% Admin Promo Code? Upgrade your lifetime rate:
-                          </span>
-                          <div className="flex flex-1 gap-2">
-                            <Input
-                              type="text"
-                              value={promoCodeInput}
-                              onChange={(e) =>
-                                setPromoCodeInput(e.target.value.toUpperCase())
-                              }
-                              placeholder="Enter 30% promo code"
-                              className="h-8 font-mono text-xs uppercase"
-                            />
-                            <Button
-                              type="submit"
-                              variant="glass"
-                              size="sm"
-                              disabled={redeemingPromo || !promoCodeInput.trim()}
+                        <div className="mt-4 border-t border-white/[0.06] pt-3.5">
+                          {!showUpgradeInput ? (
+                            <button
+                              type="button"
+                              onClick={() => setShowUpgradeInput(true)}
+                              className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-300 hover:text-violet-200"
                             >
-                              Upgrade to 30%
-                            </Button>
-                          </div>
-                        </form>
+                              <KeyRound className="h-3.5 w-3.5" />
+                              Have an Admin code to upgrade from 25% to 30%?
+                            </button>
+                          ) : (
+                            <form
+                              onSubmit={handleRedeemPromo}
+                              className="flex flex-col gap-2 sm:flex-row"
+                            >
+                              <Input
+                                type="text"
+                                value={promoCodeInput}
+                                onChange={(e) =>
+                                  setPromoCodeInput(
+                                    e.target.value.toUpperCase()
+                                  )
+                                }
+                                placeholder="Enter 30% promo code"
+                                className="min-h-[40px] flex-1 font-mono text-xs uppercase"
+                              />
+                              <div className="flex gap-2">
+                                <Button
+                                  type="submit"
+                                  disabled={
+                                    redeemingPromo || !promoCodeInput.trim()
+                                  }
+                                  className="min-h-[40px] flex-1 rounded-xl bg-violet-600 px-4 text-xs font-semibold text-white hover:bg-violet-500 sm:flex-none"
+                                >
+                                  Upgrade
+                                </Button>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowUpgradeInput(false)}
+                                  className="rounded-xl border border-white/10 px-3 text-xs text-zinc-400 hover:text-white"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </form>
+                          )}
+                        </div>
                       )}
                     </section>
 
-                    {/* Cash Analytics KPI Strip */}
-                    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-                      <div className="studio-card rounded-2xl p-4">
-                        <div className="flex items-center justify-between text-xs text-zinc-400">
-                          <span>Money Clicks</span>
-                          <MousePointerClick className="h-4 w-4 text-cyan-300" />
+                    {/* Clean 2x2 / 4-Col Balance & Analytics Grid */}
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+                      <div className="rounded-2xl border border-violet-500/35 bg-violet-500/[0.09] p-4">
+                        <div className="text-xs text-violet-200">Available</div>
+                        <div className="mt-1.5 font-mono text-2xl font-bold text-white">
+                          {fmtUsd(stats.availableCents)}
                         </div>
-                        <div className="mt-2 font-mono text-2xl font-bold text-white">
-                          {stats.moneyClicks}
+                        <div className="mt-1 text-[11px] text-violet-200/75">
+                          Min {fmtUsd(stats.minWithdrawalCents)}
                         </div>
-                        <p className="mt-1 text-[11px] text-zinc-500">
-                          {stats.moneyUniqueVisitors} unique visitors
-                        </p>
                       </div>
 
-                      <div className="studio-card rounded-2xl p-4">
-                        <div className="flex items-center justify-between text-xs text-zinc-400">
-                          <span>Signups / Buyers</span>
-                          <Users className="h-4 w-4 text-violet-300" />
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-4">
+                        <div className="text-xs text-zinc-400">
+                          Pending ({COMMISSION_HOLD_DAYS}d)
                         </div>
-                        <div className="mt-2 font-mono text-2xl font-bold text-white">
-                          {stats.moneyTotalSignups}{" "}
-                          <span className="text-sm font-normal text-emerald-300">
+                        <div className="mt-1.5 font-mono text-2xl font-bold text-amber-300">
+                          {fmtUsd(stats.pendingCents)}
+                        </div>
+                        <div className="mt-1 text-[11px] text-zinc-500">
+                          Sales {fmtUsd(stats.totalSalesCents)}
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-4">
+                        <div className="text-xs text-zinc-400">Paid Out</div>
+                        <div className="mt-1.5 font-mono text-2xl font-bold text-white">
+                          {fmtUsd(stats.withdrawnCents)}
+                        </div>
+                        <div className="mt-1 text-[11px] text-zinc-500">
+                          Total {fmtUsd(stats.totalEarnedCents)}
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-4">
+                        <div className="text-xs text-zinc-400">
+                          Clicks / Buyers
+                        </div>
+                        <div className="mt-1.5 font-mono text-2xl font-bold text-white">
+                          {stats.moneyClicks}
+                          <span className="text-sm font-normal text-zinc-400">
+                            {" "}
                             / {stats.moneyPayingBuyers}
                           </span>
                         </div>
-                        <p className="mt-1 text-[11px] text-zinc-500">
-                          {stats.moneyConversionRate}% click-to-signup
-                        </p>
-                      </div>
-
-                      <div className="studio-card rounded-2xl p-4">
-                        <div className="flex items-center justify-between text-xs text-zinc-400">
-                          <span>Pending ({COMMISSION_HOLD_DAYS}d Hold)</span>
-                          <TrendingUp className="h-4 w-4 text-amber-300" />
+                        <div className="mt-1 text-[11px] text-zinc-500">
+                          {stats.moneyTotalSignups} signups
                         </div>
-                        <div className="mt-2 font-mono text-2xl font-bold text-amber-300">
-                          {fmtUsd(stats.pendingCents)}
-                        </div>
-                        <p className="mt-1 text-[11px] text-zinc-500">
-                          Sales: {fmtUsd(stats.totalSalesCents)}
-                        </p>
-                      </div>
-
-                      <div className="studio-card-highlight rounded-2xl p-4">
-                        <div className="flex items-center justify-between text-xs text-zinc-300">
-                          <span>Available Now</span>
-                          <Wallet className="h-4 w-4 text-emerald-300" />
-                        </div>
-                        <div className="mt-2 font-mono text-2xl font-bold text-emerald-300">
-                          {fmtUsd(stats.availableCents)}
-                        </div>
-                        <p className="mt-1 text-[11px] text-zinc-400">
-                          Min withdraw: {fmtUsd(stats.minWithdrawalCents)}
-                        </p>
-                      </div>
-
-                      <div className="studio-card rounded-2xl p-4">
-                        <div className="flex items-center justify-between text-xs text-zinc-400">
-                          <span>Total Paid Out</span>
-                          <BadgeDollarSign className="h-4 w-4 text-cyan-300" />
-                        </div>
-                        <div className="mt-2 font-mono text-2xl font-bold text-white">
-                          {fmtUsd(stats.withdrawnCents)}
-                        </div>
-                        <p className="mt-1 text-[11px] text-zinc-500">
-                          Lifetime earned: {fmtUsd(stats.totalEarnedCents)}
-                        </p>
                       </div>
                     </div>
 
-                    {/* Payout Method + Withdrawal Request Side-by-Side */}
-                    <div className="grid gap-5 lg:grid-cols-2">
-                      {/* Payout Method Form */}
-                      <form
-                        onSubmit={handleSavePayout}
-                        className="studio-card space-y-4 rounded-2xl p-5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div>
-                            <h3 className="font-display text-base font-bold text-white">
-                              Withdrawal Method
-                            </h3>
-                            <p className="text-[11px] text-zinc-400">
-                              Encrypted with AES-256-GCM. Sri Lanka bank transfers have zero
-                              transfer fees.
-                            </p>
-                          </div>
-                          {account.payoutLabel && (
-                            <Badge variant="emerald">Saved</Badge>
-                          )}
-                        </div>
-
-                        {account.payoutLabel && (
-                          <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/[0.07] px-3 py-2 text-xs text-emerald-200">
-                            Active payout method:{" "}
-                            <strong className="font-mono">{account.payoutLabel}</strong>
-                          </div>
-                        )}
-
-                        <div className="grid grid-cols-2 gap-2">
+                    {/* Clean Sub-Tabbed Workspace: Withdraw | Payout Method | History */}
+                    <section className="rounded-2xl border border-white/[0.08] bg-[#0B0D16]/90 p-5 sm:p-6">
+                      {/* 3-Tab Pill Switcher */}
+                      <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.07] bg-black/40 p-1">
+                        {(
+                          [
+                            { id: "withdraw", label: "Withdraw" },
+                            { id: "payout", label: "Payout Method" },
+                            { id: "history", label: "History" },
+                          ] as const
+                        ).map((tab) => (
                           <button
+                            key={tab.id}
                             type="button"
-                            onClick={() => setPayoutMethod("sri_lanka_bank")}
-                            className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold transition ${
-                              payoutMethod === "sri_lanka_bank"
-                                ? "border-violet-400/70 bg-violet-500/20 text-white"
-                                : "border-white/10 bg-white/[0.02] text-zinc-400 hover:border-white/20"
+                            onClick={() => setMoneySubTab(tab.id)}
+                            className={`min-h-[38px] rounded-lg px-2 py-2 text-xs font-semibold transition sm:text-sm ${
+                              moneySubTab === tab.id
+                                ? "bg-violet-600 text-white shadow-sm"
+                                : "text-zinc-400 hover:text-zinc-200"
                             }`}
                           >
-                            <Building2 className="h-4 w-4" />
-                            Sri Lanka Bank
+                            {tab.label}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setPayoutMethod("paypal")}
-                            className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold transition ${
-                              payoutMethod === "paypal"
-                                ? "border-violet-400/70 bg-violet-500/20 text-white"
-                                : "border-white/10 bg-white/[0.02] text-zinc-400 hover:border-white/20"
-                            }`}
-                          >
-                            <ExternalLink className="h-4 w-4" />
-                            PayPal Link / Email
-                          </button>
-                        </div>
+                        ))}
+                      </div>
 
-                        {payoutMethod === "paypal" ? (
-                          <div>
-                            <label className="mb-1.5 block text-xs font-medium text-zinc-300">
-                              PayPal Email or PayPal.me Link
-                            </label>
-                            <Input
-                              type="text"
-                              required
-                              value={paypalTarget}
-                              onChange={(e) => setPaypalTarget(e.target.value)}
-                              placeholder="you@example.com or https://paypal.me/yourname"
-                            />
-                          </div>
-                        ) : (
-                          <div className="space-y-3">
-                            <div>
-                              <label className="mb-1 block text-xs font-medium text-zinc-300">
-                                Account Holder Name
-                              </label>
-                              <Input
-                                type="text"
-                                required
-                                value={accountHolderName}
-                                onChange={(e) => setAccountHolderName(e.target.value)}
-                                placeholder="Full name as on bank passbook"
-                              />
-                            </div>
-                            <div className="grid gap-3 sm:grid-cols-2">
-                              <div>
-                                <label className="mb-1 block text-xs font-medium text-zinc-300">
-                                  Sri Lankan Bank
-                                </label>
-                                <select
-                                  value={bankName}
-                                  onChange={(e) => setBankName(e.target.value)}
-                                  className="w-full rounded-xl border border-white/12 bg-zinc-900 px-3 py-2.5 text-xs text-white outline-none focus:border-violet-400"
-                                >
-                                  {SRI_LANKA_BANKS.map((b) => (
-                                    <option key={b} value={b}>
-                                      {b}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                              <div>
-                                <label className="mb-1 block text-xs font-medium text-zinc-300">
-                                  Branch Name
-                                </label>
-                                <Input
-                                  type="text"
-                                  required
-                                  value={branchName}
-                                  onChange={(e) => setBranchName(e.target.value)}
-                                  placeholder="e.g. Colombo Main / Kandy"
-                                />
-                              </div>
-                            </div>
-                            <div>
-                              <label className="mb-1 block text-xs font-medium text-zinc-300">
-                                Bank Account Number
-                              </label>
-                              <Input
-                                type="text"
-                                required
-                                value={accountNumber}
-                                onChange={(e) => setAccountNumber(e.target.value)}
-                                placeholder="Account number"
-                                className="font-mono"
-                              />
-                            </div>
-                          </div>
-                        )}
-
-                        <Button
-                          type="submit"
-                          variant="glass"
-                          disabled={savingPayout}
-                          className="w-full"
+                      {/* SUB-TAB 1: WITHDRAW */}
+                      {moneySubTab === "withdraw" && (
+                        <form
+                          onSubmit={handleRequestWithdrawal}
+                          className="mt-5 space-y-4"
                         >
-                          {savingPayout
-                            ? "Encrypting & saving..."
-                            : "Save Withdrawal Method"}
-                        </Button>
-                      </form>
-
-                      {/* Request Withdrawal Card */}
-                      <form
-                        onSubmit={handleRequestWithdrawal}
-                        className="studio-card flex flex-col justify-between space-y-4 rounded-2xl p-5"
-                      >
-                        <div className="space-y-4">
-                          <div>
-                            <h3 className="font-display text-base font-bold text-white">
-                              Request Cash Withdrawal
-                            </h3>
-                            <p className="text-[11px] text-zinc-400">
-                              Minimum withdrawal is{" "}
-                              <strong className="text-white">
-                                {fmtUsd(MIN_WITHDRAWAL_CENTS)}
-                              </strong>{" "}
-                              for both PayPal and Sri Lanka Bank Transfers.
-                            </p>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-3 rounded-xl border border-white/10 bg-black/40 p-3.5 text-xs">
-                            <div>
-                              <span className="text-zinc-400">Available to Withdraw</span>
-                              <div className="mt-1 font-mono text-xl font-bold text-emerald-300">
-                                {fmtUsd(stats.availableCents)}
-                              </div>
+                          {/* Payout destination summary */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.02] px-4 py-3 text-xs">
+                            <div className="min-w-0">
+                              <span className="text-zinc-400">Send to: </span>
+                              {account.payoutLabel ? (
+                                <strong className="font-mono text-white">
+                                  {account.payoutLabel}
+                                </strong>
+                              ) : (
+                                <span className="text-amber-300">
+                                  No payout method saved yet
+                                </span>
+                              )}
                             </div>
-                            <div>
-                              <span className="text-zinc-400">In Pending Payouts</span>
-                              <div className="mt-1 font-mono text-xl font-bold text-amber-300">
-                                {fmtUsd(stats.pendingWithdrawalCents)}
-                              </div>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setMoneySubTab("payout")}
+                              className="shrink-0 font-semibold text-violet-300 hover:text-violet-200"
+                            >
+                              {account.payoutLabel ? "Change" : "Add method →"}
+                            </button>
                           </div>
 
                           <div>
                             <div className="mb-1.5 flex items-center justify-between text-xs">
                               <label className="font-medium text-zinc-300">
-                                Amount to Withdraw (USD)
+                                Withdrawal Amount (USD)
                               </label>
                               {stats.availableCents >= MIN_WITHDRAWAL_CENTS && (
                                 <button
@@ -1367,9 +1384,9 @@ export function AffiliateHub() {
                                       (stats.availableCents / 100).toFixed(2)
                                     )
                                   }
-                                  className="font-mono text-[11px] text-cyan-300 hover:underline"
+                                  className="font-mono text-violet-300 hover:underline"
                                 >
-                                  Use max ({fmtUsd(stats.availableCents)})
+                                  Max ({fmtUsd(stats.availableCents)})
                                 </button>
                               )}
                             </div>
@@ -1379,158 +1396,346 @@ export function AffiliateHub() {
                               min="10"
                               value={withdrawDollars}
                               onChange={(e) => setWithdrawDollars(e.target.value)}
-                              className="font-mono"
+                              className="min-h-[44px] font-mono text-base"
                             />
+                            <p className="mt-1.5 text-[11px] text-zinc-500">
+                              Minimum {fmtUsd(MIN_WITHDRAWAL_CENTS)} · Zero
+                              transfer fees for Sri Lanka banks
+                              {stats.pendingWithdrawalCents > 0
+                                ? ` · ${fmtUsd(stats.pendingWithdrawalCents)} currently pending`
+                                : ""}
+                            </p>
                           </div>
-                        </div>
 
-                        <div className="space-y-2">
                           <Button
                             type="submit"
-                            variant="gradient"
                             disabled={!stats.canWithdraw || requestingWithdraw}
-                            className="w-full"
+                            className="min-h-[46px] w-full rounded-xl bg-violet-600 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
                           >
                             <Wallet className="h-4 w-4" />
                             {requestingWithdraw
-                              ? "Submitting request..."
+                              ? "Submitting..."
                               : `Withdraw ${
-                                  Number.isFinite(Number.parseFloat(withdrawDollars))
+                                  Number.isFinite(
+                                    Number.parseFloat(withdrawDollars)
+                                  )
                                     ? `$${Number.parseFloat(withdrawDollars).toFixed(2)}`
                                     : "$10.00"
                                 }`}
                           </Button>
+
                           {!account.payoutMethod && (
-                            <p className="text-center text-[11px] text-amber-300">
-                              Save your PayPal or Sri Lanka Bank details on the left first.
+                            <p className="text-center text-xs text-amber-300">
+                              Add your Sri Lanka Bank or PayPal details first.
                             </p>
                           )}
                           {account.payoutMethod &&
                             stats.availableCents < MIN_WITHDRAWAL_CENTS && (
-                              <p className="text-center text-[11px] text-zinc-400">
+                              <p className="text-center text-xs text-zinc-400">
                                 You need{" "}
-                                {fmtUsd(MIN_WITHDRAWAL_CENTS - stats.availableCents)} more in
-                                available balance to withdraw.
+                                {fmtUsd(
+                                  MIN_WITHDRAWAL_CENTS - stats.availableCents
+                                )}{" "}
+                                more in available balance to withdraw.
                               </p>
                             )}
-                        </div>
-                      </form>
-                    </div>
+                        </form>
+                      )}
 
-                    {/* Recent Commissions & Withdrawals */}
-                    <div className="grid gap-5 lg:grid-cols-2">
-                      <section className="studio-card rounded-2xl p-5">
-                        <h3 className="font-display text-sm font-bold text-white">
-                          Recent Cash Commissions
-                        </h3>
-                        <div className="mt-3 overflow-x-auto">
-                          <table className="w-full text-left text-xs">
-                            <thead className="border-b border-white/10 text-[11px] uppercase tracking-wider text-zinc-400">
-                              <tr>
-                                <th className="py-2 pr-2">Date</th>
-                                <th className="py-2 pr-2">Pack</th>
-                                <th className="py-2 pr-2">Commission</th>
-                                <th className="py-2">Status</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-white/[0.06]">
-                              {commissions.length === 0 ? (
-                                <tr>
-                                  <td colSpan={4} className="py-5 text-center text-zinc-500">
-                                    Commissions from Money-link pack purchases appear here.
-                                  </td>
-                                </tr>
-                              ) : (
-                                commissions.map((c) => (
-                                  <tr key={c.id}>
-                                    <td className="py-2 pr-2 text-zinc-300">
-                                      {new Date(c.createdAt).toLocaleDateString()}
-                                    </td>
-                                    <td className="py-2 pr-2 capitalize text-zinc-300">
-                                      {c.packId ?? "Pack"} ({fmtUsd(c.saleAmountCents)})
-                                    </td>
-                                    <td className="py-2 pr-2 font-mono font-bold text-emerald-300">
-                                      +{fmtUsd(c.commissionCents)} ({c.commissionRate}%)
-                                    </td>
-                                    <td className="py-2">
-                                      <Badge
-                                        variant={
-                                          c.status === "available"
-                                            ? "emerald"
-                                            : c.status === "reversed"
-                                              ? "magenta"
-                                              : "amber"
-                                        }
-                                      >
-                                        {c.status}
-                                      </Badge>
-                                    </td>
-                                  </tr>
-                                ))
-                              )}
-                            </tbody>
-                          </table>
-                        </div>
-                      </section>
+                      {/* SUB-TAB 2: PAYOUT METHOD */}
+                      {moneySubTab === "payout" && (
+                        <form
+                          onSubmit={handleSavePayout}
+                          className="mt-5 space-y-4"
+                        >
+                          <div className="grid grid-cols-2 gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setPayoutMethod("sri_lanka_bank")}
+                              className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                                payoutMethod === "sri_lanka_bank"
+                                  ? "border-violet-400/75 bg-violet-500/20 text-white"
+                                  : "border-white/10 bg-white/[0.02] text-zinc-400 hover:border-white/20"
+                              }`}
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <Building2 className="h-3.5 w-3.5" />
+                                Sri Lanka Bank
+                              </span>
+                              <span className="mt-0.5 text-[10px] font-normal text-zinc-400">
+                                Zero fees
+                              </span>
+                            </button>
 
-                      <section className="studio-card rounded-2xl p-5">
-                        <h3 className="font-display text-sm font-bold text-white">
-                          Withdrawal History
-                        </h3>
-                        <div className="mt-3 overflow-x-auto">
-                          <table className="w-full text-left text-xs">
-                            <thead className="border-b border-white/10 text-[11px] uppercase tracking-wider text-zinc-400">
-                              <tr>
-                                <th className="py-2 pr-2">Date</th>
-                                <th className="py-2 pr-2">Amount</th>
-                                <th className="py-2 pr-2">Method</th>
-                                <th className="py-2">Status</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-white/[0.06]">
-                              {withdrawals.length === 0 ? (
-                                <tr>
-                                  <td colSpan={4} className="py-5 text-center text-zinc-500">
-                                    No withdrawal requests submitted yet.
-                                  </td>
-                                </tr>
-                              ) : (
-                                withdrawals.map((w) => (
-                                  <tr key={w.id}>
-                                    <td className="py-2 pr-2 text-zinc-300">
-                                      {new Date(w.createdAt).toLocaleDateString()}
-                                    </td>
-                                    <td className="py-2 pr-2 font-mono font-bold text-white">
-                                      {fmtUsd(w.amountCents)}
-                                    </td>
-                                    <td className="py-2 pr-2 text-zinc-400">
+                            <button
+                              type="button"
+                              onClick={() => setPayoutMethod("paypal")}
+                              className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                                payoutMethod === "paypal"
+                                  ? "border-violet-400/75 bg-violet-500/20 text-white"
+                                  : "border-white/10 bg-white/[0.02] text-zinc-400 hover:border-white/20"
+                              }`}
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <Wallet className="h-3.5 w-3.5" />
+                                PayPal
+                              </span>
+                              <span className="mt-0.5 text-[10px] font-normal text-zinc-400">
+                                Email or PayPal.me
+                              </span>
+                            </button>
+                          </div>
+
+                          {payoutMethod === "paypal" ? (
+                            <div>
+                              <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                                PayPal Email or PayPal.me Link
+                              </label>
+                              <Input
+                                type="text"
+                                required
+                                value={paypalTarget}
+                                onChange={(e) => setPaypalTarget(e.target.value)}
+                                placeholder="you@gmail.com or paypal.me/yourname"
+                                className="min-h-[44px]"
+                              />
+                            </div>
+                          ) : (
+                            <div className="space-y-3">
+                              <div>
+                                <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                                  Account Holder Name
+                                </label>
+                                <Input
+                                  type="text"
+                                  required
+                                  value={accountHolderName}
+                                  onChange={(e) =>
+                                    setAccountHolderName(e.target.value)
+                                  }
+                                  placeholder="Full name on bank account"
+                                  className="min-h-[44px]"
+                                />
+                              </div>
+
+                              <div className="grid gap-3 sm:grid-cols-2">
+                                <div>
+                                  <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                                    Bank
+                                  </label>
+                                  <select
+                                    value={bankName}
+                                    onChange={(e) => setBankName(e.target.value)}
+                                    className="min-h-[44px] w-full rounded-xl border border-white/12 bg-[#101320] px-3 py-2.5 text-sm text-white outline-none focus:border-violet-400"
+                                  >
+                                    {SRI_LANKA_BANKS.map((b) => (
+                                      <option key={b} value={b}>
+                                        {b}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div>
+                                  <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                                    Branch
+                                  </label>
+                                  <Input
+                                    type="text"
+                                    required
+                                    value={branchName}
+                                    onChange={(e) =>
+                                      setBranchName(e.target.value)
+                                    }
+                                    placeholder="e.g. Colombo Fort"
+                                    className="min-h-[44px]"
+                                  />
+                                </div>
+                              </div>
+
+                              <div>
+                                <label className="mb-1.5 block text-xs font-medium text-zinc-300">
+                                  Account Number
+                                </label>
+                                <Input
+                                  type="text"
+                                  required
+                                  value={accountNumber}
+                                  onChange={(e) =>
+                                    setAccountNumber(e.target.value)
+                                  }
+                                  placeholder="Your account number"
+                                  className="min-h-[44px] font-mono"
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          <Button
+                            type="submit"
+                            disabled={savingPayout}
+                            className="min-h-[46px] w-full rounded-xl bg-violet-600 text-sm font-semibold text-white hover:bg-violet-500"
+                          >
+                            {savingPayout
+                              ? "Saving securely..."
+                              : "Save Payout Method"}
+                          </Button>
+                        </form>
+                      )}
+
+                      {/* SUB-TAB 3: HISTORY */}
+                      {moneySubTab === "history" && (
+                        <div className="mt-5 space-y-4">
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setHistoryView("commissions")}
+                              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                                historyView === "commissions"
+                                  ? "bg-white/12 text-white"
+                                  : "text-zinc-400 hover:text-zinc-200"
+                              }`}
+                            >
+                              Commissions ({commissions.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setHistoryView("withdrawals")}
+                              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                                historyView === "withdrawals"
+                                  ? "bg-white/12 text-white"
+                                  : "text-zinc-400 hover:text-zinc-200"
+                              }`}
+                            >
+                              Withdrawals ({withdrawals.length})
+                            </button>
+                          </div>
+
+                          {historyView === "commissions" ? (
+                            commissions.length === 0 ? (
+                              <p className="py-8 text-center text-xs text-zinc-500">
+                                No cash commissions yet. Share your Money link
+                                above.
+                              </p>
+                            ) : (
+                              <div className="divide-y divide-white/[0.06]">
+                                {commissions.map((c) => (
+                                  <div
+                                    key={c.id}
+                                    className="flex items-center justify-between gap-3 py-3"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-medium capitalize text-white sm:text-sm">
+                                        {c.packId ?? "Credit"} pack ·{" "}
+                                        {fmtUsd(c.saleAmountCents)}
+                                      </div>
+                                      <div className="mt-0.5 text-[11px] text-zinc-500">
+                                        {fmtShortDate(c.createdAt)} ·{" "}
+                                        {c.commissionRate}% · {c.status}
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`shrink-0 font-mono text-xs font-semibold sm:text-sm ${
+                                        c.status === "reversed"
+                                          ? "text-rose-300 line-through"
+                                          : "text-emerald-300"
+                                      }`}
+                                    >
+                                      +{fmtUsd(c.commissionCents)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )
+                          ) : withdrawals.length === 0 ? (
+                            <p className="py-8 text-center text-xs text-zinc-500">
+                              No withdrawals requested yet.
+                            </p>
+                          ) : (
+                            <div className="divide-y divide-white/[0.06]">
+                              {withdrawals.map((w) => (
+                                <div
+                                  key={w.id}
+                                  className="flex items-center justify-between gap-3 py-3"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="truncate text-xs font-medium text-white sm:text-sm">
                                       {w.payoutLabel}
-                                    </td>
-                                    <td className="py-2">
-                                      <Badge
-                                        variant={
-                                          w.status === "paid"
-                                            ? "emerald"
-                                            : w.status === "rejected"
-                                              ? "magenta"
-                                              : "amber"
-                                        }
-                                      >
-                                        {w.status}
-                                      </Badge>
-                                    </td>
-                                  </tr>
-                                ))
-                              )}
-                            </tbody>
-                          </table>
+                                    </div>
+                                    <div className="mt-0.5 text-[11px] text-zinc-500">
+                                      {fmtShortDate(w.createdAt)}
+                                      {w.adminNote ? ` · ${w.adminNote}` : ""}
+                                    </div>
+                                  </div>
+                                  <div className="shrink-0 text-right">
+                                    <div className="font-mono text-xs font-semibold text-white sm:text-sm">
+                                      {fmtUsd(w.amountCents)}
+                                    </div>
+                                    <div
+                                      className={`text-[10px] font-medium capitalize ${
+                                        w.status === "paid"
+                                          ? "text-emerald-300"
+                                          : w.status === "rejected"
+                                            ? "text-rose-300"
+                                            : "text-amber-300"
+                                      }`}
+                                    >
+                                      {w.status}
+                                    </div>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      </section>
-                    </div>
+                      )}
+                    </section>
                   </>
                 )}
               </div>
             )}
+
+            {/* Discreet Footer & Collapsible Program Rules */}
+            <footer className="rounded-2xl border border-white/[0.06] bg-[#0B0D16]/60 px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+                <span className="truncate">
+                  {account.fullName} · {account.country}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowRules((v) => !v)}
+                  className="inline-flex items-center gap-1 text-zinc-300 hover:text-white"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-violet-400" />
+                  Program rules
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition ${showRules ? "rotate-180" : ""}`}
+                  />
+                </button>
+              </div>
+
+              {showRules && (
+                <ul className="mt-3 space-y-1.5 border-t border-white/[0.06] pt-3 text-xs text-zinc-400">
+                  <li>
+                    • Credits links earn +{CREDITS_PER_QUALIFIED_REFERRAL} free
+                    credits per friend (verified email + 1st project) and never
+                    earn cash.
+                  </li>
+                  <li>
+                    • Money links earn {CREDIT_UNLOCK_COMMISSION_RATE}% (25
+                    friends) or {ADMIN_PROMO_COMMISSION_RATE}% (Admin code)
+                    lifetime on pack purchases and never award signup credits.
+                  </li>
+                  <li>
+                    • Cash commissions clear after {COMMISSION_HOLD_DAYS} days;
+                    minimum withdrawal is {fmtUsd(MIN_WITHDRAWAL_CENTS)}.
+                  </li>
+                  <li>
+                    • Self-referrals, temporary emails, and duplicate-IP signups
+                    are automatically blocked.
+                  </li>
+                </ul>
+              )}
+            </footer>
           </div>
         )}
       </div>
