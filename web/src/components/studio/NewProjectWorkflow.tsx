@@ -24,7 +24,6 @@ import {
 } from "@/lib/pricing";
 import {
   DEFAULT_MUSIC_VOLUME,
-  REFRAME_LAYOUT_OPTIONS,
   type ReframeLayoutMode,
 } from "@/lib/captions";
 import type {
@@ -40,6 +39,7 @@ import {
 import { ClipCard, type StudioClip } from "./ClipCard";
 import { LivePricePanel } from "./LivePricePanel";
 import { MusicVolumeControl } from "./MusicVolumeControl";
+import { ReframeLayoutSelector } from "./ReframeLayoutShowcase";
 import {
   formatCredits,
   formatResetDate,
@@ -1366,83 +1366,11 @@ export function NewProjectWorkflow() {
                       </p>
                     </div>
 
-                    {/* AI Vertical Layout Mode (Auto AI + 5 Smart Layouts) */}
-                    <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-white">
-                          AI Reframe Layout
-                        </span>
-                        <span className="rounded-full bg-violet-500/20 px-2 py-0.5 text-[10px] font-semibold text-violet-200 ring-1 ring-violet-400/35">
-                          {REFRAME_LAYOUT_OPTIONS.find((o) => o.id === layoutMode)?.label ?? "Auto (AI)"}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[11px] text-zinc-400">
-                        Auto detects 2-person Split, 3-Person, Gameplay facecam, ScreenShare, or Fill per clip.
-                      </p>
-
-                      <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
-                        {REFRAME_LAYOUT_OPTIONS.map((opt) => {
-                          const active = layoutMode === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => setLayoutMode(opt.id)}
-                              title={opt.hint}
-                              className={`flex flex-col items-center gap-1.5 rounded-xl border px-2 py-2.5 text-center transition ${
-                                active
-                                  ? "border-violet-400/75 bg-violet-500/20 text-white shadow-[0_0_20px_-8px_rgba(139,92,246,0.75)]"
-                                  : "border-white/10 bg-black/35 text-zinc-400 hover:border-white/25 hover:text-zinc-200"
-                              }`}
-                            >
-                              {/* Crisp 9:16 Layout Schematic */}
-                              <span className="flex h-10 w-6 flex-col overflow-hidden rounded-[4px] border border-white/25 bg-black/70 p-[2px]">
-                                {opt.id === "auto" && (
-                                  <span className="flex h-full w-full items-center justify-center rounded-[2px] bg-gradient-to-b from-violet-500/60 to-fuchsia-500/40 text-[8px] font-bold text-white">
-                                    AI
-                                  </span>
-                                )}
-                                {opt.id === "fill" && (
-                                  <span className="h-full w-full rounded-[2px] bg-violet-400/55" />
-                                )}
-                                {opt.id === "split" && (
-                                  <span className="flex h-full w-full flex-col gap-[2px]">
-                                    <span className="flex-1 rounded-[1.5px] bg-violet-400/60" />
-                                    <span className="flex-1 rounded-[1.5px] bg-fuchsia-400/55" />
-                                  </span>
-                                )}
-                                {opt.id === "three_person" && (
-                                  <span className="flex h-full w-full flex-col gap-[2px]">
-                                    <span className="flex-1 rounded-[1.5px] bg-violet-400/60" />
-                                    <span className="grid flex-1 grid-cols-2 gap-[2px]">
-                                      <span className="rounded-[1.5px] bg-fuchsia-400/55" />
-                                      <span className="rounded-[1.5px] bg-emerald-400/55" />
-                                    </span>
-                                  </span>
-                                )}
-                                {opt.id === "gameplay" && (
-                                  <span className="flex h-full w-full flex-col gap-[2px]">
-                                    <span className="h-[36%] rounded-[1.5px] bg-fuchsia-400/60" />
-                                    <span className="flex-1 rounded-[1.5px] bg-emerald-400/50" />
-                                  </span>
-                                )}
-                                {opt.id === "screenshare" && (
-                                  <span className="flex h-full w-full flex-col gap-[2px]">
-                                    <span className="h-[46%] rounded-[1.5px] bg-violet-400/60" />
-                                    <span className="flex flex-1 items-center justify-center rounded-[1.5px] bg-zinc-800 px-[1px]">
-                                      <span className="h-[60%] w-full rounded-[1px] bg-cyan-300/60" />
-                                    </span>
-                                  </span>
-                                )}
-                              </span>
-                              <span className="text-[10px] font-semibold leading-tight">
-                                {opt.shortLabel}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
+                    {/* AI Vertical Layout Mode (Auto AI + 5 Smart Layouts with Live 2D Preview) */}
+                    <ReframeLayoutSelector
+                      value={layoutMode}
+                      onChange={setLayoutMode}
+                    />
 
                     {/* Language */}
                     <div>

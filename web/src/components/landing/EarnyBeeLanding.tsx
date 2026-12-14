@@ -29,6 +29,7 @@ import { ScrollStorySection } from "@/components/cinematic/ScrollStorySection";
 import { SmoothScrollProvider } from "@/components/cinematic/SmoothScrollProvider";
 import { SpotlightCard } from "@/components/cinematic/SpotlightCard";
 import { StudioBackdrop } from "@/components/cinematic/StudioBackdrop";
+import { ReframeLayoutLandingSection } from "@/components/studio/ReframeLayoutShowcase";
 import {
   formatUsd,
   useStudio,
@@ -245,6 +246,9 @@ export function EarnyBeeLanding() {
               <a href="#features" className="whitespace-nowrap transition hover:text-white">
                 Features
               </a>
+              <a href="#ai-reframe" className="whitespace-nowrap transition hover:text-white">
+                AI Reframe
+              </a>
               <a href="#showcase" className="whitespace-nowrap transition hover:text-white">
                 Showcase
               </a>
@@ -325,6 +329,9 @@ export function EarnyBeeLanding() {
                 </a>
                 <a href="#features" onClick={() => setMobileNavOpen(false)}>
                   Features
+                </a>
+                <a href="#ai-reframe" onClick={() => setMobileNavOpen(false)}>
+                  AI Reframe
                 </a>
                 <a href="#showcase" onClick={() => setMobileNavOpen(false)}>
                   Showcase
@@ -559,6 +566,11 @@ export function EarnyBeeLanding() {
               </div>
             </div>
           </section>
+
+          {/* ============================================================== */}
+          {/* AI MULTI-LAYOUT REFRAME SHOWCASE (5 LIVE 2D ANIMATED LAYOUTS)  */}
+          {/* ============================================================== */}
+          <ReframeLayoutLandingSection />
 
           {/* ============================================================== */}
           {/* 9:16 CLIP SHOWCASE CAROUSEL                                    */}
