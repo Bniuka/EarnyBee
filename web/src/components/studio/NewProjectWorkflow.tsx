@@ -23,6 +23,10 @@ import {
   type PresetClipCount,
 } from "@/lib/pricing";
 import { DEFAULT_MUSIC_VOLUME } from "@/lib/captions";
+import type {
+  EditorialClipOverrides,
+  TranscriptSegmentInput,
+} from "@/lib/editorial-mix/types";
 import {
   CAPTION_POSITION_OPTIONS,
   CaptionStylePreview,
@@ -227,6 +231,12 @@ export function NewProjectWorkflow() {
   const [jobStatus, setJobStatus] = useState<string>("fetching");
   const [jobProgress, setJobProgress] = useState<number>(10);
   const [clips, setClips] = useState<StudioClip[]>([]);
+  const [transcriptSegments, setTranscriptSegments] = useState<
+    TranscriptSegmentInput[]
+  >([]);
+  const [clipCaptionOverrides, setClipCaptionOverrides] = useState<
+    Record<string, EditorialClipOverrides>
+  >({});
   const [clipsRequested, setClipsRequested] = useState<number>(10);
   const [shortfallMessage, setShortfallMessage] = useState<string | null>(null);
   const [selectedClipIds, setSelectedClipIds] = useState<string[]>([]);
@@ -473,6 +483,9 @@ export function NewProjectWorkflow() {
           setSelectedClipIds(data.clips.map((c: StudioClip) => c.id));
         }
       }
+      if (Array.isArray(data.transcriptSegments)) {
+        setTranscriptSegments(data.transcriptSegments);
+      }
       if (data.shortfallMessage !== undefined) {
         setShortfallMessage(data.shortfallMessage);
       }
@@ -548,6 +561,10 @@ export function NewProjectWorkflow() {
           resolution,
           caption_style: captionStyle,
           caption_position: captionPosition,
+          ...(captionStyle === "editorial_mix" &&
+          Object.keys(clipCaptionOverrides).length > 0
+            ? { clip_caption_overrides: clipCaptionOverrides }
+            : {}),
           music_enabled: clipStyle === "premium" ? musicEnabled : false,
           music_volume: musicVolume,
           hook_banner_enabled: hookBannerEnabled,
@@ -588,6 +605,7 @@ export function NewProjectWorkflow() {
     payload: {
       caption_style: CaptionStylePreset;
       caption_position: CaptionPosition;
+      caption_overrides?: EditorialClipOverrides;
       clip_style: ClipStyle;
       hook_title: string;
     }
@@ -1509,6 +1527,15 @@ export function NewProjectWorkflow() {
                 clip={clip}
                 selected={selectedClipIds.includes(clip.id)}
                 selectable={phase === "select"}
+                transcriptSegments={transcriptSegments}
+                activeProjectCaptionStyle={captionStyle}
+                captionOverrides={clipCaptionOverrides[clip.id]}
+                onCaptionOverridesChange={(id, nextOv) =>
+                  setClipCaptionOverrides((prev) => ({
+                    ...prev,
+                    [id]: nextOv,
+                  }))
+                }
                 onToggleSelect={(id) =>
                   setSelectedClipIds((prev) =>
                     prev.includes(id)

@@ -6,6 +6,7 @@ import {
   CAPTION_POSITIONS,
   CAPTION_STYLE_IDS,
   encodeCaptionStyleWithPosition,
+  isMissingCaptionOverridesColumnError,
   isMissingCaptionPositionColumnError,
   isMissingMusicVolumeColumnError,
   isMissingSmartTrackingColumnError,
@@ -31,12 +32,25 @@ import {
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const phraseOverrideSchema = z.object({
+  layout: z.enum(["auto", "A", "B", "C", "D", "E", "F"]).optional(),
+  emphasisWordIndex: z.number().int().min(0).max(12).nullable().optional(),
+  scriptVariant: z.enum(["C1", "C2", "C3", "C4"]).nullable().optional(),
+  side: z.enum(["left", "right"]).nullable().optional(),
+});
+
 const exportRequestSchema = z.object({
   clip_ids: z.array(z.string().uuid()).min(1, "Select at least one clip to export."),
   clip_style: z.enum(CLIP_STYLES).optional(),
   resolution: z.enum(CLIP_RESOLUTIONS).optional(),
   caption_style: z.enum(CAPTION_STYLE_IDS).optional(),
   caption_position: z.enum(CAPTION_POSITIONS).optional(),
+  clip_caption_overrides: z
+    .record(
+      z.string(),
+      z.object({ phrases: z.record(z.string(), phraseOverrideSchema).optional() }).nullable()
+    )
+    .optional(),
   music_enabled: z.boolean().optional(),
   music_volume: z.number().int().min(0).max(100).optional(),
   hook_banner_enabled: z.boolean().optional(),
@@ -304,28 +318,36 @@ export async function POST(
         status: "queued" as const,
       };
 
-      const { error: updateErr } = await adminSupabase
-        .from("clips")
-        .update({
+      const clipOverride = parsed.data.clip_caption_overrides?.[alloc.clipId];
+      let includePosCol = true;
+      let includeOverridesCol = clipOverride !== undefined;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const clipUpdatePayload: Record<string, unknown> = {
           ...baseClipUpdate,
-          caption_style: nextStyle,
-          caption_position: nextPosition,
-        })
-        .eq("id", alloc.clipId)
-        .eq("job_id", jobId);
-
-      if (isMissingCaptionPositionColumnError(updateErr)) {
-        await adminSupabase
+          caption_style: includePosCol
+            ? nextStyle
+            : encodeCaptionStyleWithPosition(nextStyle, nextPosition),
+          ...(includePosCol ? { caption_position: nextPosition } : {}),
+          ...(includeOverridesCol ? { caption_overrides: clipOverride } : {}),
+        };
+        const { error: updateErr } = await adminSupabase
           .from("clips")
-          .update({
-            ...baseClipUpdate,
-            caption_style: encodeCaptionStyleWithPosition(
-              nextStyle,
-              nextPosition
-            ),
-          })
+          .update(clipUpdatePayload)
           .eq("id", alloc.clipId)
           .eq("job_id", jobId);
+        if (!updateErr) break;
+        if (includePosCol && isMissingCaptionPositionColumnError(updateErr)) {
+          includePosCol = false;
+          continue;
+        }
+        if (
+          includeOverridesCol &&
+          isMissingCaptionOverridesColumnError(updateErr)
+        ) {
+          includeOverridesCol = false;
+          continue;
+        }
+        break;
       }
     })
   );

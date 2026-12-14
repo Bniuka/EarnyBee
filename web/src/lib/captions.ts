@@ -3,6 +3,7 @@ export const CAPTION_STYLE_IDS = [
   "bold_yellow",
   "word_by_word",
   "kinetic_editorial",
+  "editorial_mix",
 ] as const;
 
 export type CaptionStylePreset = (typeof CAPTION_STYLE_IDS)[number];
@@ -135,4 +136,12 @@ export function isMissingSmartTrackingColumnError(
   if (!err) return false;
   const combined = `${err.message ?? ""} ${err.details ?? ""}`.toLowerCase();
   return combined.includes("smart_tracking_enabled");
+}
+
+export function isMissingCaptionOverridesColumnError(
+  err: { message?: string | null; details?: string | null } | null | undefined
+): boolean {
+  if (!err) return false;
+  const combined = `${err.message ?? ""} ${err.details ?? ""}`.toLowerCase();
+  return combined.includes("caption_overrides");
 }

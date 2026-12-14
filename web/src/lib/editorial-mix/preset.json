@@ -1,0 +1,307 @@
+{
+  "id": "editorial_mix",
+  "name": "Editorial Mix",
+  "version": 1,
+  "safeMarginRatio": 0.05,
+  "aspectScale": {
+    "portraitAspectThreshold": 0.9,
+    "portraitFontMultiplier": 1.38,
+    "portraitMaxLineWidthRatio": 0.88,
+    "landscapeMaxLineWidthRatio": 0.86
+  },
+  "fonts": {
+    "cleanSans": {
+      "family": "EditorialSans",
+      "file": "PlusJakartaSans-ExtraBold.ttf",
+      "weight": 800,
+      "style": "normal"
+    },
+    "flourishScript": {
+      "family": "EditorialFlourish",
+      "file": "ImperialScript-Regular.ttf",
+      "weight": 400,
+      "style": "normal"
+    },
+    "displaySerif": {
+      "family": "EditorialSerif",
+      "file": "Gloock-Regular.ttf",
+      "weight": 400,
+      "style": "normal"
+    },
+    "boldScript": {
+      "family": "EditorialScript",
+      "file": "Playball-Regular.ttf",
+      "weight": 400,
+      "style": "normal"
+    },
+    "giantCondensed": {
+      "family": "EditorialGiant",
+      "file": "Anton-Regular.ttf",
+      "weight": 400,
+      "style": "normal"
+    },
+    "outlineSans": {
+      "family": "EditorialOutline",
+      "file": "Jost-Regular.ttf",
+      "weight": 400,
+      "style": "normal"
+    },
+    "leadInItalic": {
+      "family": "EditorialLeadIn",
+      "file": "Jost-MediumItalic.ttf",
+      "weight": 500,
+      "style": "italic"
+    },
+    "leftStackSans": {
+      "family": "EditorialStack",
+      "file": "Inter-SemiBold.ttf",
+      "weight": 600,
+      "style": "normal"
+    }
+  },
+  "colors": {
+    "white": "#FFFFFF",
+    "rose": "#E0485F",
+    "mustard": "#D8CC1E",
+    "red": "#D3141C",
+    "giantYellow": "#EBDD0C",
+    "outlineOlive": "#B9B84A",
+    "lime": "#D7EB5A"
+  },
+  "shadows": {
+    "accentSoft": {
+      "color": "#000000",
+      "alpha": 0.58,
+      "blurRatioW": 0.01,
+      "offsetXRatioW": 0.0,
+      "offsetYRatioW": 0.0035
+    }
+  },
+  "timing": {
+    "minWordsPerPhrase": 1,
+    "maxWordsPerPhrase": 4,
+    "maxCharsPerPhrase": 26,
+    "pauseSplitSec": 0.42,
+    "shotCutSnapMarginSec": 0.04,
+    "phraseTailHoldSec": 0.14,
+    "fastSpeechMaxAvgWordSec": 0.27
+  },
+  "layouts": {
+    "A": {
+      "label": "Clean line",
+      "description": "Heavy sans, centered, difference blend",
+      "font": "cleanSans",
+      "sizeRatioW": 0.052,
+      "yMinRatioH": 0.46,
+      "yMaxRatioH": 0.55,
+      "defaultYRatioH": 0.505,
+      "color": "#FFFFFF",
+      "blend": "difference",
+      "lineHeightMultiplier": 1.16
+    },
+    "B": {
+      "label": "Single word",
+      "description": "One word at a time at hidden-phrase position",
+      "font": "cleanSans",
+      "emphasisFont": "boldScript",
+      "sizeRatioW": 0.052,
+      "emphasisSizeRatioW": 0.088,
+      "yRatioH": 0.63,
+      "color": "#FFFFFF",
+      "blend": "difference"
+    },
+    "C": {
+      "label": "Script stack",
+      "description": "2-3 staggered expressive lines away from face",
+      "yStartRatioH": 0.36,
+      "leftZoneCenterRatioW": 0.24,
+      "rightZoneCenterRatioW": 0.76,
+      "maxZoneWidthRatioW": 0.38,
+      "variants": {
+        "C1": [
+          {
+            "font": "flourishScript",
+            "sizeRatioW": 0.09,
+            "color": "#FFFFFF",
+            "blend": "difference",
+            "shadow": false,
+            "offsetXRatioW": -0.05,
+            "dyRatioFont": 0.0,
+            "titleCase": true
+          },
+          {
+            "font": "displaySerif",
+            "sizeRatioW": 0.052,
+            "color": "#E0485F",
+            "blend": "difference",
+            "shadow": false,
+            "offsetXRatioW": 0.0,
+            "dyRatioFont": 0.62,
+            "titleCase": false
+          },
+          {
+            "font": "flourishScript",
+            "sizeRatioW": 0.082,
+            "color": "#FFFFFF",
+            "blend": "difference",
+            "shadow": false,
+            "offsetXRatioW": 0.06,
+            "dyRatioFont": 0.92,
+            "titleCase": true
+          }
+        ],
+        "C2": [
+          {
+            "font": "flourishScript",
+            "sizeRatioW": 0.105,
+            "color": "#FFFFFF",
+            "blend": "difference",
+            "shadow": false,
+            "offsetXRatioW": -0.02,
+            "dyRatioFont": 0.0,
+            "titleCase": true
+          },
+          {
+            "font": "boldScript",
+            "sizeRatioW": 0.056,
+            "color": "#D8CC1E",
+            "blend": "normal",
+            "shadow": true,
+            "offsetXRatioW": 0.07,
+            "dyRatioFont": 0.54,
+            "titleCase": false
+          }
+        ],
+        "C3": [
+          {
+            "font": "boldScript",
+            "sizeRatioW": 0.072,
+            "color": "#FFFFFF",
+            "blend": "difference",
+            "shadow": false,
+            "offsetXRatioW": -0.02,
+            "dyRatioFont": 0.0,
+            "titleCase": false
+          },
+          {
+            "font": "flourishScript",
+            "sizeRatioW": 0.095,
+            "color": "#D3141C",
+            "blend": "normal",
+            "shadow": true,
+            "offsetXRatioW": 0.03,
+            "dyRatioFont": 0.68,
+            "titleCase": true
+          }
+        ],
+        "C4": [
+          {
+            "font": "flourishScript",
+            "sizeRatioW": 0.088,
+            "color": "#FFFFFF",
+            "blend": "difference",
+            "shadow": false,
+            "offsetXRatioW": -0.03,
+            "dyRatioFont": 0.0,
+            "titleCase": true
+          },
+          {
+            "font": "flourishScript",
+            "sizeRatioW": 0.105,
+            "color": "#FFFFFF",
+            "blend": "difference",
+            "shadow": false,
+            "offsetXRatioW": 0.03,
+            "dyRatioFont": 0.62,
+            "titleCase": true
+          }
+        ]
+      }
+    },
+    "D": {
+      "label": "Giant behind speaker",
+      "description": "Condensed heavy yellow caps behind person + italic lead-in",
+      "font": "giantCondensed",
+      "targetWidthRatioW": 0.82,
+      "targetHeightRatioH": 0.24,
+      "centerYRatioH": 0.455,
+      "portraitCenterYRatioH": 0.40,
+      "color": "#EBDD0C",
+      "blend": "normal",
+      "leadIn": {
+        "font": "leadInItalic",
+        "sizeRatioW": 0.025,
+        "color": "#FFFFFF",
+        "blend": "normal",
+        "gapRatioH": 0.012
+      },
+      "behindPerson": true,
+      "minMatteCoverageRatio": 0.04,
+      "maxMatteOcclusionRatio": 0.58
+    },
+    "E": {
+      "label": "Outline behind speaker",
+      "description": "Geometric sans outline behind person",
+      "font": "outlineSans",
+      "targetWidthRatioW": 0.76,
+      "maxHeightRatioH": 0.22,
+      "centerYRatioH": 0.38,
+      "portraitCenterYRatioH": 0.35,
+      "strokeColor": "#B9B84A",
+      "strokeWidthPx720": 2.0,
+      "blend": "normal",
+      "behindPerson": true,
+      "minMatteCoverageRatio": 0.04,
+      "maxMatteOcclusionRatio": 0.58
+    },
+    "F": {
+      "label": "Left stack",
+      "description": "Semibold left-aligned stack with lime highlight word",
+      "font": "leftStackSans",
+      "sizeRatioW": 0.035,
+      "xLeftRatioW": 0.09,
+      "yStartRatioH": 0.28,
+      "lineHeightMultiplier": 1.18,
+      "color": "#FFFFFF",
+      "accentColor": "#D7EB5A",
+      "blend": "normal",
+      "maxCharsPerLine": 11
+    }
+  },
+  "rules": {
+    "defaultLayoutRatio": 0.5,
+    "behindPersonCooldownSec": 8.5,
+    "maxConsecutiveSameLayout": 2,
+    "closingWindowSec": 4.5,
+    "minSingleKeywordChars": 6,
+    "strongKeywords": [
+      "behaviors", "behavior", "themselves", "yourself", "myself", "ourselves",
+      "habits", "habit", "mindset", "control", "power", "truth", "secret", "secrets",
+      "money", "freedom", "success", "failure", "confidence", "respect", "attention",
+      "focus", "energy", "strength", "discipline", "boundaries", "status", "value",
+      "purpose", "future", "reality", "silence", "signals", "pattern", "patterns",
+      "mistakes", "mistake", "problem", "problems", "character", "identity", "growth",
+      "change", "decision", "decisions", "leadership", "influence", "mastery", "fear",
+      "anxiety", "stress", "pressure", "burnout", "addiction", "distraction", "clarity"
+    ],
+    "emotionalWords": [
+      "unconsciously", "weak", "weakness", "feelings", "feeling", "emotions", "emotion",
+      "insecure", "desperate", "appear", "hurt", "pain", "lonely", "afraid", "scared",
+      "anxious", "doubt", "regret", "shame", "guilt", "broken", "tired", "lost", "empty",
+      "love", "trust", "heart", "soul", "vulnerable", "honest", "deeply", "secretly",
+      "quietly", "silently", "always", "never", "struggling", "suffering", "blathering",
+      "talking", "doing", "making", "looking", "feeling", "thinking", "overthinking",
+      "reacting", "chasing", "needing", "seeking", "hiding", "pretending", "faking"
+    ],
+    "stopwords": [
+      "a", "an", "the", "to", "of", "in", "on", "at", "by", "for", "from", "with", "into",
+      "and", "or", "but", "so", "as", "if", "is", "are", "was", "were", "be", "been", "being",
+      "have", "has", "had", "do", "does", "did", "will", "would", "can", "could", "should",
+      "that", "this", "these", "those", "it", "its", "it's", "you", "your", "yours", "i",
+      "me", "my", "we", "us", "our", "they", "them", "their", "he", "him", "his", "she",
+      "her", "all", "how", "what", "when", "where", "who", "why", "than", "then", "just",
+      "very", "too", "up", "out", "off", "over", "about", "there", "here", "one", "some",
+      "any", "not", "no", "yes", "so", "really", "actually", "basically", "like"
+    ]
+  }
+}

@@ -5,13 +5,23 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional, Sequence
 
 from app.config import Settings
 from app.services.audio_assets import ClipAudioBundle, probe_audio_duration_seconds
 from app.services.reframe import ReframePlan
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class EditorialMixRenderConfig:
+    segments: Sequence[Dict[str, Any]]
+    clip_start: float
+    clip_end: float
+    caption_overrides: Optional[Dict[str, Any]] = None
+    banner_end_time: float = 0.0
+    banner_bottom_y: int = 0
 
 
 @dataclass
@@ -260,6 +270,7 @@ def render_vertical_clip(
     narrator_duration: Optional[float] = None,
     narrator_delay_seconds: float = 0.06,
     ffmpeg_threads: Optional[int] = None,
+    editorial_mix_config: Optional[EditorialMixRenderConfig] = None,
 ) -> RenderedClipArtifacts:
     """
     Cuts [start_time, end_time], reframes to 9:16 at the requested resolution
@@ -429,7 +440,14 @@ def render_vertical_clip(
 
     # Build filter_complex: Video + Audio
     fc_parts: list[str] = []
-    overlay_suffix = ("," + ",".join(overlay_vf_parts)) if overlay_vf_parts else ""
+    # When Editorial Mix is active, hold aux ASS overlays (HookBanner/Narrator/Watermark)
+    # until Pass 2 so difference blending operates strictly on the raw video pixels.
+    use_editorial_mix = editorial_mix_config is not None
+    overlay_suffix = (
+        ("," + ",".join(overlay_vf_parts))
+        if (overlay_vf_parts and not use_editorial_mix)
+        else ""
+    )
 
     if intro_in_idx is not None and intro_dur > 0.0:
         intro_crop_x = (
@@ -546,6 +564,15 @@ def render_vertical_clip(
 
     max_bitrate = "4500k" if target_w >= 1080 else ("1400k" if target_w <= 480 else "2500k")
     buf_size = "9000k" if target_w >= 1080 else ("2800k" if target_w <= 480 else "5000k")
+    resolved_threads = max(1, int(ffmpeg_threads)) if ffmpeg_threads and ffmpeg_threads > 0 else 0
+
+    pass1_output = (
+        output_video_path.with_name(f"{output_video_path.stem}.edbase.mp4")
+        if use_editorial_mix
+        else output_video_path
+    )
+    pass1_preset = "ultrafast" if use_editorial_mix else preset
+    pass1_crf = 15 if use_editorial_mix else crf
 
     cmd += [
         "-t",
@@ -561,15 +588,15 @@ def render_vertical_clip(
         "-c:v",
         "libx264",
         "-preset",
-        preset,
+        pass1_preset,
         "-crf",
-        str(crf),
+        str(pass1_crf),
         "-maxrate",
-        max_bitrate,
+        max_bitrate if not use_editorial_mix else "12000k",
         "-bufsize",
-        buf_size,
+        buf_size if not use_editorial_mix else "24000k",
         "-threads",
-        str(max(1, int(ffmpeg_threads)) if ffmpeg_threads and ffmpeg_threads > 0 else 0),
+        str(resolved_threads),
         "-pix_fmt",
         "yuv420p",
         "-c:a",
@@ -580,10 +607,40 @@ def render_vertical_clip(
         "2",
         "-movflags",
         "+faststart",
-        str(output_video_path),
+        str(pass1_output),
     ]
 
-    _run_ffmpeg(cmd, "render_vertical_clip")
+    _run_ffmpeg(cmd, "render_vertical_clip_base" if use_editorial_mix else "render_vertical_clip")
+
+    if use_editorial_mix and editorial_mix_config is not None:
+        from app.services.editorial_mix.pipeline import render_editorial_mix_over_video
+
+        try:
+            render_editorial_mix_over_video(
+                base_video_path=pass1_output,
+                output_video_path=output_video_path,
+                ffmpeg_bin=ffmpeg,
+                segments=editorial_mix_config.segments,
+                clip_start=editorial_mix_config.clip_start,
+                clip_end=editorial_mix_config.clip_end,
+                caption_overrides=editorial_mix_config.caption_overrides,
+                narrator_offset=intro_dur,
+                banner_end_time=editorial_mix_config.banner_end_time,
+                banner_bottom_y=editorial_mix_config.banner_bottom_y,
+                extra_video_vf=",".join(overlay_vf_parts) if overlay_vf_parts else None,
+                copy_base_audio=True,
+                audio_codec="copy",
+                ffmpeg_preset=preset,
+                ffmpeg_crf=crf,
+                max_bitrate=max_bitrate,
+                buf_size=buf_size,
+                ffmpeg_threads=resolved_threads,
+            )
+        finally:
+            try:
+                pass1_output.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     # Extract crisp full-color vertical thumbnail (past the B&W intro if narrator is enabled)
     thumb_offset = (

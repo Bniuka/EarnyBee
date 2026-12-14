@@ -1,6 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import type {
+  EditorialClipOverrides,
+  TranscriptSegmentInput,
+} from "@/lib/editorial-mix/types";
 import { type ClipStyle } from "@/lib/pricing";
 import type { SocialPlatform } from "@/lib/social/types";
 import {
@@ -10,6 +14,7 @@ import {
   type CaptionPosition,
   type CaptionStylePreset,
 } from "./CaptionStylePreview";
+import { EditorialMixPhraseEditor } from "./EditorialMixPhraseEditor";
 import { SocialPublishModal } from "./SocialPublishModal";
 import { formatCredits, useStudio } from "./StudioContext";
 
@@ -26,6 +31,7 @@ export interface StudioClip {
   virality_reasons?: string[] | null;
   caption_style?: string | null;
   caption_position?: string | null;
+  caption_overrides?: EditorialClipOverrides | null;
   clip_style?: ClipStyle | null;
   resolution?: string | null;
   status: string;
@@ -135,12 +141,20 @@ interface ClipCardProps {
   clip: StudioClip;
   selected: boolean;
   selectable: boolean;
+  transcriptSegments?: readonly TranscriptSegmentInput[];
+  activeProjectCaptionStyle?: CaptionStylePreset;
+  captionOverrides?: EditorialClipOverrides;
+  onCaptionOverridesChange?: (
+    clipId: string,
+    overrides: EditorialClipOverrides
+  ) => void;
   onToggleSelect: (clipId: string) => void;
   onFreeRerender?: (
     clipId: string,
     payload: {
       caption_style: CaptionStylePreset;
       caption_position: CaptionPosition;
+      caption_overrides?: EditorialClipOverrides;
       clip_style: ClipStyle;
       hook_title: string;
     }
@@ -151,6 +165,10 @@ export function ClipCard({
   clip,
   selected,
   selectable,
+  transcriptSegments,
+  activeProjectCaptionStyle,
+  captionOverrides,
+  onCaptionOverridesChange,
   onToggleSelect,
   onFreeRerender,
 }: ClipCardProps) {
@@ -160,6 +178,7 @@ export function ClipCard({
     clip.caption_position
   );
   const [editing, setEditing] = useState(false);
+  const [editingOverridesPreExport, setEditingOverridesPreExport] = useState(false);
   const [publishPlatform, setPublishPlatform] = useState<SocialPlatform | null>(
     null
   );
@@ -170,6 +189,9 @@ export function ClipCard({
   );
   const [captionPosition, setCaptionPosition] = useState<CaptionPosition>(
     initialCaption.position
+  );
+  const [localOverrides, setLocalOverrides] = useState<EditorialClipOverrides>(
+    captionOverrides ?? clip.caption_overrides ?? { phrases: {} }
   );
   const [clipStyle, setClipStyle] = useState<ClipStyle>(
     clip.clip_style || "premium"
@@ -200,6 +222,8 @@ export function ClipCard({
       await onFreeRerender(clip.id, {
         caption_style: captionStyle,
         caption_position: captionPosition,
+        caption_overrides:
+          captionStyle === "editorial_mix" ? localOverrides : undefined,
         clip_style: clipStyle,
         hook_title: hookTitle.trim() || clip.hook_title || "Highlight",
       });
@@ -328,6 +352,17 @@ export function ClipCard({
           </div>
 
           <div className="flex items-center gap-2">
+            {selectable &&
+              activeProjectCaptionStyle === "editorial_mix" &&
+              onCaptionOverridesChange && (
+                <button
+                  type="button"
+                  onClick={() => setEditingOverridesPreExport((v) => !v)}
+                  className="rounded-lg border border-amber-400/40 bg-amber-500/12 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition hover:bg-amber-500/20"
+                >
+                  {editingOverridesPreExport ? "Hide Phrases" : "Edit Phrases"}
+                </button>
+              )}
             {clip.download_url && (
               <a
                 href={clip.download_url}
@@ -381,6 +416,25 @@ export function ClipCard({
             onClose={() => setPublishPlatform(null)}
           />
         )}
+
+        {selectable &&
+          editingOverridesPreExport &&
+          activeProjectCaptionStyle === "editorial_mix" &&
+          onCaptionOverridesChange && (
+            <div className="mt-3">
+              <EditorialMixPhraseEditor
+                clipStart={clip.start_time}
+                clipEnd={clip.end_time}
+                transcriptSegments={transcriptSegments}
+                fallbackText={clip.hook_line || clip.hook_title}
+                overrides={captionOverrides ?? localOverrides}
+                onChange={(next) => {
+                  setLocalOverrides(next);
+                  onCaptionOverridesChange(clip.id, next);
+                }}
+              />
+            </div>
+          )}
 
         {/* Step 8: 24-hour Free Caption/Style Re-render Drawer */}
         {editing && freeRerenderActive && (
@@ -444,6 +498,19 @@ export function ClipCard({
                 </select>
               </div>
             </div>
+            {captionStyle === "editorial_mix" && (
+              <EditorialMixPhraseEditor
+                clipStart={clip.start_time}
+                clipEnd={clip.end_time}
+                transcriptSegments={transcriptSegments}
+                fallbackText={clip.hook_line || clip.hook_title}
+                overrides={localOverrides}
+                onChange={(next) => {
+                  setLocalOverrides(next);
+                  onCaptionOverridesChange?.(clip.id, next);
+                }}
+              />
+            )}
             {editError && <p className="text-[11px] text-rose-300">{editError}</p>}
             <button
               type="button"

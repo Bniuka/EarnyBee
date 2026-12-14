@@ -9,6 +9,7 @@ import {
   type CaptionPosition,
   type CaptionStylePreset,
 } from "@/lib/captions";
+import { EditorialMixCanvasPreview } from "./EditorialMixCanvasPreview";
 
 export {
   CAPTION_POSITION_OPTIONS,
@@ -22,7 +23,7 @@ export {
 interface PresetMeta {
   id: CaptionStylePreset;
   name: string;
-  tag: "Viral" | "Kinetic";
+  tag: "Viral" | "Kinetic" | "Editorial";
   animLabel: string;
   vibe: string;
   baseClass: string;
@@ -30,6 +31,7 @@ interface PresetMeta {
   badgeBg: string;
   singleWord?: boolean;
   kineticStack?: boolean;
+  editorialMix?: boolean;
 }
 
 export const CAPTION_PRESETS: readonly PresetMeta[] = [
@@ -74,6 +76,17 @@ export const CAPTION_PRESETS: readonly PresetMeta[] = [
     highlightClass: "text-amber-300",
     badgeBg: "bg-red-500/20 text-red-200 border-red-400/40",
     kineticStack: true,
+  },
+  {
+    id: "editorial_mix",
+    name: "Editorial Mix",
+    tag: "Editorial",
+    animLabel: "Hard-Cut Mix",
+    vibe: "Difference blend, behind-speaker & scripts",
+    baseClass: "text-white font-extrabold tracking-tight",
+    highlightClass: "text-yellow-300",
+    badgeBg: "bg-yellow-400/20 text-yellow-200 border-yellow-400/40",
+    editorialMix: true,
   },
 ];
 
@@ -209,6 +222,25 @@ export function CaptionStylePreview({
       </div>
 
       {/* Live Animated 9:16 Mini Frame Preview */}
+      {active.editorialMix ? (
+        <div className="relative mx-auto aspect-[9/16] w-[170px] overflow-hidden rounded-2xl border border-yellow-400/35 bg-black shadow-xl">
+          <EditorialMixCanvasPreview
+            aspect="9:16"
+            disabled={disabled}
+            className="h-full w-full"
+          />
+          <div className="pointer-events-none absolute top-2 right-2 left-2 flex items-center justify-between">
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider backdrop-blur-xs ${active.badgeBg}`}
+            >
+              {active.animLabel}
+            </span>
+            <span className="rounded bg-black/70 px-1.5 py-0.5 font-mono text-[8px] uppercase text-zinc-300">
+              Diff + Matte
+            </span>
+          </div>
+        </div>
+      ) : (
       <div className="relative mx-auto flex aspect-[9/16] w-[170px] flex-col overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-b from-zinc-800 via-zinc-900 to-black p-3 shadow-xl">
         <div className="flex items-center justify-between">
           <span
@@ -282,6 +314,7 @@ export function CaptionStylePreview({
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

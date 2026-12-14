@@ -26,7 +26,7 @@ from app.services.captions import (
     generate_animated_ass_subtitles,
     resolve_caption_style_and_position,
 )
-from app.services.ffmpeg_renderer import render_vertical_clip
+from app.services.ffmpeg_renderer import EditorialMixRenderConfig, render_vertical_clip
 from app.services.reframe import compute_9x16_reframe_plan
 from app.services.transcriber import transcribe_with_groq_whisper
 from app.services.voiceover import (
@@ -819,6 +819,7 @@ def process_job(
                 audio_bundle = None
                 narrator_vo: Optional[HookVoiceoverResult] = None
                 narrator_end_time: Optional[float] = None
+                editorial_mix_cfg: Optional[EditorialMixRenderConfig] = None
 
                 # Normal style = video clip only (no text, no sound design)
                 # Premium style = animated captions, hook banner / AI narrator voiceover, category background music
@@ -865,6 +866,28 @@ def process_job(
                         narrator_end_time=narrator_end_time,
                         watermark_text=watermark_text,
                     )
+                    if caption_style == "editorial_mix":
+                        scale_y = max(0.45, target_w / 1080.0)
+                        has_banner = bool(
+                            hook_banner_enabled and clip_hook_title and str(clip_hook_title).strip()
+                        )
+                        b_end = (
+                            (narrator_end_time if narrator_end_time else 3.2)
+                            if has_banner
+                            else 0.0
+                        )
+                        b_bot = int(round(360 * scale_y)) if has_banner else 0
+                        raw_overrides = clip.get("caption_overrides")
+                        editorial_mix_cfg = EditorialMixRenderConfig(
+                            segments=clip_segments,
+                            clip_start=caption_start,
+                            clip_end=caption_end,
+                            caption_overrides=(
+                                raw_overrides if isinstance(raw_overrides, dict) else None
+                            ),
+                            banner_end_time=b_end,
+                            banner_bottom_y=b_bot,
+                        )
                     clip_duration_sec = max(0.5, end_t - start_t) + (narrator_end_time or 0.0)
                     with _PROJECT_MUSIC_USAGE_LOCK:
                         audio_bundle = resolve_clip_audio_bundle(
@@ -897,6 +920,7 @@ def process_job(
                     narrator_duration=narrator_end_time,
                     narrator_delay_seconds=NARRATOR_START_DELAY_SECONDS,
                     ffmpeg_threads=ffmpeg_threads_per_worker,
+                    editorial_mix_config=editorial_mix_cfg,
                 )
 
                 remote_mp4 = f"{user_id}/{project_id}/{clip_id}.mp4"

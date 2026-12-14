@@ -63,21 +63,30 @@ export async function GET(
     );
   }
 
-  const { data: latestJob } = await supabase
-    .from("jobs")
-    .select("*")
-    .eq("project_id", projectId)
-    .eq("user_id", user.id)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  const { data: clips } = await supabase
-    .from("clips")
-    .select("*")
-    .eq("project_id", projectId)
-    .eq("user_id", user.id)
-    .order("score", { ascending: false });
+  const [{ data: latestJob }, { data: clips }, { data: latestTranscript }] =
+    await Promise.all([
+      supabase
+        .from("jobs")
+        .select("*")
+        .eq("project_id", projectId)
+        .eq("user_id", user.id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+      supabase
+        .from("clips")
+        .select("*")
+        .eq("project_id", projectId)
+        .eq("user_id", user.id)
+        .order("score", { ascending: false }),
+      supabase
+        .from("transcripts")
+        .select("segments")
+        .eq("project_id", projectId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
 
   const enrichedClips = await Promise.all(
     (clips ?? []).map(async (clip) => {
@@ -118,6 +127,9 @@ export async function GET(
       project,
       job: latestJob,
       clips: enrichedClips,
+      transcriptSegments: Array.isArray(latestTranscript?.segments)
+        ? latestTranscript.segments
+        : [],
     },
     { status: 200 }
   );

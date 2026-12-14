@@ -1,5 +1,63 @@
 @import "tailwindcss";
 
+/* Bundled Editorial Mix caption fonts (offline-safe, loaded deterministically before canvas render) */
+@font-face {
+  font-family: "EditorialSans";
+  src: url("/fonts/editorial-mix/PlusJakartaSans-ExtraBold.ttf") format("truetype");
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "EditorialFlourish";
+  src: url("/fonts/editorial-mix/ImperialScript-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "EditorialSerif";
+  src: url("/fonts/editorial-mix/Gloock-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "EditorialScript";
+  src: url("/fonts/editorial-mix/Playball-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "EditorialGiant";
+  src: url("/fonts/editorial-mix/Anton-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "EditorialOutline";
+  src: url("/fonts/editorial-mix/Jost-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "EditorialLeadIn";
+  src: url("/fonts/editorial-mix/Jost-MediumItalic.ttf") format("truetype");
+  font-weight: 500;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "EditorialStack";
+  src: url("/fonts/editorial-mix/Inter-SemiBold.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
 @theme inline {
   --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;

@@ -4,6 +4,7 @@ import {
   CAPTION_POSITIONS,
   CAPTION_STYLE_IDS,
   encodeCaptionStyleWithPosition,
+  isMissingCaptionOverridesColumnError,
   isMissingCaptionPositionColumnError,
   parseCaptionStyleAndPosition,
 } from "@/lib/captions";
@@ -17,9 +18,23 @@ import {
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const phraseOverrideSchema = z.object({
+  layout: z.enum(["auto", "A", "B", "C", "D", "E", "F"]).optional(),
+  emphasisWordIndex: z.number().int().min(0).max(12).nullable().optional(),
+  scriptVariant: z.enum(["C1", "C2", "C3", "C4"]).nullable().optional(),
+  side: z.enum(["left", "right"]).nullable().optional(),
+});
+
+const captionOverridesSchema = z
+  .object({
+    phrases: z.record(z.string(), phraseOverrideSchema).optional(),
+  })
+  .nullable();
+
 const rerenderSchema = z.object({
   caption_style: z.enum(CAPTION_STYLE_IDS).optional(),
   caption_position: z.enum(CAPTION_POSITIONS).optional(),
+  caption_overrides: captionOverridesSchema.optional(),
   clip_style: z.enum(CLIP_STYLES).optional(),
   hook_title: z.string().trim().min(1).max(160).optional(),
   /** Optional echo to enforce Step 8 rule: start_time & end_time must NOT change. */
@@ -142,26 +157,39 @@ export async function POST(
     status: "queued" as const,
   };
 
-  // Update caption/style/position fields and re-queue clip without charging extra credits
-  const { error: clipUpdateErr } = await adminSupabase
-    .from("clips")
-    .update({
+  // Update caption/style/position/overrides fields and re-queue clip without charging extra credits
+  let includePos = true;
+  let includeOverrides = parsed.data.caption_overrides !== undefined;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const updatePayload: Record<string, unknown> = {
       ...baseRerenderUpdate,
-      caption_style: nextStyle,
-      caption_position: nextPosition,
-    })
-    .eq("id", clipId)
-    .eq("user_id", user.id);
-
-  if (isMissingCaptionPositionColumnError(clipUpdateErr)) {
-    await adminSupabase
+      caption_style: includePos
+        ? nextStyle
+        : encodeCaptionStyleWithPosition(nextStyle, nextPosition),
+      ...(includePos ? { caption_position: nextPosition } : {}),
+      ...(includeOverrides
+        ? { caption_overrides: parsed.data.caption_overrides }
+        : {}),
+    };
+    const { error: clipUpdateErr } = await adminSupabase
       .from("clips")
-      .update({
-        ...baseRerenderUpdate,
-        caption_style: encodeCaptionStyleWithPosition(nextStyle, nextPosition),
-      })
+      .update(updatePayload)
       .eq("id", clipId)
       .eq("user_id", user.id);
+
+    if (!clipUpdateErr) break;
+    if (includePos && isMissingCaptionPositionColumnError(clipUpdateErr)) {
+      includePos = false;
+      continue;
+    }
+    if (
+      includeOverrides &&
+      isMissingCaptionOverridesColumnError(clipUpdateErr)
+    ) {
+      includeOverrides = false;
+      continue;
+    }
+    break;
   }
 
   await adminSupabase

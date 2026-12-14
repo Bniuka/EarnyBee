@@ -61,20 +61,28 @@ export async function GET(
     );
   }
 
-  const [{ data: project }, { data: clips }] = await Promise.all([
-    supabase
-      .from("projects")
-      .select("*")
-      .eq("id", job.project_id)
-      .eq("user_id", user.id)
-      .single(),
-    supabase
-      .from("clips")
-      .select("*")
-      .eq("job_id", jobId)
-      .eq("user_id", user.id)
-      .order("score", { ascending: false }),
-  ]);
+  const [{ data: project }, { data: clips }, { data: latestTranscript }] =
+    await Promise.all([
+      supabase
+        .from("projects")
+        .select("*")
+        .eq("id", job.project_id)
+        .eq("user_id", user.id)
+        .single(),
+      supabase
+        .from("clips")
+        .select("*")
+        .eq("job_id", jobId)
+        .eq("user_id", user.id)
+        .order("score", { ascending: false }),
+      supabase
+        .from("transcripts")
+        .select("segments")
+        .eq("project_id", job.project_id)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
 
   const clipList = clips ?? [];
 
@@ -123,6 +131,9 @@ export async function GET(
       job,
       project,
       clips: enrichedClips,
+      transcriptSegments: Array.isArray(latestTranscript?.segments)
+        ? latestTranscript.segments
+        : [],
       clipsFound: clipList.length,
       clipsRequested: job.clips_requested,
       shortfallMessage,

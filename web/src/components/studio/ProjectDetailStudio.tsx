@@ -25,7 +25,12 @@ import {
   type CaptionStylePreset,
 } from "@/components/studio/CaptionStylePreview";
 import { type StudioClip } from "@/components/studio/ClipCard";
+import { EditorialMixPhraseEditor } from "@/components/studio/EditorialMixPhraseEditor";
 import { SocialPublishModal } from "@/components/studio/SocialPublishModal";
+import type {
+  EditorialClipOverrides,
+  TranscriptSegmentInput,
+} from "@/lib/editorial-mix/types";
 import { formatCredits, useStudio } from "@/components/studio/StudioContext";
 import { VideoProcessingStage } from "@/components/studio/VideoProcessingStage";
 import { Badge } from "@/components/ui/badge";
@@ -115,6 +120,7 @@ function formatSec(sec: number): string {
 interface VerticalClipCardProps {
   clip: StudioClip;
   highlighted: boolean;
+  transcriptSegments?: readonly TranscriptSegmentInput[];
   showPublishInstagram: boolean;
   showPublishTikTok: boolean;
   onPublish: (clip: StudioClip, platform: SocialPlatform) => void;
@@ -123,6 +129,7 @@ interface VerticalClipCardProps {
     payload: {
       caption_style: CaptionStylePreset;
       caption_position: CaptionPosition;
+      caption_overrides?: EditorialClipOverrides;
       clip_style: ClipStyle;
       hook_title: string;
     }
@@ -132,6 +139,7 @@ interface VerticalClipCardProps {
 function VerticalClipShowpieceCard({
   clip,
   highlighted,
+  transcriptSegments,
   showPublishInstagram,
   showPublishTikTok,
   onPublish,
@@ -152,6 +160,9 @@ function VerticalClipShowpieceCard({
   );
   const [captionPosition, setCaptionPosition] = useState<CaptionPosition>(
     initialCaption.position
+  );
+  const [captionOverrides, setCaptionOverrides] = useState<EditorialClipOverrides>(
+    clip.caption_overrides ?? { phrases: {} }
   );
   const [clipStyle, setClipStyle] = useState<ClipStyle>(
     clip.clip_style || "premium"
@@ -205,6 +216,8 @@ function VerticalClipShowpieceCard({
       await onFreeRerender(clip.id, {
         caption_style: captionStyle,
         caption_position: captionPosition,
+        caption_overrides:
+          captionStyle === "editorial_mix" ? captionOverrides : undefined,
         clip_style: clipStyle,
         hook_title: hookTitle.trim() || clip.hook_title || "Highlight",
       });
@@ -553,6 +566,16 @@ function VerticalClipShowpieceCard({
                 ))}
               </select>
             </div>
+            {captionStyle === "editorial_mix" && (
+              <EditorialMixPhraseEditor
+                clipStart={clip.start_time}
+                clipEnd={clip.end_time}
+                transcriptSegments={transcriptSegments}
+                fallbackText={clip.hook_line || clip.hook_title}
+                overrides={captionOverrides}
+                onChange={setCaptionOverrides}
+              />
+            )}
             <Button
               type="button"
               variant="gradient"
@@ -587,6 +610,9 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
   const [jobStatus, setJobStatus] = useState("done");
   const [jobProgress, setJobProgress] = useState(100);
   const [clips, setClips] = useState<StudioClip[]>([]);
+  const [transcriptSegments, setTranscriptSegments] = useState<
+    TranscriptSegmentInput[]
+  >([]);
 
   // Filter & timeline selection state
   const [categoryFilter, setCategoryFilter] = useState<string>("all");
@@ -639,6 +665,9 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
       setJobStatus(data.job?.status ?? "done");
       setJobProgress(Number(data.job?.progress ?? 100));
       setClips(Array.isArray(data.clips) ? data.clips : []);
+      setTranscriptSegments(
+        Array.isArray(data.transcriptSegments) ? data.transcriptSegments : []
+      );
     } finally {
       setLoading(false);
     }
@@ -714,6 +743,7 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
     payload: {
       caption_style: CaptionStylePreset;
       caption_position: CaptionPosition;
+      caption_overrides?: EditorialClipOverrides;
       clip_style: ClipStyle;
       hook_title: string;
     }
@@ -727,6 +757,7 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
                 hook_title: payload.hook_title,
                 caption_style: payload.caption_style,
                 caption_position: payload.caption_position,
+                caption_overrides: payload.caption_overrides ?? c.caption_overrides,
                 clip_style: payload.clip_style,
               }
             : c
@@ -1014,6 +1045,7 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
                 key={clip.id}
                 clip={clip}
                 highlighted={clip.id === activeClipId}
+                transcriptSegments={transcriptSegments}
                 showPublishInstagram={socialAccounts.instagram.enabled}
                 showPublishTikTok={socialAccounts.tiktok.enabled}
                 onPublish={(targetClip, platform) =>

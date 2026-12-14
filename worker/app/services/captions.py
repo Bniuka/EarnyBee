@@ -109,6 +109,21 @@ CAPTION_PRESETS: Dict[str, CaptionStylePreset] = {
         max_words=5,
         max_chars=26,
     ),
+    "editorial_mix": CaptionStylePreset(
+        font_name="DejaVu Sans",
+        font_size_1080=72,
+        base_color="&H00FFFFFF",
+        highlight_color="&H000CDDEB",  # Editorial yellow #EBDD0C
+        outline_color="&H00000000",
+        back_color="&H78000000",
+        outline_1080=2,
+        shadow_1080=2,
+        margin_v_1080=360,
+        uppercase=False,
+        animation="editorial_mix",
+        max_words=4,
+        max_chars=24,
+    ),
 }
 
 # Power-word lexicons for "kinetic_editorial" selective color accents
@@ -920,7 +935,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         )
 
     # 3. Animated captions (centered at top, middle, or bottom)
-    if preset.animation == "kinetic_editorial":
+    if preset.animation == "editorial_mix":
+        # Main speech captions are rendered by the deterministic EditorialMixRenderer
+        # (true pixel-level difference blend + behind-person RVM matting).
+        # Keep only aux overlays (HookBanner, Narrator intro captions, Watermark) in ASS.
+        pass
+    elif preset.animation == "kinetic_editorial":
         dialogue_lines.extend(
             _build_kinetic_editorial_events(
                 words=words,
