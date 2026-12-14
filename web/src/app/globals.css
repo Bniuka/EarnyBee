@@ -381,6 +381,24 @@
   }
 }
 
+@keyframes liquidWave {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes liquidWaveReverse {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 .animate-mascot-float {
   animation: mascotFloat 3.4s ease-in-out infinite;
   will-change: transform;
@@ -397,6 +415,16 @@
   will-change: transform;
 }
 
+.animate-liquid-wave {
+  animation: liquidWave 5.4s linear infinite;
+  will-change: transform;
+}
+
+.animate-liquid-wave-reverse {
+  animation: liquidWaveReverse 8.2s linear infinite;
+  will-change: transform;
+}
+
 /* Strictly respect prefers-reduced-motion */
 @media (prefers-reduced-motion: reduce) {
   .gradient-border-box,
@@ -409,6 +437,8 @@
   .animate-mascot-float,
   .animate-eq-bar,
   .animate-beam-slide,
+  .animate-liquid-wave,
+  .animate-liquid-wave-reverse,
   .btn-sheen:hover::after {
     animation: none !important;
   }

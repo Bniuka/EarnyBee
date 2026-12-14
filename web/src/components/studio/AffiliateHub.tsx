@@ -818,50 +818,162 @@ export function AffiliateHub() {
               <button
                 type="button"
                 onClick={() => setActiveTab("money")}
-                className={`group relative rounded-2xl border p-4 text-left transition sm:p-5 ${
+                className={`group relative overflow-hidden rounded-2xl border p-4 text-left transition sm:p-5 ${
                   activeTab === "money"
-                    ? "border-violet-400/75 bg-violet-500/[0.11] shadow-[0_0_32px_-12px_rgba(139,92,246,0.65)]"
+                    ? "border-violet-400/75 bg-[#0B0D16]/90 shadow-[0_0_32px_-12px_rgba(139,92,246,0.65)]"
                     : "border-white/[0.08] bg-[#0B0D16]/85 hover:border-white/20"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
+                {/* Animated Gradient Liquid Fill (0 → 25 limit) */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 overflow-hidden"
+                >
                   <div
-                    className={`flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 ${
-                      account.moneyUnlocked
-                        ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/35"
-                        : "bg-white/[0.06] text-zinc-300 ring-1 ring-white/10"
-                    }`}
+                    className="absolute inset-x-0 top-0 h-[120%] transition-transform duration-700 ease-out"
+                    style={{
+                      transform: account.moneyUnlocked
+                        ? "translateY(-14%)"
+                        : `translateY(${
+                            84 -
+                            Math.min(
+                              1,
+                              (stats?.unlockProgress ?? 0) /
+                                Math.max(
+                                  1,
+                                  stats?.unlockTarget ??
+                                    REQUIRED_CREDIT_REFERRALS_FOR_MONEY
+                                )
+                            ) *
+                              96
+                          }%)`,
+                    }}
                   >
-                    {account.moneyUnlocked ? (
-                      <Wallet className="h-4 w-4" />
-                    ) : (
-                      <Lock className="h-4 w-4" />
-                    )}
+                    {/* Back liquid layer (seamless wave + body, slower reverse motion) */}
+                    <svg
+                      viewBox="0 0 1200 220"
+                      preserveAspectRatio="none"
+                      className="animate-liquid-wave-reverse absolute inset-y-0 left-0 h-full w-[200%]"
+                    >
+                      <defs>
+                        <linearGradient
+                          id="cashLiquidBackGrad"
+                          x1="0%"
+                          y1="0%"
+                          x2="0%"
+                          y2="100%"
+                        >
+                          <stop
+                            offset="0%"
+                            stopColor={account.moneyUnlocked ? "#34d399" : "#c084fc"}
+                            stopOpacity={account.moneyUnlocked ? "0.24" : "0.34"}
+                          />
+                          <stop
+                            offset="55%"
+                            stopColor="#7c3aed"
+                            stopOpacity={account.moneyUnlocked ? "0.22" : "0.32"}
+                          />
+                          <stop
+                            offset="100%"
+                            stopColor="#10b981"
+                            stopOpacity={account.moneyUnlocked ? "0.26" : "0.26"}
+                          />
+                        </linearGradient>
+                      </defs>
+                      <path
+                        d="M0,18 Q150,2 300,18 T600,18 T900,18 T1200,18 L1200,220 L0,220 Z"
+                        fill="url(#cashLiquidBackGrad)"
+                      />
+                    </svg>
+
+                    {/* Front liquid layer (seamless wave + body + glowing meniscus crest) */}
+                    <svg
+                      viewBox="0 0 1200 220"
+                      preserveAspectRatio="none"
+                      className="animate-liquid-wave absolute inset-y-0 left-0 h-full w-[200%]"
+                    >
+                      <defs>
+                        <linearGradient
+                          id="cashLiquidFrontGrad"
+                          x1="0%"
+                          y1="0%"
+                          x2="0%"
+                          y2="100%"
+                        >
+                          <stop
+                            offset="0%"
+                            stopColor={account.moneyUnlocked ? "#34d399" : "#e879f9"}
+                            stopOpacity={account.moneyUnlocked ? "0.26" : "0.46"}
+                          />
+                          <stop
+                            offset="48%"
+                            stopColor="#8b5cf6"
+                            stopOpacity={account.moneyUnlocked ? "0.24" : "0.46"}
+                          />
+                          <stop
+                            offset="100%"
+                            stopColor="#10b981"
+                            stopOpacity={account.moneyUnlocked ? "0.28" : "0.38"}
+                          />
+                        </linearGradient>
+                      </defs>
+                      <path
+                        d="M0,22 Q150,36 300,22 T600,22 T900,22 T1200,22 L1200,220 L0,220 Z"
+                        fill="url(#cashLiquidFrontGrad)"
+                      />
+                      {!account.moneyUnlocked && (
+                        <path
+                          d="M0,22 Q150,36 300,22 T600,22 T900,22 T1200,22"
+                          fill="none"
+                          stroke="rgba(245, 208, 254, 0.58)"
+                          strokeWidth="2"
+                        />
+                      )}
+                    </svg>
                   </div>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold sm:text-[11px] ${
-                      account.moneyUnlocked
-                        ? "bg-emerald-500/20 text-emerald-200"
-                        : "bg-white/[0.06] text-zinc-400"
-                    }`}
-                  >
+                </div>
+
+                {/* Card Foreground Content */}
+                <div className="relative z-10">
+                  <div className="flex items-center justify-between gap-2">
+                    <div
+                      className={`flex h-8 w-8 items-center justify-center rounded-full sm:h-9 sm:w-9 ${
+                        account.moneyUnlocked
+                          ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/35"
+                          : "bg-white/[0.08] text-zinc-200 ring-1 ring-white/15 backdrop-blur-xs"
+                      }`}
+                    >
+                      {account.moneyUnlocked ? (
+                        <Wallet className="h-4 w-4" />
+                      ) : (
+                        <Lock className="h-4 w-4" />
+                      )}
+                    </div>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold backdrop-blur-xs sm:text-[11px] ${
+                        account.moneyUnlocked
+                          ? "bg-emerald-500/20 text-emerald-200"
+                          : "bg-black/35 text-zinc-200 ring-1 ring-white/10"
+                      }`}
+                    >
+                      {account.moneyUnlocked
+                        ? `${account.commissionRate}%`
+                        : `${stats?.unlockProgress ?? 0}/${stats?.unlockTarget ?? REQUIRED_CREDIT_REFERRALS_FOR_MONEY}`}
+                    </span>
+                  </div>
+                  <div className="mt-3 text-xs font-medium text-zinc-300 sm:text-sm">
+                    Earn Cash
+                  </div>
+                  <div className="mt-0.5 font-display text-lg font-bold text-white sm:text-2xl">
                     {account.moneyUnlocked
-                      ? `${account.commissionRate}%`
-                      : "Locked"}
-                  </span>
-                </div>
-                <div className="mt-3 text-xs font-medium text-zinc-400 sm:text-sm">
-                  Earn Cash
-                </div>
-                <div className="mt-0.5 font-display text-lg font-bold text-white sm:text-2xl">
-                  {account.moneyUnlocked
-                    ? fmtUsd(stats?.availableCents ?? 0)
-                    : `${CREDIT_UNLOCK_COMMISSION_RATE}%–${ADMIN_PROMO_COMMISSION_RATE}%`}
-                </div>
-                <div className="mt-1.5 truncate text-[11px] text-zinc-400">
-                  {account.moneyUnlocked
-                    ? "Available to withdraw"
-                    : "Tap to unlock cash"}
+                      ? fmtUsd(stats?.availableCents ?? 0)
+                      : `${CREDIT_UNLOCK_COMMISSION_RATE}%–${ADMIN_PROMO_COMMISSION_RATE}%`}
+                  </div>
+                  <div className="mt-1.5 truncate text-[11px] text-zinc-200/85">
+                    {account.moneyUnlocked
+                      ? "Available to withdraw"
+                      : "Tap to unlock cash"}
+                  </div>
                 </div>
               </button>
             </div>
