@@ -1,5 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { buildVerificationCodeEmailContent } from "../../email/resend";
 import {
   generateFourDigitCode,
   hashVerificationCode,
@@ -30,5 +31,23 @@ describe("4-digit email verification code utilities", () => {
     assert.equal(verifyCodeHashEqual(h1, wrongCode), false);
     assert.equal(verifyCodeHashEqual(h1, wrongUser), false);
     assert.equal(verifyCodeHashEqual(h1, "not-valid-hex"), false);
+  });
+
+  it("renders cinematic HTML email with animated earnybee.com hero, 4 digit tiles, escaped name, and zero supabase.co links", () => {
+    const email = buildVerificationCodeEmailContent({
+      to: "creator@example.com",
+      code: "4829",
+      firstName: "Alex <script>",
+      expiresInMinutes: 10,
+    });
+
+    assert.equal(email.subject, "4829 is your EarnyBee verification code");
+    assert.match(email.html, /https:\/\/www\.earnybee\.com\/email\/earnybee-verify-hero\.gif/);
+    assert.match(email.html, /Alex &lt;script&gt;/);
+    assert.doesNotMatch(email.html, /<script>/i);
+    assert.doesNotMatch(email.html, /supabase\.co/i);
+    assert.doesNotMatch(email.text, /supabase\.co/i);
+    assert.match(email.html, /Quick copy:.*4829/);
+    assert.match(email.text, /4829/);
   });
 });
