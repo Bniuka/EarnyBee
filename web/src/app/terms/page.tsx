@@ -89,15 +89,15 @@ export default function TermsPage() {
 
           <section className="space-y-2">
             <h2 className="text-lg font-semibold text-white">
-              4. Payments &amp; Merchant of Record (Paddle)
+              4. Payments &amp; Merchant of Record (Lemon Squeezy)
             </h2>
             <p>
               Our order process and payment collection are conducted by our
               online reseller{" "}
-              <strong className="text-white">Paddle.com</strong>. Paddle.com is
-              the Merchant of Record for all EarnyBee orders, handles all
-              applicable sales tax/VAT, and processes billing inquiries and
-              returns in accordance with our{" "}
+              <strong className="text-white">Lemon Squeezy</strong> (a Stripe
+              company). Lemon Squeezy is the Merchant of Record for all EarnyBee
+              orders, handles all applicable sales tax/VAT, and processes
+              billing inquiries and returns in accordance with our{" "}
               <Link
                 href="/refund-policy"
                 className="text-cyan-300 underline underline-offset-4 hover:text-cyan-200"

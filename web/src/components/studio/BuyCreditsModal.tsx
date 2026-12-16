@@ -59,7 +59,7 @@ export function BuyCreditsModal() {
       if (data.checkoutUrl) {
         setFeedback({
           type: "success",
-          text: `Checkout ready! Opening Paddle Checkout...`,
+          text: "Checkout ready! Opening secure checkout...",
           checkoutUrl: data.checkoutUrl,
         });
         window.open(data.checkoutUrl, "_blank", "noopener,noreferrer");
@@ -68,7 +68,7 @@ export function BuyCreditsModal() {
           type: "info",
           text:
             data.message ??
-            "Paddle checkout is not connected yet. Add your Paddle credentials in Vercel to enable checkout.",
+            "Checkout is not connected yet. Add your Lemon Squeezy credentials in Vercel to enable checkout.",
         });
       }
     } catch (err) {
@@ -93,9 +93,7 @@ export function BuyCreditsModal() {
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-300">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-              {process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT === "production"
-                ? "Secure Checkout by Paddle"
-                : "Paddle Checkout"}
+              Secure Checkout by Lemon Squeezy
             </div>
             <h2
               id="buy-credits-title"

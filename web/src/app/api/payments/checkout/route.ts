@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  createLemonSqueezyCheckout,
+  isLemonSqueezyConfigured,
+} from "@/lib/payments/lemonsqueezy";
+import {
   createPaddleSandboxCheckout,
   getPaddleEnvironment,
 } from "@/lib/payments/paddle";
@@ -13,22 +17,11 @@ const checkoutSchema = z.object({
 
 /**
  * POST /api/payments/checkout
- * Creates a Paddle Billing credit-pack checkout session (Sandbox or Production
- * based on `PADDLE_ENVIRONMENT`) for the authenticated user.
+ * Creates a hosted credit-pack checkout session for the authenticated user.
+ * Primary provider: Lemon Squeezy (`LEMONSQUEEZY_API_KEY` + `LEMONSQUEEZY_STORE_ID`).
+ * Falls back to Paddle only if `PAYMENT_PROVIDER=paddle` is explicitly set.
  */
 export async function POST(request: Request) {
-  try {
-    getPaddleEnvironment();
-  } catch (err) {
-    return NextResponse.json(
-      {
-        error: "INVALID_PADDLE_ENVIRONMENT",
-        message: err instanceof Error ? err.message : "Invalid Paddle environment.",
-      },
-      { status: 500 }
-    );
-  }
-
   let supabase;
   try {
     supabase = await createRequestSupabaseClient(request);
@@ -36,7 +29,8 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error: "SERVER_MISCONFIGURED",
-        message: err instanceof Error ? err.message : "Supabase configuration error.",
+        message:
+          err instanceof Error ? err.message : "Supabase configuration error.",
       },
       { status: 500 }
     );
@@ -75,21 +69,37 @@ export async function POST(request: Request) {
     );
   }
 
+  const explicitProvider = (process.env.PAYMENT_PROVIDER ?? "")
+    .trim()
+    .toLowerCase();
+  const usePaddle =
+    explicitProvider === "paddle" && !isLemonSqueezyConfigured();
+
   try {
-    const checkout = await createPaddleSandboxCheckout({
+    if (usePaddle) {
+      getPaddleEnvironment();
+      const checkout = await createPaddleSandboxCheckout({
+        userId: user.id,
+        userEmail: user.email,
+        packId: parsed.data.pack_id,
+        returnUrl: parsed.data.return_url,
+      });
+      return NextResponse.json(checkout, { status: 200 });
+    }
+
+    const checkout = await createLemonSqueezyCheckout({
       userId: user.id,
       userEmail: user.email,
       packId: parsed.data.pack_id,
       returnUrl: parsed.data.return_url,
     });
-
     return NextResponse.json(checkout, { status: 200 });
   } catch (err) {
     return NextResponse.json(
       {
         error: "CHECKOUT_CREATE_FAILED",
         message:
-          err instanceof Error ? err.message : "Failed to initialize sandbox checkout.",
+          err instanceof Error ? err.message : "Failed to initialize checkout.",
       },
       { status: 502 }
     );

@@ -15,8 +15,10 @@ import {
   verifyPaddleWebhookSignature,
 } from "./paddle";
 
+export type PaymentProvider = "paddle" | "lemonsqueezy";
+
 export interface PaymentEventRecord {
-  provider: "paddle";
+  provider: PaymentProvider;
   providerEventId: string;
   eventType: string;
   userId: string | null;
@@ -42,12 +44,13 @@ export interface PaymentWebhookStore {
    */
   claimEvent(record: PaymentEventRecord): Promise<{ claimed: boolean }>;
   finalizeEvent(
-    provider: "paddle",
+    provider: PaymentProvider,
     providerEventId: string,
     patch: Partial<Omit<PaymentEventRecord, "provider" | "providerEventId">>
   ): Promise<void>;
   findPurchaseByTransactionId(
-    transactionId: string
+    transactionId: string,
+    provider?: PaymentProvider
   ): Promise<OriginalPurchaseLookup | null>;
   grantPurchasedCredits(input: {
     userId: string;
@@ -185,12 +188,14 @@ export function createSupabasePaymentWebhookStore(
       }
     },
 
-    async findPurchaseByTransactionId(transactionId) {
+    async findPurchaseByTransactionId(transactionId, provider = "paddle") {
+      const eventType =
+        provider === "lemonsqueezy" ? "order_created" : "transaction.completed";
       const { data, error } = await adminSupabase
         .from("payment_events")
         .select("user_id, pack_id, credits_delta, amount_cents")
-        .eq("provider", "paddle")
-        .eq("event_type", "transaction.completed")
+        .eq("provider", provider)
+        .eq("event_type", eventType)
         .eq("status", "processed")
         .contains("payload", { data: { id: transactionId } })
         .limit(1)

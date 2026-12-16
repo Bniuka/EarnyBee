@@ -84,9 +84,9 @@ export default function PrivacyPage() {
                 thumbnails.
               </li>
               <li>
-                <strong className="text-white">Paddle.com:</strong> Merchant of
-                Record for payment processing, invoicing, and tax compliance.
-                EarnyBee never stores your credit card numbers.
+                <strong className="text-white">Lemon Squeezy (Stripe):</strong>{" "}
+                Merchant of Record for payment processing, invoicing, and tax
+                compliance. EarnyBee never stores your credit card numbers.
               </li>
               <li>
                 <strong className="text-white">Resend:</strong> Transactional
