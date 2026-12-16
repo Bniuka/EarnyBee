@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getClipDownloadFilename } from "@/lib/clips/filename";
 import {
   createRequestSupabaseClient,
   createServiceRoleSupabaseClient,
@@ -103,7 +104,9 @@ export async function GET(
       if (clip.storage_path) {
         const { data } = await supabase.storage
           .from("clips")
-          .createSignedUrl(clip.storage_path, 3600);
+          .createSignedUrl(clip.storage_path, 3600, {
+            download: getClipDownloadFilename(clip.hook_title),
+          });
         downloadUrl = data?.signedUrl ?? null;
       }
       if (clip.thumbnail_path) {

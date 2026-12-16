@@ -10,6 +10,7 @@ import {
   parseLayoutMode,
   type ReframeLayoutMode,
 } from "@/lib/captions";
+import { getClipDownloadFilename } from "@/lib/clips/filename";
 import { type ClipStyle } from "@/lib/pricing";
 import type { SocialPlatform } from "@/lib/social/types";
 import {
@@ -370,7 +371,7 @@ export function ClipCard({
             {clip.download_url && (
               <a
                 href={clip.download_url}
-                download
+                download={getClipDownloadFilename(clip.hook_title)}
                 className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
               >
                 Download MP4

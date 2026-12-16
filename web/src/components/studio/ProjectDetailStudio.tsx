@@ -28,6 +28,7 @@ import {
 import { type StudioClip } from "@/components/studio/ClipCard";
 import { EditorialMixPhraseEditor } from "@/components/studio/EditorialMixPhraseEditor";
 import { SocialPublishModal } from "@/components/studio/SocialPublishModal";
+import { getClipDownloadFilename } from "@/lib/clips/filename";
 import {
   REFRAME_LAYOUT_OPTIONS,
   parseLayoutMode,
@@ -440,7 +441,7 @@ function VerticalClipShowpieceCard({
           {clip.download_url ? (
             <a
               href={clip.download_url}
-              download
+              download={getClipDownloadFilename(clip.hook_title)}
               className="inline-flex items-center justify-center gap-1 rounded-xl border border-white/12 bg-white/[0.06] py-2 text-[11px] font-semibold text-white transition hover:bg-white/15"
             >
               <Download className="h-3.5 w-3.5" />

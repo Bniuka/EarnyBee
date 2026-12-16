@@ -17,6 +17,7 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
+import { getClipDownloadFilename } from "@/lib/clips/filename";
 import {
   PLATFORM_LABELS,
   PLATFORM_UPLOAD_URLS,
@@ -181,11 +182,16 @@ export function SocialPublishModal({
     }
   };
 
+  const downloadFilename = getClipDownloadFilename(
+    clip.hook_title,
+    `earnybee-${platform}-clip`
+  );
+
   const triggerDownload = () => {
     if (!clip.download_url) return;
     const a = document.createElement("a");
     a.href = clip.download_url;
-    a.download = `earnybee-${platform}-clip.mp4`;
+    a.download = downloadFilename;
     a.rel = "noreferrer";
     document.body.appendChild(a);
     a.click();
@@ -202,7 +208,7 @@ export function SocialPublishModal({
       const res = await fetch(clip.download_url);
       if (!res.ok) throw new Error("Could not load clip video for sharing.");
       const blob = await res.blob();
-      const file = new File([blob], `earnybee-${platform}-clip.mp4`, {
+      const file = new File([blob], downloadFilename, {
         type: blob.type || "video/mp4",
       });
 
