@@ -26,6 +26,12 @@ import {
   DEFAULT_MUSIC_VOLUME,
   type ReframeLayoutMode,
 } from "@/lib/captions";
+import {
+  extensionForVideoMime,
+  isAllowedVideoMimeType,
+  type AllowedVideoMimeType,
+} from "@/lib/google-drive";
+import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import type {
   EditorialClipOverrides,
   TranscriptSegmentInput,
@@ -137,6 +143,39 @@ const PROGRESS_STAGES = [
   { key: "analyzing", label: "Finding best moments" },
   { key: "rendering_previews", label: "Rendering previews" },
 ] as const;
+
+const EXT_TO_VIDEO_MIME: Record<string, AllowedVideoMimeType> = {
+  ".mp4": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".mkv": "video/x-matroska",
+};
+
+function resolveUploadVideoMimeType(file: File): AllowedVideoMimeType | null {
+  const normalized = file.type.trim().toLowerCase();
+  if (isAllowedVideoMimeType(normalized)) {
+    return normalized;
+  }
+  const match = file.name.toLowerCase().match(/\.(mp4|mov|webm|mkv)$/);
+  if (match) {
+    return EXT_TO_VIDEO_MIME[`.${match[1]}`] ?? null;
+  }
+  return null;
+}
+
+async function parseJsonResponse<T = Record<string, unknown>>(
+  res: Response,
+  fallbackError: string
+): Promise<T> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(
+      text.trim().slice(0, 160) || `${fallbackError} (HTTP ${res.status})`
+    );
+  }
+}
 
 function probeLocalVideoDuration(file: File): Promise<number> {
   return new Promise((resolve) => {
@@ -376,24 +415,71 @@ export function NewProjectWorkflow() {
 
       // Upload direct file or import Drive file first if needed
       if (sourceTab === "upload" && uploadedFile && !projectIdForAnalyze) {
+        const mimeType = resolveUploadVideoMimeType(uploadedFile);
+        if (!mimeType) {
+          throw new Error(
+            "Only MP4, MOV, WebM, and MKV video files are supported for direct uploads."
+          );
+        }
+
         const durSec = await probeLocalVideoDuration(uploadedFile);
-        const formData = new FormData();
-        formData.append("file", uploadedFile);
-        formData.append("rights_confirmed", "true");
-        formData.append("duration_seconds", String(Math.max(1, Math.round(durSec || 60))));
-        formData.append("clips_requested", String(clipCount));
-        formData.append("caption_style", captionStyle);
-        formData.append("caption_position", captionPosition);
-        formData.append("music_enabled", String(musicEnabled));
-        formData.append("music_volume", String(musicVolume));
-        formData.append("hook_banner_enabled", String(hookBannerEnabled));
-        formData.append("hook_voiceover_enabled", String(hookVoiceoverEnabled));
+        if (durSec > 600) {
+          throw new Error(
+            "Direct video uploads are limited to 10 minutes max. Use a YouTube link or Google Drive for longer videos."
+          );
+        }
+
+        const supabase = createBrowserSupabaseClient();
+        if (!supabase) {
+          throw new Error("Supabase client is not configured.");
+        }
+        const {
+          data: { user },
+          error: authErr,
+        } = await supabase.auth.getUser();
+        if (authErr || !user) {
+          throw new Error("Please sign in before uploading a video.");
+        }
+
+        const ext = extensionForVideoMime(mimeType);
+        const storagePath = `${user.id}/${crypto.randomUUID()}${ext}`;
+        const { error: storageErr } = await supabase.storage
+          .from("sources")
+          .upload(storagePath, uploadedFile, {
+            contentType: mimeType,
+            upsert: false,
+          });
+        if (storageErr) {
+          throw new Error(
+            storageErr.message || "Failed to upload video file to storage."
+          );
+        }
 
         const uploadRes = await fetch("/api/projects/upload", {
           method: "POST",
-          body: formData,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source_type: "upload",
+            storage_path: storagePath,
+            title: uploadedFile.name.slice(0, 200) || "Uploaded Video",
+            mime_type: mimeType,
+            duration_seconds: Math.max(1, Math.round(durSec || 60)),
+            clips_requested: clipCount,
+            rights_confirmed: true,
+            preferred_language: language,
+            music_enabled: clipStyle === "premium" ? musicEnabled : false,
+            music_volume: musicVolume,
+            hook_banner_enabled: hookBannerEnabled,
+            hook_voiceover_enabled: hookVoiceoverEnabled,
+            caption_style: captionStyle,
+            caption_position: captionPosition,
+          }),
         });
-        const uploadData = await uploadRes.json();
+        const uploadData = await parseJsonResponse<{
+          message?: string;
+          projectId?: string;
+          project_id?: string;
+        }>(uploadRes, "Video upload failed.");
         if (!uploadRes.ok) {
           throw new Error(uploadData.message ?? "Video upload failed.");
         }
