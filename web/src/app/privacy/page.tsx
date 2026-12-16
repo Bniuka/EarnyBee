@@ -84,9 +84,10 @@ export default function PrivacyPage() {
                 thumbnails.
               </li>
               <li>
-                <strong className="text-white">Lemon Squeezy (Stripe):</strong>{" "}
-                Merchant of Record for payment processing, invoicing, and tax
-                compliance. EarnyBee never stores your credit card numbers.
+                <strong className="text-white">PayHere (Sri Lanka):</strong>{" "}
+                Secure payment gateway for processing card and mobile wallet
+                transactions in LKR. EarnyBee never stores your credit or debit
+                card numbers.
               </li>
               <li>
                 <strong className="text-white">Resend:</strong> Transactional

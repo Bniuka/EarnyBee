@@ -48,11 +48,11 @@ export default function RefundPolicyPage() {
               1. 14-Day Refund Guarantee
             </h2>
             <p>
-              All EarnyBee credit pack purchases are processed by{" "}
-              <strong className="text-white">Lemon Squeezy</strong> (a Stripe
-              company), our Merchant of Record. You are eligible to request a
-              refund within <strong className="text-white">14 days</strong> of
-              your purchase date.
+              All EarnyBee credit pack purchases are securely processed in LKR
+              through <strong className="text-white">PayHere</strong>. You are
+              eligible to request a refund within{" "}
+              <strong className="text-white">14 days</strong> of your purchase
+              date if you are not satisfied or experienced a billing issue.
             </p>
           </section>
 
@@ -62,8 +62,8 @@ export default function RefundPolicyPage() {
             </h2>
             <p>
               When a full refund is approved within 14 days of purchase, the
-              payment is returned to your original payment method via Lemon
-              Squeezy and the corresponding purchased credits from that order
+              payment is returned to your original card or payment method via
+              PayHere and the corresponding purchased credits from that order
               are removed from your EarnyBee balance.
             </p>
           </section>
@@ -86,8 +86,8 @@ export default function RefundPolicyPage() {
               4. How to Request a Refund
             </h2>
             <p>
-              To request a refund, reply to your Lemon Squeezy order receipt
-              email or email us directly at{" "}
+              To request a refund, email us directly with your PayHere order ID
+              and account email at{" "}
               <a
                 href="mailto:binukadin2009@gmail.com"
                 className="text-cyan-300 underline underline-offset-4 hover:text-cyan-200"

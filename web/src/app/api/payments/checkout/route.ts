@@ -1,13 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import {
-  createLemonSqueezyCheckout,
-  isLemonSqueezyConfigured,
-} from "@/lib/payments/lemonsqueezy";
-import {
-  createPaddleSandboxCheckout,
-  getPaddleEnvironment,
-} from "@/lib/payments/paddle";
+import { createPayHereCheckout } from "@/lib/payments/payhere";
 import { createRequestSupabaseClient } from "@/lib/supabase/server";
 
 const checkoutSchema = z.object({
@@ -17,9 +10,8 @@ const checkoutSchema = z.object({
 
 /**
  * POST /api/payments/checkout
- * Creates a hosted credit-pack checkout session for the authenticated user.
- * Primary provider: Lemon Squeezy (`LEMONSQUEEZY_API_KEY` + `LEMONSQUEEZY_STORE_ID`).
- * Falls back to Paddle only if `PAYMENT_PROVIDER=paddle` is explicitly set.
+ * Generates a signed PayHere (Sri Lanka — LKR) Checkout POST payload for the
+ * authenticated user to purchase a one-time, never-expiring EarnyBee credit pack.
  */
 export async function POST(request: Request) {
   let supabase;
@@ -69,37 +61,30 @@ export async function POST(request: Request) {
     );
   }
 
-  const explicitProvider = (process.env.PAYMENT_PROVIDER ?? "")
-    .trim()
-    .toLowerCase();
-  const usePaddle =
-    explicitProvider === "paddle" && !isLemonSqueezyConfigured();
-
   try {
-    if (usePaddle) {
-      getPaddleEnvironment();
-      const checkout = await createPaddleSandboxCheckout({
-        userId: user.id,
-        userEmail: user.email,
-        packId: parsed.data.pack_id,
-        returnUrl: parsed.data.return_url,
-      });
-      return NextResponse.json(checkout, { status: 200 });
-    }
+    const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+    const firstName =
+      typeof meta.first_name === "string" ? meta.first_name : null;
+    const lastName =
+      typeof meta.last_name === "string" ? meta.last_name : null;
+    const originUrl = new URL(request.url).origin;
 
-    const checkout = await createLemonSqueezyCheckout({
+    const checkout = createPayHereCheckout({
       userId: user.id,
       userEmail: user.email,
+      firstName,
+      lastName,
       packId: parsed.data.pack_id,
-      returnUrl: parsed.data.return_url,
+      originUrl,
     });
+
     return NextResponse.json(checkout, { status: 200 });
   } catch (err) {
     return NextResponse.json(
       {
         error: "CHECKOUT_CREATE_FAILED",
         message:
-          err instanceof Error ? err.message : "Failed to initialize checkout.",
+          err instanceof Error ? err.message : "Failed to initialize PayHere checkout.",
       },
       { status: 502 }
     );

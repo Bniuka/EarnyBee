@@ -56,7 +56,27 @@ export function BuyCreditsModal() {
         return;
       }
 
-      if (data.checkoutUrl) {
+      if (data.provider === "payhere" && data.actionUrl && data.fields) {
+        setFeedback({
+          type: "success",
+          text: `Redirecting to PayHere secure checkout (LKR ${data.amountFormatted})...`,
+        });
+        const form = document.createElement("form");
+        form.method = "POST";
+        form.action = String(data.actionUrl);
+        form.style.display = "none";
+        for (const [key, val] of Object.entries(
+          data.fields as Record<string, string>
+        )) {
+          const input = document.createElement("input");
+          input.type = "hidden";
+          input.name = key;
+          input.value = String(val);
+          form.appendChild(input);
+        }
+        document.body.appendChild(form);
+        form.submit();
+      } else if (data.checkoutUrl) {
         setFeedback({
           type: "success",
           text: "Checkout ready! Opening secure checkout...",
@@ -68,7 +88,7 @@ export function BuyCreditsModal() {
           type: "info",
           text:
             data.message ??
-            "Checkout is not connected yet. Add your Lemon Squeezy credentials in Vercel to enable checkout.",
+            "PayHere checkout is not connected yet. Add PAYHERE_MERCHANT_ID and PAYHERE_MERCHANT_SECRET in Vercel to enable checkout.",
         });
       }
     } catch (err) {
@@ -93,7 +113,7 @@ export function BuyCreditsModal() {
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-300">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-              Secure Checkout by Lemon Squeezy
+              Secure PayHere Checkout (LKR · Cards, FriMi, Genie, LankaQR)
             </div>
             <h2
               id="buy-credits-title"

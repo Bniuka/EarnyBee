@@ -15,7 +15,7 @@ import {
   verifyPaddleWebhookSignature,
 } from "./paddle";
 
-export type PaymentProvider = "paddle" | "lemonsqueezy";
+export type PaymentProvider = "paddle" | "lemonsqueezy" | "payhere";
 
 export interface PaymentEventRecord {
   provider: PaymentProvider;
@@ -190,7 +190,11 @@ export function createSupabasePaymentWebhookStore(
 
     async findPurchaseByTransactionId(transactionId, provider = "paddle") {
       const eventType =
-        provider === "lemonsqueezy" ? "order_created" : "transaction.completed";
+        provider === "payhere"
+          ? "payment.success"
+          : provider === "lemonsqueezy"
+            ? "order_created"
+            : "transaction.completed";
       const { data, error } = await adminSupabase
         .from("payment_events")
         .select("user_id, pack_id, credits_delta, amount_cents")
