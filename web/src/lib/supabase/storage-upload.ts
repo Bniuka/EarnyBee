@@ -1,0 +1,194 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+const TUS_CHUNK_SIZE_BYTES = 6 * 1024 * 1024; // 6 MB (required by Supabase Storage TUS)
+
+function encodeTusMetadataValue(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function buildTusMetadataHeader(entries: Record<string, string>): string {
+  return Object.entries(entries)
+    .map(([key, val]) => `${key} ${encodeTusMetadataValue(val)}`)
+    .join(",");
+}
+
+async function readStorageErrorMessage(
+  res: Response,
+  fallback: string
+): Promise<string> {
+  if (res.status === 413) {
+    return "This video file is too large for direct storage upload (exceeds the Supabase Storage file size limit). Please compress the video or use a YouTube link / Google Drive.";
+  }
+  const text = (await res.text().catch(() => "")).trim();
+  if (!text) return `${fallback} (HTTP ${res.status})`;
+  try {
+    const parsed = JSON.parse(text) as { message?: string; error?: string };
+    if (typeof parsed.message === "string" && parsed.message.trim()) {
+      return parsed.message.trim();
+    }
+    if (typeof parsed.error === "string" && parsed.error.trim()) {
+      return parsed.error.trim();
+    }
+  } catch {
+    // Plain-text error body
+  }
+  return text.slice(0, 200);
+}
+
+async function uploadViaTusResumable(params: {
+  supabaseUrl: string;
+  anonKey: string;
+  accessToken: string;
+  bucket: string;
+  objectPath: string;
+  file: File;
+  contentType: string;
+  onProgress?: (percent: number) => void;
+}): Promise<void> {
+  const baseUrl = params.supabaseUrl.replace(/\/+$/, "");
+  const createEndpoint = `${baseUrl}/storage/v1/upload/resumable`;
+
+  const createRes = await fetch(createEndpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${params.accessToken}`,
+      apikey: params.anonKey,
+      "Tus-Resumable": "1.0.0",
+      "Upload-Length": String(params.file.size),
+      "Upload-Metadata": buildTusMetadataHeader({
+        bucketName: params.bucket,
+        objectName: params.objectPath,
+        contentType: params.contentType,
+        cacheControl: "3600",
+      }),
+      "x-upsert": "false",
+    },
+  });
+
+  if (!createRes.ok) {
+    throw new Error(
+      await readStorageErrorMessage(
+        createRes,
+        "Failed to start resumable video upload"
+      )
+    );
+  }
+
+  const rawLocation = createRes.headers.get("Location");
+  if (!rawLocation) {
+    throw new Error("Storage upload did not return an upload URL.");
+  }
+
+  const resolvedUrl = new URL(rawLocation, createEndpoint);
+  if (baseUrl.startsWith("https://") && resolvedUrl.protocol === "http:") {
+    resolvedUrl.protocol = "https:";
+  }
+  const uploadUrl = resolvedUrl.toString();
+
+  let offset = 0;
+  params.onProgress?.(0);
+
+  while (offset < params.file.size) {
+    const end = Math.min(offset + TUS_CHUNK_SIZE_BYTES, params.file.size);
+    const chunk = params.file.slice(offset, end);
+
+    const patchRes = await fetch(uploadUrl, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+        apikey: params.anonKey,
+        "Tus-Resumable": "1.0.0",
+        "Upload-Offset": String(offset),
+        "Content-Type": "application/offset+octet-stream",
+      },
+      body: chunk,
+    });
+
+    if (!patchRes.ok) {
+      throw new Error(
+        await readStorageErrorMessage(patchRes, "Failed while uploading video chunk")
+      );
+    }
+
+    const nextOffsetHeader = patchRes.headers.get("Upload-Offset");
+    const nextOffset = nextOffsetHeader ? Number(nextOffsetHeader) : end;
+    offset = Number.isFinite(nextOffset) && nextOffset > offset ? nextOffset : end;
+
+    params.onProgress?.(
+      Math.min(100, Math.round((offset / params.file.size) * 100))
+    );
+  }
+}
+
+/**
+ * Uploads a local PC video file directly from the browser into Supabase Storage (`sources` bucket),
+ * bypassing Next.js / Vercel request body limits.
+ * Uses Supabase's TUS resumable upload (6 MB chunks) for files > 6 MB and standard upload for smaller files.
+ */
+export async function uploadVideoToSupabaseSources(params: {
+  supabase: SupabaseClient;
+  storagePath: string;
+  file: File;
+  contentType: string;
+  onProgress?: (percent: number) => void;
+}): Promise<void> {
+  const { supabase, storagePath, file, contentType, onProgress } = params;
+
+  if (file.size <= TUS_CHUNK_SIZE_BYTES) {
+    onProgress?.(10);
+    const { error } = await supabase.storage
+      .from("sources")
+      .upload(storagePath, file, {
+        contentType,
+        upsert: false,
+      });
+    if (error) {
+      const msg = error.message || "Failed to upload video file to storage.";
+      if (/413|too large|maximum allowed size/i.test(msg)) {
+        throw new Error(
+          "This video file exceeds the storage upload size limit. Please compress the video or use a YouTube link / Google Drive."
+        );
+      }
+      throw new Error(msg);
+    }
+    onProgress?.(100);
+    return;
+  }
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+
+  if (supabaseUrl && anonKey && session?.access_token) {
+    await uploadViaTusResumable({
+      supabaseUrl,
+      anonKey,
+      accessToken: session.access_token,
+      bucket: "sources",
+      objectPath: storagePath,
+      file,
+      contentType,
+      onProgress,
+    });
+    return;
+  }
+
+  // Fallback if session token wasn't directly readable
+  const { error } = await supabase.storage
+    .from("sources")
+    .upload(storagePath, file, {
+      contentType,
+      upsert: false,
+    });
+  if (error) {
+    throw new Error(error.message || "Failed to upload video file to storage.");
+  }
+  onProgress?.(100);
+}

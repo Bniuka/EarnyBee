@@ -35,7 +35,10 @@ const commonFields = {
   preferred_language: z
     .string()
     .trim()
-    .regex(/^[a-zA-Z]{2}$/, "preferred_language must be a 2-letter ISO 639-1 code.")
+    .regex(
+      /^(auto|[a-zA-Z]{2})$/i,
+      'preferred_language must be "auto" or a 2-letter ISO 639-1 code.'
+    )
     .optional(),
   music_enabled: z.boolean().default(true),
   music_volume: z.number().int().min(0).max(100).default(DEFAULT_MUSIC_VOLUME),
@@ -44,6 +47,7 @@ const commonFields = {
   hook_voiceover_enabled: z.boolean().default(false),
   caption_style: z.enum(CAPTION_STYLE_IDS).default("default"),
   caption_position: z.enum(CAPTION_POSITIONS).default("bottom"),
+  create_job: z.boolean().default(true),
 };
 
 const uploadRequestSchema = z.discriminatedUnion("source_type", [
@@ -149,23 +153,31 @@ export async function POST(request: Request) {
 
   const body = parsed.data;
 
-  // 3. Check user credits
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("credits_minutes")
-    .eq("id", user.id)
-    .single();
+  // 3. Check legacy user credits only when creating a job directly here
+  //    (when `create_job: false`, `/api/projects/analyze` enforces the credit ledger).
+  if (body.create_job) {
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("credits_minutes")
+      .eq("id", user.id)
+      .single();
 
-  if (profile && profile.credits_minutes <= 0) {
-    return NextResponse.json(
-      {
-        error: "INSUFFICIENT_CREDITS",
-        message:
-          "You have 0 processing minutes remaining. Please upgrade your plan to continue.",
-      },
-      { status: 402 }
-    );
+    if (profile && profile.credits_minutes <= 0) {
+      return NextResponse.json(
+        {
+          error: "INSUFFICIENT_CREDITS",
+          message:
+            "You have 0 processing minutes remaining. Please upgrade your plan to continue.",
+        },
+        { status: 402 }
+      );
+    }
   }
+
+  const normalizedLanguage =
+    body.preferred_language && body.preferred_language.toLowerCase() !== "auto"
+      ? body.preferred_language.toLowerCase()
+      : "en";
 
   // ==========================================================================
   // CASE 1: NORMAL DIRECT VIDEO UPLOAD (<= 10 minutes max)
@@ -188,7 +200,7 @@ export async function POST(request: Request) {
       storage_path: body.storage_path,
       title: body.title,
       duration_seconds: Math.round(body.duration_seconds),
-      language: body.preferred_language ?? "en",
+      language: normalizedLanguage,
       rights_confirmed: body.rights_confirmed,
       music_enabled: body.music_enabled,
       sfx_enabled: body.sfx_enabled,
@@ -245,29 +257,34 @@ export async function POST(request: Request) {
       );
     }
 
-    // Queue directly for Python worker Groq/Whisper word-level transcription
-    const { data: job, error: jobError } = await supabase
-      .from("jobs")
-      .insert({
-        project_id: project.id,
-        user_id: user.id,
-        status: "transcribing",
-        progress: 15,
-        clips_requested: body.clips_requested,
-        needs_whisper_transcription: true,
-      })
-      .select()
-      .single();
+    // Optionally queue directly for Python worker Groq/Whisper word-level transcription
+    // (skipped when `/api/projects/analyze` will create the authoritative job immediately after)
+    let job: Record<string, unknown> | null = null;
+    if (body.create_job) {
+      const { data: createdJob, error: jobError } = await supabase
+        .from("jobs")
+        .insert({
+          project_id: project.id,
+          user_id: user.id,
+          status: "transcribing",
+          progress: 15,
+          clips_requested: body.clips_requested,
+          needs_whisper_transcription: true,
+        })
+        .select()
+        .single();
 
-    if (jobError || !job) {
-      return NextResponse.json(
-        {
-          error: "JOB_CREATE_FAILED",
-          message: "Project created, but failed to queue transcription job.",
-          detail: jobError?.message,
-        },
-        { status: 500 }
-      );
+      if (jobError || !createdJob) {
+        return NextResponse.json(
+          {
+            error: "JOB_CREATE_FAILED",
+            message: "Project created, but failed to queue transcription job.",
+            detail: jobError?.message,
+          },
+          { status: 500 }
+        );
+      }
+      job = createdJob;
     }
 
     try {
@@ -283,9 +300,12 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         project,
+        projectId: project.id,
         job,
         needsWhisperTranscription: true,
-        message: "Video uploaded and queued for AI transcription & clipping.",
+        message: body.create_job
+          ? "Video uploaded and queued for AI transcription & clipping."
+          : "Video uploaded and ready for AI analysis.",
       },
       { status: 201 }
     );
@@ -332,7 +352,7 @@ export async function POST(request: Request) {
     source_url: `https://drive.google.com/file/d/${driveMeta.fileId}/view`,
     title: body.title || driveMeta.name,
     duration_seconds: driveMeta.durationSeconds,
-    language: body.preferred_language ?? "en",
+    language: normalizedLanguage,
     rights_confirmed: body.rights_confirmed,
     music_enabled: body.music_enabled,
     sfx_enabled: body.sfx_enabled,
@@ -389,28 +409,32 @@ export async function POST(request: Request) {
     );
   }
 
-  const { data: job, error: jobError } = await supabase
-    .from("jobs")
-    .insert({
-      project_id: project.id,
-      user_id: user.id,
-      status: "fetching",
-      progress: 10,
-      clips_requested: body.clips_requested,
-      needs_whisper_transcription: true,
-    })
-    .select()
-    .single();
+  let job: { id: string } | null = null;
+  if (body.create_job) {
+    const { data: createdJob, error: jobError } = await supabase
+      .from("jobs")
+      .insert({
+        project_id: project.id,
+        user_id: user.id,
+        status: "fetching",
+        progress: 10,
+        clips_requested: body.clips_requested,
+        needs_whisper_transcription: true,
+      })
+      .select()
+      .single();
 
-  if (jobError || !job) {
-    return NextResponse.json(
-      {
-        error: "JOB_CREATE_FAILED",
-        message: "Failed to create processing job.",
-        detail: jobError?.message,
-      },
-      { status: 500 }
-    );
+    if (jobError || !createdJob) {
+      return NextResponse.json(
+        {
+          error: "JOB_CREATE_FAILED",
+          message: "Failed to create processing job.",
+          detail: jobError?.message,
+        },
+        { status: 500 }
+      );
+    }
+    job = createdJob;
   }
 
   // Copy selected Google Drive video into user's private `sources` bucket (token is never persisted)
@@ -430,12 +454,16 @@ export async function POST(request: Request) {
       .select()
       .single();
 
-    const { data: updatedJob } = await supabase
-      .from("jobs")
-      .update({ status: "transcribing", progress: 20 })
-      .eq("id", job.id)
-      .select()
-      .single();
+    let updatedJob: Record<string, unknown> | null = job;
+    if (job) {
+      const { data: nextJob } = await supabase
+        .from("jobs")
+        .update({ status: "transcribing", progress: 20 })
+        .eq("id", job.id)
+        .select()
+        .single();
+      updatedJob = nextJob ?? job;
+    }
 
     try {
       const adminSupabase = createServiceRoleSupabaseClient();
@@ -450,7 +478,8 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         project: updatedProject ?? { ...project, storage_path: storagePath },
-        job: updatedJob ?? job,
+        projectId: project.id,
+        job: updatedJob,
         needsWhisperTranscription: true,
         message:
           "Google Drive video imported and queued for AI transcription & clipping.",
@@ -462,13 +491,15 @@ export async function POST(request: Request) {
       err instanceof Error
         ? err.message
         : "Failed to import video from Google Drive.";
-    await supabase
-      .from("jobs")
-      .update({ status: "failed", error_message: msg })
-      .eq("id", job.id);
+    if (job) {
+      await supabase
+        .from("jobs")
+        .update({ status: "failed", error_message: msg })
+        .eq("id", job.id);
+    }
 
     return NextResponse.json(
-      { error: "GOOGLE_DRIVE_IMPORT_FAILED", message: msg, jobId: job.id },
+      { error: "GOOGLE_DRIVE_IMPORT_FAILED", message: msg, jobId: job?.id ?? null },
       { status: 502 }
     );
   }

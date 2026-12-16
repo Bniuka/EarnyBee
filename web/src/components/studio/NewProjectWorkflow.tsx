@@ -32,6 +32,7 @@ import {
   type AllowedVideoMimeType,
 } from "@/lib/google-drive";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
+import { uploadVideoToSupabaseSources } from "@/lib/supabase/storage-upload";
 import type {
   EditorialClipOverrides,
   TranscriptSegmentInput,
@@ -332,7 +333,19 @@ export function NewProjectWorkflow() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<{
+        message?: string;
+        balance?: Parameters<typeof setBalanceDirect>[0];
+        title?: string;
+        channelName?: string | null;
+        thumbnailUrl?: string | null;
+        durationSeconds?: number | null;
+        durationMinutes?: number;
+        analysisFee?: number;
+        analysisFreeMinutes?: number;
+        exceedsMaxDuration?: boolean;
+        durationErrorMessage?: string | null;
+      }>(res, "Quick check failed.");
 
       if (!res.ok) {
         // If unauthenticated preview mode on YouTube/Upload, show local free estimate clearly
@@ -377,7 +390,7 @@ export function NewProjectWorkflow() {
 
       setQuickCheck({
         sourceType: sourceTab,
-        title: data.title,
+        title: data.title ?? "Untitled Video",
         channelName: data.channelName ?? null,
         thumbnailUrl: data.thumbnailUrl ?? null,
         durationSeconds: data.durationSeconds ?? null,
@@ -443,17 +456,17 @@ export function NewProjectWorkflow() {
 
         const ext = extensionForVideoMime(mimeType);
         const storagePath = `${user.id}/${crypto.randomUUID()}${ext}`;
-        const { error: storageErr } = await supabase.storage
-          .from("sources")
-          .upload(storagePath, uploadedFile, {
-            contentType: mimeType,
-            upsert: false,
-          });
-        if (storageErr) {
-          throw new Error(
-            storageErr.message || "Failed to upload video file to storage."
-          );
-        }
+        setInfoBanner("Uploading video to storage... 0%");
+        await uploadVideoToSupabaseSources({
+          supabase,
+          storagePath,
+          file: uploadedFile,
+          contentType: mimeType,
+          onProgress: (pct) => {
+            setInfoBanner(`Uploading video to storage... ${pct}%`);
+          },
+        });
+        setInfoBanner("Video uploaded! Starting AI analysis...");
 
         const uploadRes = await fetch("/api/projects/upload", {
           method: "POST",
@@ -466,24 +479,66 @@ export function NewProjectWorkflow() {
             duration_seconds: Math.max(1, Math.round(durSec || 60)),
             clips_requested: clipCount,
             rights_confirmed: true,
-            preferred_language: language,
+            preferred_language: language !== "auto" ? language : undefined,
             music_enabled: clipStyle === "premium" ? musicEnabled : false,
             music_volume: musicVolume,
             hook_banner_enabled: hookBannerEnabled,
             hook_voiceover_enabled: hookVoiceoverEnabled,
             caption_style: captionStyle,
             caption_position: captionPosition,
+            create_job: false,
           }),
         });
         const uploadData = await parseJsonResponse<{
           message?: string;
           projectId?: string;
           project_id?: string;
+          project?: { id?: string };
         }>(uploadRes, "Video upload failed.");
         if (!uploadRes.ok) {
           throw new Error(uploadData.message ?? "Video upload failed.");
         }
-        projectIdForAnalyze = uploadData.projectId ?? uploadData.project_id;
+        projectIdForAnalyze =
+          uploadData.projectId ?? uploadData.project_id ?? uploadData.project?.id;
+        if (!projectIdForAnalyze) {
+          throw new Error("Video upload succeeded, but project ID was missing.");
+        }
+      } else if (sourceTab === "google_drive" && driveFile && !projectIdForAnalyze) {
+        setInfoBanner("Importing video from Google Drive...");
+        const uploadRes = await fetch("/api/projects/upload", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source_type: "google_drive",
+            google_drive_file_id: driveFile.fileId,
+            google_drive_access_token: driveFile.accessToken,
+            title: driveFile.name.slice(0, 200) || undefined,
+            clips_requested: clipCount,
+            rights_confirmed: true,
+            preferred_language: language !== "auto" ? language : undefined,
+            music_enabled: clipStyle === "premium" ? musicEnabled : false,
+            music_volume: musicVolume,
+            hook_banner_enabled: hookBannerEnabled,
+            hook_voiceover_enabled: hookVoiceoverEnabled,
+            caption_style: captionStyle,
+            caption_position: captionPosition,
+            create_job: false,
+          }),
+        });
+        const uploadData = await parseJsonResponse<{
+          message?: string;
+          projectId?: string;
+          project_id?: string;
+          project?: { id?: string };
+        }>(uploadRes, "Google Drive import failed.");
+        if (!uploadRes.ok) {
+          throw new Error(uploadData.message ?? "Google Drive import failed.");
+        }
+        projectIdForAnalyze =
+          uploadData.projectId ?? uploadData.project_id ?? uploadData.project?.id;
+        if (!projectIdForAnalyze) {
+          throw new Error("Google Drive import succeeded, but project ID was missing.");
+        }
       }
 
       setPhase("analyzing");
@@ -515,7 +570,17 @@ export function NewProjectWorkflow() {
           layout_mode: layoutMode,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<{
+        message?: string;
+        shortfall?: number;
+        projectId?: string;
+        jobId?: string;
+        clipsRequested?: number;
+        shortfallMessage?: string | null;
+        balance?: Parameters<typeof setBalanceDirect>[0];
+        status?: string;
+        clips?: StudioClip[];
+      }>(res, "Analysis failed.");
 
       if (res.status === 402) {
         setPhase("configure");
@@ -531,8 +596,8 @@ export function NewProjectWorkflow() {
         throw new Error(data.message ?? "Analysis failed.");
       }
 
-      setActiveProjectId(data.projectId);
-      setActiveJobId(data.jobId);
+      setActiveProjectId(data.projectId ?? null);
+      setActiveJobId(data.jobId ?? null);
       setClipsRequested(data.clipsRequested ?? clipCount);
       setReusedTranscript(false);
       if (data.balance) setBalanceDirect(data.balance);
@@ -564,7 +629,12 @@ export function NewProjectWorkflow() {
     try {
       const res = await fetch(`/api/jobs/${activeJobId}`, { cache: "no-store" });
       if (!res.ok) return;
-      const data = await res.json();
+      const data = await parseJsonResponse<{
+        job?: { status: string; progress?: number; error_message?: string | null };
+        clips?: StudioClip[];
+        transcriptSegments?: TranscriptSegmentInput[];
+        shortfallMessage?: string | null;
+      }>(res, "Could not fetch job status.");
       if (data.job) {
         setJobStatus(data.job.status);
         setJobProgress(Number(data.job.progress ?? 0));
@@ -665,7 +735,13 @@ export function NewProjectWorkflow() {
           layout_mode: layoutMode,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonResponse<{
+        message?: string;
+        shortfall?: number;
+        balance?: Parameters<typeof setBalanceDirect>[0];
+        creditsReserved?: number;
+        clipsQueued?: number;
+      }>(res, "Could not start export.");
       if (res.status === 402) {
         openBuyCreditsModal({
           shortfall: Number(data.shortfall ?? exportCoverage.shortfall),
@@ -682,7 +758,7 @@ export function NewProjectWorkflow() {
       setJobStatus("exporting");
       setJobProgress(15);
       setInfoBanner(
-        `Reserved ${formatCredits(data.creditsReserved)} cr for ${data.clipsQueued} clip(s). Credits are consumed per clip on success and refunded automatically if any clip fails.`
+        `Reserved ${formatCredits(Number(data.creditsReserved ?? 0))} cr for ${data.clipsQueued ?? selectedClipIds.length} clip(s). Credits are consumed per clip on success and refunded automatically if any clip fails.`
       );
       void pollJob();
     } catch (err) {
@@ -740,12 +816,19 @@ export function NewProjectWorkflow() {
           }),
         }
       );
-      const data = await res.json();
+      const data = await parseJsonResponse<{
+        message?: string;
+        jobId?: string;
+        clips?: StudioClip[];
+        clipsRequested?: number;
+        shortfallMessage?: string | null;
+        status?: string;
+      }>(res, "Could not generate more clips.");
       if (!res.ok) {
         throw new Error(data.message ?? "Could not generate more clips.");
       }
 
-      setActiveJobId(data.jobId);
+      setActiveJobId(data.jobId ?? null);
       setClips(data.clips ?? []);
       setClipsRequested(data.clipsRequested ?? clipCount);
       setShortfallMessage(data.shortfallMessage ?? null);
