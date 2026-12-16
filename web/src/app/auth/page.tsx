@@ -1,16 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import {
   ArrowLeft,
   ArrowRight,
+  CheckCircle2,
   Eye,
   EyeOff,
   Lock,
   Mail,
+  RefreshCw,
+  ShieldCheck,
   Sparkles,
   User,
 } from "lucide-react";
@@ -57,6 +60,186 @@ export default function AuthPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // 4-digit Resend email verification state
+  const [verifyStep, setVerifyStep] = useState(false);
+  const [verifyEmail, setVerifyEmail] = useState("");
+  const [otpDigits, setOtpDigits] = useState<[string, string, string, string]>([
+    "",
+    "",
+    "",
+    "",
+  ]);
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const [resendingCode, setResendingCode] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [unconfirmedLoginEmail, setUnconfirmedLoginEmail] = useState<string | null>(
+    null
+  );
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([null, null, null, null]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
+
+  useEffect(() => {
+    if (verifyStep) {
+      window.setTimeout(() => otpRefs.current[0]?.focus(), 80);
+    }
+  }, [verifyStep]);
+
+  const submitVerificationCode = async (codeValue?: string) => {
+    const code = (codeValue ?? otpDigits.join("")).replace(/\D/g, "");
+    if (code.length !== 4) {
+      setError("Please enter all 4 digits of your verification code.");
+      return;
+    }
+
+    setError(null);
+    setNotice(null);
+    setVerifyingCode(true);
+
+    try {
+      const res = await fetch("/api/auth/verify-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: verifyEmail,
+          code,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setOtpDigits(["", "", "", ""]);
+        window.setTimeout(() => otpRefs.current[0]?.focus(), 40);
+        throw new Error(data.message ?? "Invalid verification code.");
+      }
+
+      // Auto sign-in right after email confirmation when we have their password
+      const supabase = createBrowserSupabaseClient();
+      if (supabase && password.length >= 8) {
+        const { error: signInErr } = await supabase.auth.signInWithPassword({
+          email: verifyEmail,
+          password,
+        });
+        if (!signInErr) {
+          setRememberMePreference(true);
+          router.push(nextPath);
+          router.refresh();
+          return;
+        }
+      }
+
+      setVerifyStep(false);
+      setMode("signin");
+      setEmail(verifyEmail);
+      setNotice(
+        data.message ??
+          "Email verified! Sign in now to access your 100 free monthly credits."
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Verification failed.");
+    } finally {
+      setVerifyingCode(false);
+    }
+  };
+
+  const handleResendCode = async (targetEmail?: string) => {
+    const emailToUse = (targetEmail ?? verifyEmail).trim();
+    if (!emailToUse) return;
+    setError(null);
+    setNotice(null);
+    setResendingCode(true);
+    try {
+      const res = await fetch("/api/auth/resend-code", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: emailToUse }),
+      });
+      const data = await res.json();
+      if (typeof data.cooldownSeconds === "number" && data.cooldownSeconds > 0) {
+        setResendCooldown(data.cooldownSeconds);
+      }
+      if (!res.ok) {
+        throw new Error(data.message ?? "Could not resend verification code.");
+      }
+      setVerifyEmail(emailToUse);
+      setVerifyStep(true);
+      setUnconfirmedLoginEmail(null);
+      setOtpDigits(["", "", "", ""]);
+      setNotice(
+        data.message ?? `We sent a new 4-digit verification code to ${emailToUse}.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not resend verification code."
+      );
+    } finally {
+      setResendingCode(false);
+    }
+  };
+
+  const handleOtpChange = (index: number, raw: string) => {
+    const digitsOnly = raw.replace(/\D/g, "");
+    if (!digitsOnly) {
+      const next: [string, string, string, string] = [...otpDigits];
+      next[index] = "";
+      setOtpDigits(next);
+      return;
+    }
+
+    // Handle pasting or fast multi-digit entry
+    if (digitsOnly.length > 1) {
+      const chars = digitsOnly.slice(0, 4).split("");
+      const next: [string, string, string, string] = [
+        chars[0] ?? "",
+        chars[1] ?? "",
+        chars[2] ?? "",
+        chars[3] ?? "",
+      ];
+      setOtpDigits(next);
+      setError(null);
+      if (chars.length === 4) {
+        otpRefs.current[3]?.focus();
+        void submitVerificationCode(next.join(""));
+      } else {
+        otpRefs.current[Math.min(chars.length, 3)]?.focus();
+      }
+      return;
+    }
+
+    const next: [string, string, string, string] = [...otpDigits];
+    next[index] = digitsOnly;
+    setOtpDigits(next);
+    setError(null);
+
+    if (index < 3) {
+      otpRefs.current[index + 1]?.focus();
+    } else if (next.every((d) => d.length === 1)) {
+      void submitVerificationCode(next.join(""));
+    }
+  };
+
+  const handleOtpKeyDown = (
+    index: number,
+    e: React.KeyboardEvent<HTMLInputElement>
+  ) => {
+    if (e.key === "Backspace" && !otpDigits[index] && index > 0) {
+      e.preventDefault();
+      const next: [string, string, string, string] = [...otpDigits];
+      next[index - 1] = "";
+      setOtpDigits(next);
+      otpRefs.current[index - 1]?.focus();
+    } else if (e.key === "ArrowLeft" && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    } else if (e.key === "ArrowRight" && index < 3) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     setError(null);
     setNotice(null);
@@ -89,6 +272,7 @@ export default function AuthPage() {
     e.preventDefault();
     setError(null);
     setNotice(null);
+    setUnconfirmedLoginEmail(null);
     setLoading(true);
 
     try {
@@ -117,6 +301,17 @@ export default function AuthPage() {
           setRememberMePreference(true);
           router.push(nextPath);
           router.refresh();
+        } else if (data.verificationMethod === "otp_4") {
+          setVerifyEmail(data.email ?? email.trim().toLowerCase());
+          setOtpDigits(["", "", "", ""]);
+          setResendCooldown(
+            typeof data.cooldownSeconds === "number" ? data.cooldownSeconds : 45
+          );
+          setVerifyStep(true);
+          setNotice(
+            data.message ??
+              `We sent a 4-digit verification code to ${email.trim()}.`
+          );
         } else {
           setNotice(
             data.message ??
@@ -137,6 +332,9 @@ export default function AuthPage() {
       });
 
       if (signInErr) {
+        if (/email not confirmed/i.test(signInErr.message)) {
+          setUnconfirmedLoginEmail(email.trim().toLowerCase());
+        }
         throw new Error(signInErr.message);
       }
 
@@ -249,6 +447,113 @@ export default function AuthPage() {
 
             <div className="gradient-border-box">
               <div className="rounded-[calc(1.125rem-1.5px)] bg-[#090b14]/98 p-6 sm:p-8">
+                {verifyStep ? (
+                  <div>
+                    <div className="mb-4 inline-flex h-11 w-11 items-center justify-center rounded-xl border border-violet-400/30 bg-violet-500/15 text-violet-300">
+                      <ShieldCheck className="h-5 w-5" />
+                    </div>
+
+                    <h2 className="font-display text-2xl font-bold tracking-tight text-white">
+                      Check your email
+                    </h2>
+                    <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+                      Enter the 4-digit verification code we sent to{" "}
+                      <span className="font-medium text-white">{verifyEmail}</span>{" "}
+                      to unlock your 100 free monthly credits.
+                    </p>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitVerificationCode();
+                      }}
+                      className="mt-6 space-y-5"
+                    >
+                      <div className="grid grid-cols-4 gap-3">
+                        {otpDigits.map((digit, idx) => (
+                          <input
+                            key={idx}
+                            ref={(el) => {
+                              otpRefs.current[idx] = el;
+                            }}
+                            type="text"
+                            inputMode="numeric"
+                            pattern="[0-9]*"
+                            autoComplete={idx === 0 ? "one-time-code" : "off"}
+                            maxLength={4}
+                            aria-label={`Verification digit ${idx + 1}`}
+                            value={digit}
+                            onChange={(e) => handleOtpChange(idx, e.target.value)}
+                            onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                            disabled={verifyingCode}
+                            className="h-14 w-full rounded-xl border border-white/15 bg-black/60 text-center font-mono text-2xl font-bold text-white transition focus:border-violet-400 focus:outline-none focus:ring-2 focus:ring-violet-500/40 disabled:opacity-50"
+                          />
+                        ))}
+                      </div>
+
+                      {error && (
+                        <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                          {error}
+                        </div>
+                      )}
+
+                      {notice && (
+                        <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+                          {notice}
+                        </div>
+                      )}
+
+                      <MagneticButton className="w-full">
+                        <Button
+                          type="submit"
+                          variant="gradient"
+                          size="lg"
+                          disabled={
+                            verifyingCode || otpDigits.join("").length !== 4
+                          }
+                          className="w-full"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          {verifyingCode
+                            ? "Verifying code..."
+                            : "Verify & Enter Studio"}
+                          <ArrowRight className="h-4 w-4" />
+                        </Button>
+                      </MagneticButton>
+                    </form>
+
+                    <div className="mt-5 flex items-center justify-between text-xs text-zinc-400">
+                      <button
+                        type="button"
+                        disabled={resendingCode || resendCooldown > 0}
+                        onClick={() => void handleResendCode()}
+                        className="inline-flex items-center gap-1.5 font-medium text-cyan-300 transition hover:text-cyan-200 disabled:cursor-not-allowed disabled:text-zinc-500"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${resendingCode ? "animate-spin" : ""}`}
+                        />
+                        {resendingCode
+                          ? "Sending..."
+                          : resendCooldown > 0
+                            ? `Resend in ${resendCooldown}s`
+                            : "Resend 4-digit code"}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVerifyStep(false);
+                          setError(null);
+                          setNotice(null);
+                        }}
+                        className="text-zinc-400 transition hover:text-white"
+                      >
+                        Change email
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
                 {/* Mode Toggle Tabs */}
                 <div className="grid grid-cols-2 rounded-xl border border-white/10 bg-black/50 p-1 text-xs font-semibold">
                   {(
@@ -443,8 +748,23 @@ export default function AuthPage() {
                   )}
 
                   {error && (
-                    <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-                      {error}
+                    <div className="space-y-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                      <div>{error}</div>
+                      {unconfirmedLoginEmail && (
+                        <button
+                          type="button"
+                          disabled={resendingCode}
+                          onClick={() =>
+                            void handleResendCode(unconfirmedLoginEmail)
+                          }
+                          className="inline-flex items-center gap-1.5 font-semibold text-amber-300 underline underline-offset-4 hover:text-amber-200 disabled:opacity-50"
+                        >
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          {resendingCode
+                            ? "Sending 4-digit code..."
+                            : "Send 4-digit verification code now"}
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -483,6 +803,8 @@ export default function AuthPage() {
                     Explore Studio Dashboard in preview mode →
                   </Link>
                 </div>
+                  </>
+                )}
               </div>
             </div>
           </div>
