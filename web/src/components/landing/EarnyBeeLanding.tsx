@@ -939,6 +939,12 @@ export function EarnyBeeLanding() {
               <Link href="/refund-policy" className="hover:text-white">
                 Refund Policy
               </Link>
+              <a
+                href="mailto:binukadin2009@gmail.com"
+                className="hover:text-white"
+              >
+                Contact Support
+              </a>
             </div>
             <p className="font-mono text-[11px] text-zinc-500">
               © {new Date().getFullYear()} EarnyBee

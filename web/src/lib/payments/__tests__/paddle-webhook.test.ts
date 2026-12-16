@@ -4,8 +4,16 @@ import { roundToNumeric2 } from "@/lib/pricing";
 import {
   assertPaddleSandboxMode,
   buildPaddleSignatureHeader,
+  getPaddleApiBase,
+  getPaddleEnvironment,
   verifyPaddleWebhookSignature,
 } from "../paddle";
+import {
+  clearPaddleIpCache,
+  isPaddleWebhookIpAllowed,
+  normalizeClientIp,
+  normalizeIpv4FromCidr,
+} from "../paddle-ips";
 import {
   processPaddleWebhookEvent,
   type PaymentEventRecord,
@@ -453,5 +461,36 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
     assert.equal(res.action, "invalid_signature");
     assert.equal(store.balances.get("u1")!.purchased, 0);
     assert.equal(store.events.size, 0);
+  });
+});
+
+describe("Paddle live environment & dynamic IP allowlist", () => {
+  it("resolves sandbox vs production endpoints and validates dynamic Paddle IP CIDRs", async () => {
+    assert.equal(getPaddleEnvironment({ PADDLE_ENVIRONMENT: "production" }), "production");
+    assert.equal(getPaddleApiBase({ PADDLE_ENVIRONMENT: "production" }), "https://api.paddle.com");
+    assert.equal(getPaddleApiBase({ PADDLE_ENVIRONMENT: "sandbox" }), "https://sandbox-api.paddle.com");
+    assert.equal(normalizeIpv4FromCidr("34.232.58.13/32"), "34.232.58.13");
+    assert.equal(normalizeClientIp("::ffff:34.232.58.13, 10.0.0.1"), "34.232.58.13");
+
+    clearPaddleIpCache();
+    const mockFetch = (async () =>
+      new Response(
+        JSON.stringify({ data: { ipv4_cidrs: ["34.232.58.13/32", "34.195.105.136/32"] } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const okRes = await isPaddleWebhookIpAllowed({
+      clientIp: "34.232.58.13",
+      environment: "production",
+      fetchImpl: mockFetch,
+    });
+    assert.equal(okRes.allowed, true);
+
+    const blockedRes = await isPaddleWebhookIpAllowed({
+      clientIp: "203.0.113.99",
+      environment: "production",
+      fetchImpl: mockFetch,
+    });
+    assert.equal(blockedRes.allowed, false);
   });
 });
