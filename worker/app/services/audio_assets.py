@@ -492,55 +492,62 @@ def _download_supabase_music_track(
     if not settings.is_supabase_configured:
         return None
 
-    prefixes = list(SUPABASE_MUSIC_PREFIXES.get(cat, ("normal",)))
-    if "normal" not in prefixes:
-        prefixes.append("normal")
+    primary_prefixes = list(SUPABASE_MUSIC_PREFIXES.get(cat, ("normal",)))
+    fallback_prefixes = ["normal"] if "normal" not in primary_prefixes else []
 
     counts = used_music_counts if used_music_counts is not None else {}
     downloaded_candidates: List[Tuple[Path, float, int]] = []
 
-    for prio_idx, prefix in enumerate(prefixes):
-        remote_tracks = _list_supabase_music_folder(prefix)
-        if not remote_tracks:
-            continue
+    def _collect_from_prefixes(
+        prefixes_to_scan: Sequence[str], prio_offset: int
+    ) -> None:
+        for idx, prefix in enumerate(prefixes_to_scan):
+            remote_tracks = _list_supabase_music_folder(prefix)
+            if not remote_tracks:
+                continue
 
-        # Check already-cached tracks first; also fetch up to 4 uncached unused tracks so
-        # duration matching works even on a cold cache without downloading the whole bucket at once.
-        cached_paths: List[Path] = []
-        uncached_remotes: List[str] = []
-        for rt in remote_tracks:
-            dest = cache_root / "supabase_music" / rt
-            if dest.exists() and dest.stat().st_size > 0:
-                cached_paths.append(dest)
-            else:
-                uncached_remotes.append(rt)
+            # Check already-cached tracks first; also fetch up to 4 uncached unused tracks so
+            # duration matching works even on a cold cache without downloading the whole bucket at once.
+            cached_paths: List[Path] = []
+            uncached_remotes: List[str] = []
+            for rt in remote_tracks:
+                dest = cache_root / "supabase_music" / rt
+                if dest.exists() and dest.stat().st_size > 0:
+                    cached_paths.append(dest)
+                else:
+                    uncached_remotes.append(rt)
 
-        # Prioritize unused uncached tracks when warming the cache (fetched in parallel)
-        random.shuffle(uncached_remotes)
-        unused_cached = [
-            p for p in cached_paths if counts.get(str(p.resolve()), 0) == 0
-        ]
-        fetch_quota = 4 if len(unused_cached) < 3 else 0
-        to_fetch = uncached_remotes[:fetch_quota]
-        if len(to_fetch) == 1:
-            dl = _download_single_supabase_track(to_fetch[0], cache_root)
-            if dl is not None:
-                cached_paths.append(dl)
-        elif len(to_fetch) > 1:
-            with ThreadPoolExecutor(max_workers=min(4, len(to_fetch))) as pool:
-                for dl in pool.map(
-                    lambda rt: _download_single_supabase_track(rt, cache_root),
-                    to_fetch,
-                ):
-                    if dl is not None:
-                        cached_paths.append(dl)
+            # Prioritize unused uncached tracks when warming the cache (fetched in parallel)
+            random.shuffle(uncached_remotes)
+            unused_cached = [
+                p for p in cached_paths if counts.get(str(p.resolve()), 0) == 0
+            ]
+            fetch_quota = 4 if len(unused_cached) < 3 else 0
+            to_fetch = uncached_remotes[:fetch_quota]
+            if len(to_fetch) == 1:
+                dl = _download_single_supabase_track(to_fetch[0], cache_root)
+                if dl is not None:
+                    cached_paths.append(dl)
+            elif len(to_fetch) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(to_fetch))) as pool:
+                    for dl in pool.map(
+                        lambda rt: _download_single_supabase_track(rt, cache_root),
+                        to_fetch,
+                    ):
+                        if dl is not None:
+                            cached_paths.append(dl)
 
-        for p, dur in _probe_tracks_with_durations(cached_paths):
-            downloaded_candidates.append((p, dur, prio_idx))
+            for p, dur in _probe_tracks_with_durations(cached_paths):
+                downloaded_candidates.append((p, dur, prio_offset + idx))
 
-        # Stop expanding to fallback prefixes once we have unused tracks in primary prefix
-        if any(counts.get(str(p.resolve()), 0) == 0 for p, _, _ in downloaded_candidates):
-            break
+            # Stop expanding to secondary prefixes once we have unused tracks in primary prefix
+            if any(counts.get(str(p.resolve()), 0) == 0 for p, _, _ in downloaded_candidates):
+                break
+
+    _collect_from_prefixes(primary_prefixes, 0)
+    # Only fall back to `normal/` if the category's own prefixes had no tracks at all
+    if not downloaded_candidates and fallback_prefixes:
+        _collect_from_prefixes(fallback_prefixes, len(primary_prefixes))
 
     return _select_best_track(
         downloaded_candidates,
@@ -613,14 +620,20 @@ def _pick_category_music_track(
     seen_paths: set[str] = set()
     collected: List[Tuple[Path, int]] = []
 
-    # 1. Multi-track category folders (preserve folder priority order)
+    # 1. Multi-track category folders (preserve folder priority order;
+    #    use the first root that provides tracks for a folder so `<repo>/Music/`
+    #    overrides bundled `worker/assets/audio/music/` without duplicating tracks)
     for folder_prio, rel_folder in enumerate(folder_candidates):
         for root in music_roots:
-            for p in _collect_tracks_in_dir(root / rel_folder):
+            dir_tracks = _collect_tracks_in_dir(root / rel_folder)
+            if not dir_tracks:
+                continue
+            for p in dir_tracks:
                 key = str(p.resolve())
                 if key not in seen_paths:
                     seen_paths.add(key)
                     collected.append((p, folder_prio))
+            break
 
     # 2. Single named file override (`{cat}.mp3`)
     if not collected:
