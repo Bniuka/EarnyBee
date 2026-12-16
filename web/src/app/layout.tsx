@@ -27,6 +27,9 @@ export const metadata: Metadata = {
   alternates: {
     canonical: "/",
   },
+  verification: {
+    google: "dFK2sl-6PTrKAX2IYpgv0HGO74w2LesfTHR2ewklthA",
+  },
   icons: {
     icon: [
       { url: "/favicon.ico", sizes: "any" },
