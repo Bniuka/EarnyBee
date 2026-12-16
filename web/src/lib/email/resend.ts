@@ -56,10 +56,10 @@ export function buildVerificationCodeEmailContent(
     "",
     `Your EarnyBee 4-digit verification code is: ${input.code}`,
     "",
-    `Enter this code on EarnyBee to confirm your email and unlock your 100 free monthly credits. This code expires in ${expiresMinutes} minutes and can only be used once.`,
+    `Enter this code on EarnyBee to confirm your email and unlock your 400 free monthly credits. This code expires in ${expiresMinutes} minutes and can only be used once.`,
     "",
     "What unlocks instantly:",
-    "- 100 Free Credits (monthly reset)",
+    "- 400 Free Credits (monthly reset)",
     "- AI Viral Cuts (9:16 face-tracked vertical shorts)",
     "- Kinetic Word-by-Word Captions",
     "",
@@ -125,7 +125,7 @@ export function buildVerificationCodeEmailContent(
   <body style="margin:0;padding:0;background-color:#04050A;background-image:radial-gradient(circle at 50% 0%,#140B2D 0%,#04050A 62%);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#E2E8F0;-webkit-font-smoothing:antialiased;">
     <!-- Hidden inbox preview text -->
     <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
-      ${escapeHtml(input.code)} is your EarnyBee code — enter it to unlock 100 free monthly AI video credits.&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
+      ${escapeHtml(input.code)} is your EarnyBee code — enter it to unlock 400 free monthly AI video credits.&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;
     </div>
 
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#04050A;background-image:radial-gradient(circle at 50% 0%,#150C31 0%,#04050A 58%);padding:28px 12px 40px 12px;">
@@ -166,7 +166,7 @@ export function buildVerificationCodeEmailContent(
                         ${greeting}
                       </p>
                       <p style="margin:0 0 24px 0;font-size:14px;line-height:1.65;color:#94A3B8;">
-                        Enter this 4-digit security code on EarnyBee to confirm your email and unlock your <strong style="color:#FDE047;">100 free monthly credits</strong> instantly.
+                        Enter this 4-digit security code on EarnyBee to confirm your email and unlock your <strong style="color:#FDE047;">400 free monthly credits</strong> instantly.
                       </p>
                     </td>
                   </tr>
@@ -217,7 +217,7 @@ export function buildVerificationCodeEmailContent(
                       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                         <tr>
                           <td width="32%" valign="top" style="background-color:#0E1326;border:1px solid rgba(250,204,21,0.22);border-radius:12px;padding:12px 10px;text-align:center;">
-                            <div style="font-size:14px;font-weight:800;color:#FACC15;">100 Credits</div>
+                            <div style="font-size:14px;font-weight:800;color:#FACC15;">400 Credits</div>
                             <div style="margin-top:3px;font-size:11px;line-height:1.35;color:#94A3B8;">Free every month</div>
                           </td>
                           <td width="2%">&nbsp;</td>

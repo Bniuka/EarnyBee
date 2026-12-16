@@ -821,18 +821,18 @@ describe("grant_monthly_credits — verified email, no rollover, idempotency", (
     assert.equal(unverified.freeBalance, 0);
     assert.equal(unverified.purchasedBalance, 50);
 
-    // Verify email -> grants 100 free credits without touching purchased credits
+    // Verify email -> grants 400 free credits without touching purchased credits
     db.profiles.get(userId)!.emailVerified = true;
     const firstGrant = await ensureMonthlyFreeCredits(sb, userId);
     assert.equal(firstGrant.granted, true);
-    assert.equal(firstGrant.freeBalance, 100);
+    assert.equal(firstGrant.freeBalance, 400);
     assert.equal(firstGrant.purchasedBalance, 50);
 
     // Double call in same cycle -> idempotent no-op
     const secondGrant = await ensureMonthlyFreeCredits(sb, userId);
     assert.equal(secondGrant.granted, false);
     assert.equal(secondGrant.reason, "already_granted_this_cycle");
-    assert.equal(secondGrant.freeBalance, 100);
+    assert.equal(secondGrant.freeBalance, 400);
   });
 
   it("resets free credits with NO rollover next month while preserving purchased credits", async () => {
@@ -842,25 +842,25 @@ describe("grant_monthly_credits — verified email, no rollover, idempotency", (
     db.seedUser(userId, { emailVerified: true, purchasedCredits: 250 });
 
     await ensureMonthlyFreeCredits(sb, userId);
-    // Spend 40 free credits -> 60 left
+    // Spend 40 free credits -> 360 left
     await reserveCredits(sb, {
       userId,
       amount: 40,
       idempotencyKey: "month1-spend",
     });
-    assert.equal(db.profiles.get(userId)!.freeCredits, 60);
+    assert.equal(db.profiles.get(userId)!.freeCredits, 360);
 
-    // Advance clock 1 month + 1 minute -> 60 leftover expires (no rollover), resets to 100
+    // Advance clock 1 month + 1 minute -> 360 leftover expires (no rollover), resets to 400
     db.now = new Date("2027-01-02T12:01:00.000Z");
     const nextGrant = await ensureMonthlyFreeCredits(sb, userId);
     assert.equal(nextGrant.granted, true);
-    assert.equal(nextGrant.freeBalance, 100);
+    assert.equal(nextGrant.freeBalance, 400);
     assert.equal(nextGrant.purchasedBalance, 250);
 
     const expiryRow = db.transactions.find(
-      (t) => t.type === "adjustment" && t.amount === -60 && t.bucket === "free"
+      (t) => t.type === "adjustment" && t.amount === -360 && t.bucket === "free"
     );
-    assert.ok(expiryRow, "Expected explicit -60 expiry ledger row for no-rollover");
+    assert.ok(expiryRow, "Expected explicit -360 expiry ledger row for no-rollover");
   });
 });
 

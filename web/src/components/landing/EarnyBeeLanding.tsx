@@ -172,11 +172,11 @@ const SHOWCASE_CLIPS: ShowcaseClip[] = [
 const FAQS = [
   {
     q: "How do EarnyBee credits work?",
-    a: "Every verified account gets 100 free credits every month (resets monthly, no rollover). Videos up to 30 minutes analyze for free. You preview low-res clips first and pay only for the exact clips you choose to export — with 10% off at 20+ clips and 20% off at 50 clips.",
+    a: "Every verified account gets 400 free credits every month (resets monthly, no rollover). Videos up to 30 minutes analyze for free. You preview low-res clips first and pay only for the exact clips you choose to export — with 10% off at 20+ clips and 20% off at 50 clips.",
   },
   {
     q: "Do purchased credits expire or cancel my monthly free credits?",
-    a: "Never. Purchased credits never expire, they unlock 1080p Full HD and remove watermarks, and you still keep receiving your 100 free monthly credits every month. We always spend expiring free credits first.",
+    a: "Never. Purchased credits never expire, they unlock 1080p Full HD and remove watermarks, and you still keep receiving your 400 free monthly credits every month. We always spend expiring free credits first.",
   },
   {
     q: "What if EarnyBee finds fewer strong moments than I asked for?",
@@ -383,7 +383,7 @@ export function EarnyBeeLanding() {
                 <div className="inline-flex items-center gap-2.5 rounded-full border border-white/12 bg-[#0d101b]/90 px-4 py-1.5">
                   <span className="h-2 w-2 animate-pulse rounded-full bg-amber-400 shadow-[0_0_12px_#F59E0B]" />
                   <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-300">
-                    EARNYBEE STUDIO · 100 FREE CREDITS EVERY MONTH
+                    EARNYBEE STUDIO · 400 FREE CREDITS EVERY MONTH
                   </span>
                 </div>
               </div>
@@ -678,7 +678,7 @@ export function EarnyBeeLanding() {
                   <span className="text-gradient-bee">never-expiring packs</span>
                 </h2>
                 <p className="mx-auto mt-3 max-w-2xl text-sm text-zinc-400 sm:text-base">
-                  100 free credits every month — no credit card needed. Buy a pack
+                  400 free credits every month — no credit card needed. Buy a pack
                   anytime to remove watermarks and unlock crisp 1080p Full HD.
                 </p>
               </div>
@@ -699,7 +699,7 @@ export function EarnyBeeLanding() {
                         <span className="text-xs text-zinc-400">/ month</span>
                       </div>
                       <p className="mt-1 font-mono text-xs text-cyan-300">
-                        100 free credits / mo
+                        400 free credits / mo
                       </p>
                       <ul className="mt-5 space-y-2 text-xs text-zinc-300">
                         <li>✓ First 30 min analysis free</li>
@@ -710,7 +710,7 @@ export function EarnyBeeLanding() {
                     </div>
                     <Link href="/auth?mode=signup" className="mt-6 block">
                       <Button variant="glass" className="w-full">
-                        Sign Up Free (100 cr)
+                        Sign Up Free (400 cr)
                       </Button>
                     </Link>
                   </div>
@@ -858,7 +858,7 @@ export function EarnyBeeLanding() {
                       Your next 20 viral shorts are hiding in your last video.
                     </h2>
                     <p className="mx-auto mt-4 max-w-xl text-sm text-zinc-400 sm:text-base">
-                      Claim 100 free monthly credits today. Run a zero-credit quick
+                      Claim 400 free monthly credits today. Run a zero-credit quick
                       check on any YouTube link in under 5 seconds.
                     </p>
                     <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
@@ -877,7 +877,7 @@ export function EarnyBeeLanding() {
                             <MagneticButton>
                               <Button variant="gradient" size="xl">
                                 <Sparkles className="h-4 w-4" />
-                                Create Free Account (100 cr)
+                                Create Free Account (400 cr)
                               </Button>
                             </MagneticButton>
                           </Link>

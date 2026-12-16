@@ -63,7 +63,7 @@ export default function AuthPage() {
     if (params.get("verified") === "1") {
       setMode("signin");
       setNotice(
-        "Email verified! Sign in now to access your 100 free monthly credits."
+        "Email verified! Sign in now to access your 400 free monthly credits."
       );
     }
   }, []);
@@ -150,7 +150,7 @@ export default function AuthPage() {
       setEmail(verifyEmail);
       setNotice(
         data.message ??
-          "Email verified! Sign in now to access your 100 free monthly credits."
+          "Email verified! Sign in now to access your 400 free monthly credits."
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Verification failed.");
@@ -322,7 +322,7 @@ export default function AuthPage() {
         } else {
           setNotice(
             data.message ??
-              "Check your inbox and verify your email to unlock your 100 free monthly credits."
+              "Check your inbox and verify your email to unlock your 400 free monthly credits."
           );
         }
         return;
@@ -366,7 +366,7 @@ export default function AuthPage() {
             <Link href="/" aria-label="EarnyBee Home">
               <BrandLogo variant="full" size="md" />
             </Link>
-            <Badge variant="amber">100 Free Credits / Month</Badge>
+            <Badge variant="amber">400 Free Credits / Month</Badge>
           </div>
 
           {/* Floating Futuristic Clip Cards Visual */}
@@ -466,7 +466,7 @@ export default function AuthPage() {
                     <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
                       Enter the 4-digit verification code we sent to{" "}
                       <span className="font-medium text-white">{verifyEmail}</span>{" "}
-                      to unlock your 100 free monthly credits.
+                      to unlock your 400 free monthly credits.
                     </p>
 
                     <form
@@ -597,12 +597,12 @@ export default function AuthPage() {
                 <h2 className="mt-6 font-display text-2xl font-bold tracking-tight text-white">
                   {mode === "signin"
                     ? "Welcome back to EarnyBee"
-                    : "Claim 100 free monthly credits"}
+                    : "Claim 400 free monthly credits"}
                 </h2>
                 <p className="mt-1 text-xs text-zinc-400">
                   {mode === "signin"
                     ? "Sign in to access your projects, clips, and credit balance."
-                    : "Verify your email after signing up to activate your 100 free monthly credits."}
+                    : "Verify your email after signing up to activate your 400 free monthly credits."}
                 </p>
 
                 {/* Google OAuth Button */}

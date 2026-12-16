@@ -414,7 +414,7 @@ describe("buildPricingConfigFromRules & dynamic DB pricing overrides", () => {
 
   it("parses env pricing defaults safely with fallbacks", () => {
     const defaults = getEnvPricingDefaults({});
-    assert.equal(defaults.freeMonthlyCredits, 100);
+    assert.equal(defaults.freeMonthlyCredits, 400);
     assert.equal(defaults.analysisFreeMinutes, 30);
     assert.equal(defaults.analysisCreditsPer10Min, 1);
     assert.equal(defaults.maxSourceVideoMinutes, 360);
@@ -437,11 +437,15 @@ describe("buildPricingConfigFromRules & dynamic DB pricing overrides", () => {
     assert.equal(custom.maxConcurrentFreeJobs, 2);
   });
 
-  it("defines 3 placeholder credit packs with Creator marked best value", () => {
+  it("defines 3 credit packs ($9/1000, $19/2500, $29/5000) with Creator marked best value", () => {
     assert.equal(CREDIT_PACKS.length, 3);
     assert.deepEqual(
-      CREDIT_PACKS.map((p) => p.id),
-      ["starter", "creator", "pro"]
+      CREDIT_PACKS.map((p) => ({ id: p.id, credits: p.credits, priceCents: p.priceCents })),
+      [
+        { id: "starter", credits: 1000, priceCents: 900 },
+        { id: "creator", credits: 2500, priceCents: 1900 },
+        { id: "pro", credits: 5000, priceCents: 2900 },
+      ]
     );
     assert.equal(CREDIT_PACKS.find((p) => p.isBestValue)?.id, "creator");
   });

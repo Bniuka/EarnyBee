@@ -82,9 +82,9 @@ function getDefaultNextResetIso(): string {
 }
 
 const FALLBACK_BALANCE: StudioBalance = {
-  freeCredits: 100,
+  freeCredits: 400,
   purchasedCredits: 0,
-  totalCredits: 100,
+  totalCredits: 400,
   freeCreditsResetAt: getDefaultNextResetIso(),
   emailVerified: true,
   canUnlock1080p: false,

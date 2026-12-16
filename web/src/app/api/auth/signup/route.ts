@@ -319,8 +319,8 @@ export async function POST(request: Request) {
       requiresEmailVerification: !emailVerified,
       verificationMethod: "supabase_link",
       message: emailVerified
-        ? "Account created! Your 100 free monthly credits are ready."
-        : "Account created! Verify your email address to unlock your 100 free monthly credits.",
+        ? "Account created! Your 400 free monthly credits are ready."
+        : "Account created! Verify your email address to unlock your 400 free monthly credits.",
     },
     { status: 201 }
   );

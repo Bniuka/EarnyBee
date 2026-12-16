@@ -29,7 +29,7 @@ export default function PricingPage() {
             Simple, pay-as-you-export credits
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-zinc-400">
-            Start with 100 free credits every month. Top up with never-expiring
+            Start with 400 free credits every month. Top up with never-expiring
             credit packs anytime to remove watermarks and unlock 1080p Full HD —
             your monthly free credits keep resetting too.
           </p>
@@ -58,7 +58,7 @@ export default function PricingPage() {
             </h2>
             <div className="mt-2 flex items-baseline gap-1.5">
               <span className="text-4xl font-bold tabular-nums text-cyan-300">
-                100
+                400
               </span>
               <span className="text-xs font-medium uppercase tracking-wider text-zinc-400">
                 cr / month
@@ -239,7 +239,7 @@ export default function PricingPage() {
           {[
             {
               title: "1. Free credits spent first",
-              body: "You get 100 free credits every month (no rollover). When you buy a credit pack, your purchased credits never expire — and we still spend your expiring free credits first before touching purchased credits.",
+              body: "You get 400 free credits every month (no rollover). When you buy a credit pack, your purchased credits never expire — and we still spend your expiring free credits first before touching purchased credits.",
             },
             {
               title: "2. Pay only for clips you export",

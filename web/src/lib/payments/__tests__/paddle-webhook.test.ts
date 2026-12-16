@@ -210,13 +210,13 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
         id: "txn_001",
         currency_code: "USD",
         custom_data: { user_id: userId, pack_id: "creator" },
-        details: { totals: { total: "2400" } },
+        details: { totals: { total: "1900" } },
         items: [{ price: { id: "pri_sdbx_creator" }, quantity: 1 }],
       },
     });
     const sig = buildPaddleSignatureHeader(payload, TEST_SECRET, TEST_NOW);
 
-    // First delivery -> grants 500 purchased credits, keeps 100 monthly free credits
+    // First delivery -> grants 2500 purchased credits, keeps 100 monthly free credits
     const first = await processPaddleWebhookEvent({
       rawBody: payload,
       signatureHeader: sig,
@@ -229,9 +229,9 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
     assert.equal(first.ok, true);
     assert.equal(first.duplicate, false);
     assert.equal(first.action, "purchased");
-    assert.equal(first.creditsDelta, 500);
+    assert.equal(first.creditsDelta, 2500);
     assert.equal(first.freeBalance, 100);
-    assert.equal(first.purchasedBalance, 500);
+    assert.equal(first.purchasedBalance, 2500);
     assert.equal(store.ledger.length, 1);
     assert.equal(store.ledger[0].type, "purchase");
 
@@ -247,7 +247,7 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
     assert.equal(replay.httpStatus, 200);
     assert.equal(replay.duplicate, true);
     assert.equal(replay.action, "duplicate_ignored");
-    assert.equal(store.balances.get(userId)!.purchased, 500);
+    assert.equal(store.balances.get(userId)!.purchased, 2500);
     assert.equal(store.ledger.length, 1);
   });
 
@@ -282,7 +282,7 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
 
     assert.equal(results.filter((r) => r.action === "purchased").length, 1);
     assert.equal(results.filter((r) => r.duplicate).length, 3);
-    assert.equal(store.balances.get(userId)!.purchased, 150);
+    assert.equal(store.balances.get(userId)!.purchased, 1000);
   });
 
   it("handles full refunds by looking up the original transaction and is idempotent on replay", async () => {
@@ -290,15 +290,15 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
     const userId = "user-refund";
     store.seedUser(userId, 100, 0);
 
-    // 1. Purchase Creator pack (500 cr, $24.00)
+    // 1. Purchase Creator pack (2500 cr, $19.00)
     const buyBody = JSON.stringify({
-      event_id: "evt_buy_500",
+      event_id: "evt_buy_2500",
       event_type: "transaction.completed",
       data: {
         id: "txn_refund_target",
         currency_code: "USD",
         custom_data: { user_id: userId, pack_id: "creator" },
-        details: { totals: { total: "2400" } },
+        details: { totals: { total: "1900" } },
         items: [{ price: { id: "pri_sdbx_creator" }, quantity: 1 }],
       },
     });
@@ -310,7 +310,7 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
       env: SANDBOX_ENV,
       nowSeconds: TEST_NOW,
     });
-    assert.equal(store.balances.get(userId)!.purchased, 500);
+    assert.equal(store.balances.get(userId)!.purchased, 2500);
 
     // 2. Pending refund adjustment -> ignored until approved
     const pendingBody = JSON.stringify({
@@ -321,7 +321,7 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
         transaction_id: "txn_refund_target",
         action: "refund",
         status: "pending_approval",
-        totals: { total: "2400" },
+        totals: { total: "1900" },
       },
     });
     const pendingRes = await processPaddleWebhookEvent({
@@ -333,9 +333,9 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
       nowSeconds: TEST_NOW,
     });
     assert.equal(pendingRes.action, "ignored");
-    assert.equal(store.balances.get(userId)!.purchased, 500);
+    assert.equal(store.balances.get(userId)!.purchased, 2500);
 
-    // 3. Approved refund adjustment (no custom_data — resolved via transaction_id!) -> removes 500 cr
+    // 3. Approved refund adjustment (no custom_data — resolved via transaction_id!) -> removes 2500 cr
     const refundBody = JSON.stringify({
       event_id: "evt_ref_approved",
       event_type: "adjustment.updated",
@@ -344,7 +344,7 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
         transaction_id: "txn_refund_target",
         action: "refund",
         status: "approved",
-        totals: { total: "2400" },
+        totals: { total: "1900" },
       },
     });
     const refundSig = buildPaddleSignatureHeader(refundBody, TEST_SECRET, TEST_NOW);
@@ -358,7 +358,7 @@ describe("Paddle webhook processor — purchases, idempotency, refunds & chargeb
     });
     assert.equal(refundRes.httpStatus, 200);
     assert.equal(refundRes.action, "clawback");
-    assert.equal(refundRes.creditsDelta, -500);
+    assert.equal(refundRes.creditsDelta, -2500);
     assert.equal(refundRes.purchasedBalance, 0);
     assert.equal(refundRes.freeBalance, 100);
 

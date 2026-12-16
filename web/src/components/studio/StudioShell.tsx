@@ -131,7 +131,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
           <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 p-3 text-xs text-cyan-100">
             <div className="font-semibold text-cyan-300">Verify your email</div>
             <p className="mt-1 text-cyan-100/80">
-              Confirm your email address to unlock your 100 free monthly credits.
+              Confirm your email address to unlock your 400 free monthly credits.
             </p>
           </div>
         )}
@@ -171,7 +171,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
                 <div
                   className="h-full rounded-full bg-gradient-to-r from-[#22D3EE] to-[#7C3AED] transition-all duration-300"
                   style={{
-                    width: `${Math.min(100, Math.max(0, (balance.freeCredits / 100) * 100))}%`,
+                    width: `${Math.min(100, Math.max(0, (balance.freeCredits / 400) * 100))}%`,
                   }}
                 />
               </div>

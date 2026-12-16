@@ -103,7 +103,7 @@ export function BuyCreditsModal() {
             </h2>
             <p className="mt-1 text-sm text-zinc-400">
               Purchased credits never expire, remove watermarks, unlock 1080p Full HD,
-              and stack on top of your 100 free monthly credits.
+              and stack on top of your 400 free monthly credits.
             </p>
           </div>
           <button

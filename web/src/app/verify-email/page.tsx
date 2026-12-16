@@ -154,7 +154,7 @@ export default function VerifyEmailPage() {
       setVerifiedSuccess(true);
       setNotice(
         data.message ??
-          "Email verified! Unlocking your 100 free monthly credits..."
+          "Email verified! Unlocking your 400 free monthly credits..."
       );
       setRememberMePreference(true);
 
@@ -292,7 +292,7 @@ export default function VerifyEmailPage() {
               <div className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-violet-400/35 bg-gradient-to-br from-violet-500/25 via-cyan-500/15 to-amber-400/20 text-cyan-300 shadow-[0_0_24px_rgba(139,92,246,0.28)]">
                 <ShieldCheck className="h-5 w-5" />
               </div>
-              <Badge variant="amber">100 Free Credits Ready</Badge>
+              <Badge variant="amber">400 Free Credits Ready</Badge>
             </div>
 
             <h1 className="mt-5 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
@@ -446,7 +446,7 @@ export default function VerifyEmailPage() {
                     ? "Verified! Opening EarnyBee Studio..."
                     : verifying
                       ? "Verifying 4-digit code..."
-                      : "Verify & Unlock 100 Free Credits"}
+                      : "Verify & Unlock 400 Free Credits"}
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </MagneticButton>

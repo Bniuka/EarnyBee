@@ -338,10 +338,10 @@ export async function verifyEmailCode(
 
   // Unlock free monthly credits immediately (idempotent, non-fatal)
   try {
-    const freeMonthlyCredits = Number(process.env.FREE_MONTHLY_CREDITS ?? 100);
+    const freeMonthlyCredits = Number(process.env.FREE_MONTHLY_CREDITS ?? 400);
     await adminSupabase.rpc("grant_monthly_credits", {
       p_user_id: record.user_id,
-      p_amount: Number.isFinite(freeMonthlyCredits) && freeMonthlyCredits > 0 ? freeMonthlyCredits : 100,
+      p_amount: Number.isFinite(freeMonthlyCredits) && freeMonthlyCredits > 0 ? freeMonthlyCredits : 400,
       p_require_verified_email: true,
     });
   } catch {
@@ -362,6 +362,6 @@ export async function verifyEmailCode(
   return {
     ok: true,
     userId: record.user_id,
-    message: "Email verified! Your 100 free monthly credits are unlocked.",
+    message: "Email verified! Your 400 free monthly credits are unlocked.",
   };
 }
