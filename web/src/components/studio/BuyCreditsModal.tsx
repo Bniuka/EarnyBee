@@ -39,7 +39,7 @@ export function BuyCreditsModal() {
           pack_id: pack.id,
           return_url:
             typeof window !== "undefined"
-              ? `${window.location.origin}/billing?checkout=sandbox_complete`
+              ? `${window.location.origin}/billing?checkout=complete`
               : undefined,
         }),
       });
@@ -50,8 +50,8 @@ export function BuyCreditsModal() {
           text:
             data.message ??
             (res.status === 401
-              ? "Sign in first to launch a Paddle Sandbox checkout."
-              : "Could not start sandbox checkout."),
+              ? "Sign in first to purchase credits."
+              : "Could not start checkout."),
         });
         return;
       }
@@ -59,7 +59,7 @@ export function BuyCreditsModal() {
       if (data.checkoutUrl) {
         setFeedback({
           type: "success",
-          text: `Paddle Sandbox transaction ${data.transactionId} ready! Opening checkout...`,
+          text: `Checkout ready! Opening Paddle Checkout...`,
           checkoutUrl: data.checkoutUrl,
         });
         window.open(data.checkoutUrl, "_blank", "noopener,noreferrer");
@@ -68,7 +68,7 @@ export function BuyCreditsModal() {
           type: "info",
           text:
             data.message ??
-            "Paddle Sandbox mode active. Add your Paddle sandbox keys to .env.local to open the live sandbox checkout overlay.",
+            "Paddle checkout is not connected yet. Add your Paddle credentials in Vercel to enable checkout.",
         });
       }
     } catch (err) {
@@ -93,7 +93,9 @@ export function BuyCreditsModal() {
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-300">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-              Paddle Sandbox Mode
+              {process.env.NEXT_PUBLIC_PADDLE_ENVIRONMENT === "production"
+                ? "Secure Checkout by Paddle"
+                : "Paddle Checkout"}
             </div>
             <h2
               id="buy-credits-title"

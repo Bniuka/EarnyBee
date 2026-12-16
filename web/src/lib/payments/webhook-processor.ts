@@ -9,8 +9,8 @@ import {
 } from "@/lib/credits/service";
 import { roundToNumeric2 } from "@/lib/pricing";
 import {
-  assertPaddleSandboxMode,
   getCreditPackById,
+  getPaddleEnvironment,
   resolveCreditPackByPaddlePriceId,
   verifyPaddleWebhookSignature,
 } from "./paddle";
@@ -240,7 +240,7 @@ export async function processPaddleWebhookEvent(params: {
   nowSeconds?: number;
 }): Promise<WebhookProcessResult> {
   const env = params.env ?? process.env;
-  assertPaddleSandboxMode(env);
+  getPaddleEnvironment(env);
 
   // 1. Verify HMAC signature BEFORE parsing JSON
   const sigCheck = verifyPaddleWebhookSignature(

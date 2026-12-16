@@ -23,7 +23,7 @@ export default function PricingPage() {
       <div className="flex flex-col justify-between gap-4 border-b border-white/[0.08] pb-6 sm:flex-row sm:items-end">
         <div>
           <span className="inline-flex items-center gap-2 rounded-full border border-amber-400/30 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-300">
-            Paddle Sandbox Mode · Placeholder Pack Prices
+            Secure Checkout · Never-Expiring Credit Packs
           </span>
           <h1 className="mt-3 text-3xl font-bold tracking-tight text-white sm:text-4xl">
             Simple, pay-as-you-export credits

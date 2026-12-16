@@ -930,6 +930,15 @@ export function EarnyBeeLanding() {
               <Link href="/billing" className="hover:text-white">
                 Billing Ledger
               </Link>
+              <Link href="/terms" className="hover:text-white">
+                Terms
+              </Link>
+              <Link href="/privacy" className="hover:text-white">
+                Privacy
+              </Link>
+              <Link href="/refund-policy" className="hover:text-white">
+                Refund Policy
+              </Link>
             </div>
             <p className="font-mono text-[11px] text-zinc-500">
               © {new Date().getFullYear()} EarnyBee

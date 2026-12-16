@@ -2,7 +2,10 @@ import crypto from "node:crypto";
 import { CREDIT_PACKS, type CreditPack } from "@/lib/pricing";
 
 export const PADDLE_SANDBOX_API_BASE = "https://sandbox-api.paddle.com";
+export const PADDLE_PRODUCTION_API_BASE = "https://api.paddle.com";
 export const DEFAULT_WEBHOOK_TOLERANCE_SECONDS = 300; // 5 minutes
+
+export type PaddleEnvironment = "sandbox" | "production";
 
 export interface PaddleSignatureVerificationResult {
   valid: boolean;
@@ -11,8 +14,30 @@ export interface PaddleSignatureVerificationResult {
 }
 
 /**
- * Enforces SANDBOX-ONLY mode for Phase 6 payments.
- * Refuses to run if `PADDLE_ENVIRONMENT` is set to anything other than `sandbox`.
+ * Resolves the configured Paddle environment (`sandbox` or `production`).
+ * Defaults to `sandbox` when unset; throws if set to an unrecognized value.
+ */
+export function getPaddleEnvironment(
+  env: Record<string, string | undefined> = process.env
+): PaddleEnvironment {
+  const raw = (env.PADDLE_ENVIRONMENT ?? "sandbox").trim().toLowerCase();
+  if (raw === "" || raw === "sandbox") return "sandbox";
+  if (raw === "production" || raw === "live") return "production";
+  throw new Error(
+    `Invalid PADDLE_ENVIRONMENT="${raw}". Expected "sandbox" or "production".`
+  );
+}
+
+export function getPaddleApiBase(
+  env: Record<string, string | undefined> = process.env
+): string {
+  return getPaddleEnvironment(env) === "production"
+    ? PADDLE_PRODUCTION_API_BASE
+    : PADDLE_SANDBOX_API_BASE;
+}
+
+/**
+ * Validates that `PADDLE_ENVIRONMENT` is explicitly `"sandbox"`.
  */
 export function assertPaddleSandboxMode(
   env: Record<string, string | undefined> = process.env
@@ -155,7 +180,7 @@ export interface CreateSandboxCheckoutInput {
 }
 
 export interface CreateSandboxCheckoutResult {
-  environment: "sandbox";
+  environment: PaddleEnvironment;
   pack: CreditPack;
   priceId: string | null;
   transactionId: string | null;
@@ -166,20 +191,21 @@ export interface CreateSandboxCheckoutResult {
     pack_id: CreditPack["id"];
     credits: string;
   };
-  /** True when Paddle Sandbox API credentials are configured and a live sandbox txn was created. */
+  /** True when Paddle API credentials are configured and a transaction was created. */
   paddleApiConnected: boolean;
   message: string;
 }
 
 /**
- * Creates a Paddle Billing SANDBOX checkout transaction for a credit pack.
- * Always calls `sandbox-api.paddle.com` and embeds server-trusted `custom_data`.
+ * Creates a Paddle Billing checkout transaction (Sandbox or Production based on
+ * `PADDLE_ENVIRONMENT`) and embeds server-trusted `custom_data`.
  */
 export async function createPaddleSandboxCheckout(
   input: CreateSandboxCheckoutInput,
   env: Record<string, string | undefined> = process.env
 ): Promise<CreateSandboxCheckoutResult> {
-  assertPaddleSandboxMode(env);
+  const environment = getPaddleEnvironment(env);
+  const apiBase = getPaddleApiBase(env);
 
   const pack = getCreditPackById(input.packId);
   if (!pack) {
@@ -198,7 +224,6 @@ export async function createPaddleSandboxCheckout(
     credits: String(pack.credits),
   };
 
-  // If sandbox API key + price ID are configured (and not placeholder strings), create a real Sandbox transaction
   const isConfigured =
     Boolean(apiKey) &&
     Boolean(priceId) &&
@@ -207,7 +232,7 @@ export async function createPaddleSandboxCheckout(
 
   if (!isConfigured) {
     return {
-      environment: "sandbox",
+      environment,
       pack,
       priceId,
       transactionId: null,
@@ -216,11 +241,11 @@ export async function createPaddleSandboxCheckout(
       customData,
       paddleApiConnected: false,
       message:
-        "Paddle Sandbox credentials are not configured in .env.local yet. Add PADDLE_API_KEY, NEXT_PUBLIC_PADDLE_CLIENT_TOKEN, and PADDLE_PRICE_ID_* to launch live sandbox checkout.",
+        "Paddle credentials are not configured yet. Add PADDLE_API_KEY and PADDLE_PRICE_ID_* in your environment variables to open checkout.",
     };
   }
 
-  const res = await fetch(`${PADDLE_SANDBOX_API_BASE}/transactions`, {
+  const res = await fetch(`${apiBase}/transactions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${apiKey}`,
@@ -237,7 +262,7 @@ export async function createPaddleSandboxCheckout(
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     throw new Error(
-      `Paddle Sandbox API error (${res.status}): ${errText.slice(0, 240)}`
+      `Paddle API error (${res.status}): ${errText.slice(0, 240)}`
     );
   }
 
@@ -246,7 +271,7 @@ export async function createPaddleSandboxCheckout(
   };
 
   return {
-    environment: "sandbox",
+    environment,
     pack,
     priceId,
     transactionId: json.data?.id ?? null,
@@ -254,6 +279,9 @@ export async function createPaddleSandboxCheckout(
     clientTokenConfigured,
     customData,
     paddleApiConnected: true,
-    message: "Paddle Sandbox checkout transaction created.",
+    message:
+      environment === "production"
+        ? "Paddle checkout transaction created."
+        : "Paddle Sandbox checkout transaction created.",
   };
 }

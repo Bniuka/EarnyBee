@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
-  assertPaddleSandboxMode,
   createPaddleSandboxCheckout,
+  getPaddleEnvironment,
 } from "@/lib/payments/paddle";
 import { createRequestSupabaseClient } from "@/lib/supabase/server";
 
@@ -13,17 +13,17 @@ const checkoutSchema = z.object({
 
 /**
  * POST /api/payments/checkout
- * Creates a Paddle SANDBOX credit-pack checkout session for the authenticated user.
- * Never allows live/production charges while locked to SANDBOX mode.
+ * Creates a Paddle Billing credit-pack checkout session (Sandbox or Production
+ * based on `PADDLE_ENVIRONMENT`) for the authenticated user.
  */
 export async function POST(request: Request) {
   try {
-    assertPaddleSandboxMode();
+    getPaddleEnvironment();
   } catch (err) {
     return NextResponse.json(
       {
-        error: "SANDBOX_ONLY_VIOLATION",
-        message: err instanceof Error ? err.message : "Payments are sandbox-only.",
+        error: "INVALID_PADDLE_ENVIRONMENT",
+        message: err instanceof Error ? err.message : "Invalid Paddle environment.",
       },
       { status: 500 }
     );

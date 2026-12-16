@@ -5,7 +5,14 @@ import { AffiliateRefTracker } from "./AffiliateRefTracker";
 import { BuyCreditsModal } from "./BuyCreditsModal";
 import { StudioShell } from "./StudioShell";
 
-const STANDALONE_ROUTES = new Set(["/", "/auth", "/verify-email"]);
+const STANDALONE_ROUTES = new Set([
+  "/",
+  "/auth",
+  "/verify-email",
+  "/terms",
+  "/privacy",
+  "/refund-policy",
+]);
 
 /**
  * Renders full-bleed cinematic pages (Landing `/` and Auth `/auth`) without
