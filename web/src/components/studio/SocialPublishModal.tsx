@@ -17,6 +17,7 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
+import { downloadClipFile } from "@/lib/clips/download";
 import { getClipDownloadFilename } from "@/lib/clips/filename";
 import {
   PLATFORM_LABELS,
@@ -189,13 +190,7 @@ export function SocialPublishModal({
 
   const triggerDownload = () => {
     if (!clip.download_url) return;
-    const a = document.createElement("a");
-    a.href = clip.download_url;
-    a.download = downloadFilename;
-    a.rel = "noreferrer";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    void downloadClipFile(clip.download_url, downloadFilename);
   };
 
   const handleNativeMobileShare = async () => {

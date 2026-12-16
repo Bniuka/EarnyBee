@@ -28,6 +28,7 @@ import {
 import { type StudioClip } from "@/components/studio/ClipCard";
 import { EditorialMixPhraseEditor } from "@/components/studio/EditorialMixPhraseEditor";
 import { SocialPublishModal } from "@/components/studio/SocialPublishModal";
+import { downloadClipFile } from "@/lib/clips/download";
 import { getClipDownloadFilename } from "@/lib/clips/filename";
 import {
   REFRAME_LAYOUT_OPTIONS,
@@ -158,6 +159,7 @@ function VerticalClipShowpieceCard({
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [editMsg, setEditMsg] = useState<string | null>(null);
   const [captionStyle, setCaptionStyle] = useState<CaptionStylePreset>(
     initialCaption.style
@@ -196,6 +198,19 @@ function VerticalClipShowpieceCard({
     setHovered(false);
     if (videoRef.current) {
       videoRef.current.pause();
+    }
+  };
+
+  const handleDownload = async () => {
+    if (!clip.download_url || downloading) return;
+    setDownloading(true);
+    try {
+      await downloadClipFile(
+        clip.download_url,
+        getClipDownloadFilename(clip.hook_title)
+      );
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -439,14 +454,15 @@ function VerticalClipShowpieceCard({
         {/* Action Buttons: Download / Edit Captions / Copy */}
         <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/[0.07] pt-3">
           {clip.download_url ? (
-            <a
-              href={clip.download_url}
-              download={getClipDownloadFilename(clip.hook_title)}
-              className="inline-flex items-center justify-center gap-1 rounded-xl border border-white/12 bg-white/[0.06] py-2 text-[11px] font-semibold text-white transition hover:bg-white/15"
+            <button
+              type="button"
+              onClick={() => void handleDownload()}
+              disabled={downloading}
+              className="inline-flex items-center justify-center gap-1 rounded-xl border border-white/12 bg-white/[0.06] py-2 text-[11px] font-semibold text-white transition hover:bg-white/15 disabled:opacity-60"
             >
               <Download className="h-3.5 w-3.5" />
-              Save
-            </a>
+              {downloading ? "Saving..." : "Save"}
+            </button>
           ) : (
             <button
               type="button"

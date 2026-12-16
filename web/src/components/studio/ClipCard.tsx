@@ -10,6 +10,7 @@ import {
   parseLayoutMode,
   type ReframeLayoutMode,
 } from "@/lib/captions";
+import { downloadClipFile } from "@/lib/clips/download";
 import { getClipDownloadFilename } from "@/lib/clips/filename";
 import { type ClipStyle } from "@/lib/pricing";
 import type { SocialPlatform } from "@/lib/social/types";
@@ -190,6 +191,7 @@ export function ClipCard({
     null
   );
   const [savingEdit, setSavingEdit] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [captionStyle, setCaptionStyle] = useState<CaptionStylePreset>(
     initialCaption.style
@@ -217,6 +219,19 @@ export function ClipCard({
     clip.free_rerender_until &&
       new Date(clip.free_rerender_until).getTime() > Date.now()
   );
+
+  const handleDownload = async () => {
+    if (!clip.download_url || downloading) return;
+    setDownloading(true);
+    try {
+      await downloadClipFile(
+        clip.download_url,
+        getClipDownloadFilename(clip.hook_title)
+      );
+    } finally {
+      setDownloading(false);
+    }
+  };
 
   const handleSaveRerender = async () => {
     if (!onFreeRerender) return;
@@ -369,13 +384,14 @@ export function ClipCard({
                 </button>
               )}
             {clip.download_url && (
-              <a
-                href={clip.download_url}
-                download={getClipDownloadFilename(clip.hook_title)}
-                className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
+              <button
+                type="button"
+                onClick={() => void handleDownload()}
+                disabled={downloading}
+                className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20 disabled:opacity-60"
               >
-                Download MP4
-              </a>
+                {downloading ? "Downloading..." : "Download MP4"}
+              </button>
             )}
             {freeRerenderActive && onFreeRerender && (
               <button
