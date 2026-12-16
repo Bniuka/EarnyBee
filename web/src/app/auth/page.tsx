@@ -54,6 +54,18 @@ export default function AuthPage() {
     if (nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")) {
       setNextPath(nextParam);
     }
+
+    const emailParam = params.get("email")?.trim();
+    if (emailParam) {
+      setEmail(emailParam);
+    }
+
+    if (params.get("verified") === "1") {
+      setMode("signin");
+      setNotice(
+        "Email verified! Sign in now to access your 100 free monthly credits."
+      );
+    }
   }, []);
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
@@ -302,16 +314,11 @@ export default function AuthPage() {
           router.push(nextPath);
           router.refresh();
         } else if (data.verificationMethod === "otp_4") {
-          setVerifyEmail(data.email ?? email.trim().toLowerCase());
-          setOtpDigits(["", "", "", ""]);
-          setResendCooldown(
-            typeof data.cooldownSeconds === "number" ? data.cooldownSeconds : 45
+          const targetEmail = data.email ?? email.trim().toLowerCase();
+          router.push(
+            `/verify-email?email=${encodeURIComponent(targetEmail)}&sent=1&next=${encodeURIComponent(nextPath)}`
           );
-          setVerifyStep(true);
-          setNotice(
-            data.message ??
-              `We sent a 4-digit verification code to ${email.trim()}.`
-          );
+          return;
         } else {
           setNotice(
             data.message ??
@@ -795,7 +802,18 @@ export default function AuthPage() {
                   </MagneticButton>
                 </form>
 
-                <div className="mt-5 text-center">
+                <div className="mt-5 flex flex-col items-center gap-2 text-center">
+                  <Link
+                    href={
+                      email.trim()
+                        ? `/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}&next=${encodeURIComponent(nextPath)}`
+                        : `/verify-email?next=${encodeURIComponent(nextPath)}`
+                    }
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-violet-300 underline-offset-4 transition hover:text-violet-200 hover:underline"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Have a 4-digit code or need to verify email? →
+                  </Link>
                   <Link
                     href="/dashboard"
                     className="text-xs font-medium text-zinc-400 underline-offset-4 transition hover:text-cyan-300 hover:underline"

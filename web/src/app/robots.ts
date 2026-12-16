@@ -16,6 +16,7 @@ export default function robots(): MetadataRoute.Robots {
           "/new",
           "/social",
           "/auth",
+          "/verify-email",
           "/login",
           "/signup",
         ],
