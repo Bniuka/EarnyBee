@@ -1095,3 +1095,21 @@ def process_job(
         )
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+        # If the user deleted this project, also delete its cached YouTube source immediately
+        try:
+            if (
+                use_youtube_download
+                and cached_yt_source.exists()
+                and repo.is_project_or_job_cancelled(job_id, project_id)
+            ):
+                cached_yt_source.unlink(missing_ok=True)
+        except Exception:
+            pass
+        # Prune stale cached YouTube sources (> 6 hours old) so worker disk never fills up
+        try:
+            cutoff_ts = datetime.now(timezone.utc).timestamp() - (6 * 3600)
+            for cached_file in cache_dir.glob("*"):
+                if cached_file.is_file() and cached_file.stat().st_mtime < cutoff_ts:
+                    cached_file.unlink(missing_ok=True)
+        except Exception:
+            pass

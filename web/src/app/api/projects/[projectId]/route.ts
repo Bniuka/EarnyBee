@@ -215,6 +215,28 @@ export async function DELETE(
     // Non-fatal: row deletion cascade below will also remove jobs
   }
 
+  // 1b. Refund any still-open reserved credits if the user deleted a project mid-export
+  try {
+    const { data: openReservations } = await adminSupabase
+      .from("credit_reservations")
+      .select("id")
+      .eq("project_id", projectId)
+      .eq("user_id", user.id)
+      .eq("status", "reserved");
+
+    for (const resv of openReservations ?? []) {
+      await adminSupabase.rpc("refund_credits", {
+        p_reservation_id: resv.id,
+        p_idempotency_key: `project_delete_refund:${projectId}:${resv.id}`,
+        p_amount: null,
+        p_clip_id: null,
+        p_note: "Automatic refund: project deleted before export completed",
+      });
+    }
+  } catch {
+    // Non-fatal: continue deleting storage and project
+  }
+
   // 2. Collect ALL storage paths from project + clips (both R2 and legacy Supabase)
   const { data: clips } = await adminSupabase
     .from("clips")
