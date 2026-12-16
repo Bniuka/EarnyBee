@@ -449,16 +449,47 @@ def process_job(
                         enable_audio_fx=False,
                     )
 
+                    if repo.is_project_or_job_cancelled(job_id, project_id):
+                        logger.info(
+                            "Job %s: project %s deleted during preview loop; aborting cleanly.",
+                            job_id,
+                            project_id,
+                        )
+                        return JobProcessSummary(
+                            job_id,
+                            project_id,
+                            "cancelled",
+                            clips_rendered=rendered_previews,
+                            detail="Project deleted by user",
+                        )
+
                     remote_preview = f"{user_id}/{project_id}/previews/{clip_id}.mp4"
                     remote_thumb = f"{user_id}/{project_id}/previews/{clip_id}.jpg"
-                    repo.upload_clip_artifact(local_mp4, remote_preview, "video/mp4")
-                    repo.upload_clip_artifact(local_jpg, remote_thumb, "image/jpeg")
+                    stored_preview = repo.upload_clip_artifact(local_mp4, remote_preview, "video/mp4")
+                    stored_thumb = repo.upload_clip_artifact(local_jpg, remote_thumb, "image/jpeg")
+
+                    # Guard against project deletion occurring mid-upload so zero orphans remain
+                    if repo.is_project_or_job_cancelled(job_id, project_id):
+                        repo.delete_clip_artifact(stored_preview)
+                        repo.delete_clip_artifact(stored_thumb)
+                        logger.info(
+                            "Job %s: project %s deleted mid-preview-upload; cleaned up uploaded files.",
+                            job_id,
+                            project_id,
+                        )
+                        return JobProcessSummary(
+                            job_id,
+                            project_id,
+                            "cancelled",
+                            clips_rendered=rendered_previews,
+                            detail="Project deleted by user",
+                        )
 
                     repo.update_clip(
                         clip_id,
                         preview_status="done",
-                        preview_storage_path=remote_preview,
-                        thumbnail_path=remote_thumb,
+                        preview_storage_path=stored_preview,
+                        thumbnail_path=stored_thumb,
                     )
                     rendered_previews += 1
                 except Exception as prev_exc:
@@ -695,9 +726,30 @@ def process_job(
         ) -> None:
             nonlocal rendered_count, completed_counter
             try:
+                if repo.is_project_or_job_cancelled(job_id, project_id):
+                    logger.info(
+                        "Job %s: project %s deleted before uploading clip %s; skipping upload.",
+                        job_id,
+                        project_id,
+                        clip_id,
+                    )
+                    return
+
                 # Independent HTTP/1.1 httpx uploads run concurrently WITHOUT holding repo_lock
-                repo.upload_clip_artifact(local_mp4, remote_mp4, "video/mp4")
-                repo.upload_clip_artifact(local_jpg, remote_jpg, "image/jpeg")
+                stored_mp4 = repo.upload_clip_artifact(local_mp4, remote_mp4, "video/mp4")
+                stored_jpg = repo.upload_clip_artifact(local_jpg, remote_jpg, "image/jpeg")
+
+                # If project was deleted during upload, remove newly uploaded objects immediately
+                if repo.is_project_or_job_cancelled(job_id, project_id):
+                    repo.delete_clip_artifact(stored_mp4)
+                    repo.delete_clip_artifact(stored_jpg)
+                    logger.info(
+                        "Job %s: project %s deleted mid-upload for clip %s; removed orphaned files.",
+                        job_id,
+                        project_id,
+                        clip_id,
+                    )
+                    return
 
                 with repo_lock:
                     now_utc = datetime.now(timezone.utc)
@@ -721,8 +773,8 @@ def process_job(
                     repo.update_clip(
                         clip_id,
                         status="done",
-                        storage_path=remote_mp4,
-                        thumbnail_path=remote_jpg,
+                        storage_path=stored_mp4,
+                        thumbnail_path=stored_jpg,
                         credit_status=next_credit_status if is_phase6_export else None,
                         exported_at=now_utc.isoformat() if is_phase6_export else None,
                         free_rerender_until=free_until_iso if is_phase6_export else None,
@@ -746,6 +798,14 @@ def process_job(
         def _render_single_export_clip(idx: int, clip: Dict[str, Any]) -> None:
             nonlocal rendered_count, completed_counter
             clip_id = str(clip["id"])
+            if repo.is_project_or_job_cancelled(job_id, project_id):
+                logger.info(
+                    "Job %s: project %s deleted; skipping render for clip %s.",
+                    job_id,
+                    project_id,
+                    clip_id,
+                )
+                return
             if clip.get("status") == "done" and clip.get("storage_path"):
                 with progress_lock:
                     rendered_count += 1

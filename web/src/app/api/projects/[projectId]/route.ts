@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
 import { getClipDownloadFilename } from "@/lib/clips/filename";
+import { signClipMediaUrl } from "@/lib/storage/media-url";
+import {
+  deleteProjectFilesFromR2,
+  isR2StoragePath,
+} from "@/lib/storage/r2";
 import {
   createRequestSupabaseClient,
   createServiceRoleSupabaseClient,
@@ -91,30 +96,18 @@ export async function GET(
 
   const enrichedClips = await Promise.all(
     (clips ?? []).map(async (clip) => {
-      let previewUrl: string | null = null;
-      let downloadUrl: string | null = null;
-      let thumbnailUrl: string | null = null;
-
-      if (clip.preview_storage_path) {
-        const { data } = await supabase.storage
-          .from("clips")
-          .createSignedUrl(clip.preview_storage_path, 3600);
-        previewUrl = data?.signedUrl ?? null;
-      }
-      if (clip.storage_path) {
-        const { data } = await supabase.storage
-          .from("clips")
-          .createSignedUrl(clip.storage_path, 3600, {
-            download: getClipDownloadFilename(clip.hook_title),
-          });
-        downloadUrl = data?.signedUrl ?? null;
-      }
-      if (clip.thumbnail_path) {
-        const { data } = await supabase.storage
-          .from("clips")
-          .createSignedUrl(clip.thumbnail_path, 3600);
-        thumbnailUrl = data?.signedUrl ?? null;
-      }
+      const [previewUrl, downloadUrl, thumbnailUrl] = await Promise.all([
+        signClipMediaUrl(supabase, clip.preview_storage_path, {
+          expiresInSeconds: 3600,
+        }),
+        signClipMediaUrl(supabase, clip.storage_path, {
+          expiresInSeconds: 3600,
+          downloadFilename: getClipDownloadFilename(clip.hook_title),
+        }),
+        signClipMediaUrl(supabase, clip.thumbnail_path, {
+          expiresInSeconds: 3600,
+        }),
+      ]);
 
       return {
         ...clip,
@@ -199,21 +192,62 @@ export async function DELETE(
     );
   }
 
-  // Collect all Storage paths from clips + directory listings
+  // 1. Immediately mark any in-flight worker jobs as cancelled so active rendering aborts ASAP
+  try {
+    await adminSupabase
+      .from("jobs")
+      .update({
+        status: "failed",
+        error_message: "Project deleted by user",
+      })
+      .eq("project_id", projectId)
+      .eq("user_id", user.id)
+      .in("status", [
+        "queued",
+        "fetching",
+        "transcribing",
+        "analyzing",
+        "rendering_previews",
+        "exporting",
+        "rendering",
+      ]);
+  } catch {
+    // Non-fatal: row deletion cascade below will also remove jobs
+  }
+
+  // 2. Collect ALL storage paths from project + clips (both R2 and legacy Supabase)
   const { data: clips } = await adminSupabase
     .from("clips")
     .select("storage_path, preview_storage_path, thumbnail_path")
     .eq("project_id", projectId)
     .eq("user_id", user.id);
 
-  const clipBucketPaths = new Set<string>();
-  for (const c of clips ?? []) {
-    if (c.storage_path) clipBucketPaths.add(String(c.storage_path));
-    if (c.preview_storage_path) clipBucketPaths.add(String(c.preview_storage_path));
-    if (c.thumbnail_path) clipBucketPaths.add(String(c.thumbnail_path));
+  const supabaseClipBucketPaths = new Set<string>();
+  const supabaseSourceBucketPaths = new Set<string>();
+  const r2ExtraPaths: string[] = [];
+
+  if (project.storage_path) {
+    const srcPath = String(project.storage_path);
+    if (isR2StoragePath(srcPath)) {
+      r2ExtraPaths.push(srcPath);
+    } else {
+      supabaseSourceBucketPaths.add(srcPath);
+    }
   }
 
-  // Also list project folders inside `clips` bucket to catch any leftover files
+  for (const c of clips ?? []) {
+    for (const raw of [c.storage_path, c.preview_storage_path, c.thumbnail_path]) {
+      if (!raw) continue;
+      const p = String(raw);
+      if (isR2StoragePath(p)) {
+        r2ExtraPaths.push(p);
+      } else {
+        supabaseClipBucketPaths.add(p);
+      }
+    }
+  }
+
+  // Also list legacy Supabase Storage folders to catch any orphaned files
   const folderPrefix = `${user.id}/${projectId}`;
   for (const prefix of [folderPrefix, `${folderPrefix}/previews`]) {
     try {
@@ -222,7 +256,7 @@ export async function DELETE(
         .list(prefix, { limit: 500 });
       for (const item of listed ?? []) {
         if (item.name && item.id) {
-          clipBucketPaths.add(`${prefix}/${item.name}`);
+          supabaseClipBucketPaths.add(`${prefix}/${item.name}`);
         }
       }
     } catch {
@@ -230,11 +264,35 @@ export async function DELETE(
     }
   }
 
+  try {
+    const { data: listedSources } = await adminSupabase.storage
+      .from("sources")
+      .list(folderPrefix, { limit: 200 });
+    for (const item of listedSources ?? []) {
+      if (item.name && item.id) {
+        supabaseSourceBucketPaths.add(`${folderPrefix}/${item.name}`);
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
   let storageFilesRemoved = 0;
 
-  if (clipBucketPaths.size > 0) {
-    const paths = Array.from(clipBucketPaths);
-    // Remove in batches of 100
+  // 3. Delete ALL project files from Cloudflare R2 (recursive prefix sweep + explicit keys)
+  try {
+    storageFilesRemoved += await deleteProjectFilesFromR2({
+      userId: user.id,
+      projectId,
+      extraPaths: r2ExtraPaths,
+    });
+  } catch {
+    // Non-fatal: still remove Supabase storage & DB rows
+  }
+
+  // 4. Delete ALL legacy project files from Supabase Storage (`clips` + `sources`)
+  if (supabaseClipBucketPaths.size > 0) {
+    const paths = Array.from(supabaseClipBucketPaths);
     for (let i = 0; i < paths.length; i += 100) {
       const batch = paths.slice(i, i + 100);
       const { data: removed } = await adminSupabase.storage
@@ -244,14 +302,18 @@ export async function DELETE(
     }
   }
 
-  if (project.storage_path) {
-    const { data: removedSrc } = await adminSupabase.storage
-      .from("sources")
-      .remove([String(project.storage_path)]);
-    storageFilesRemoved += removedSrc?.length ?? 1;
+  if (supabaseSourceBucketPaths.size > 0) {
+    const srcPaths = Array.from(supabaseSourceBucketPaths);
+    for (let i = 0; i < srcPaths.length; i += 100) {
+      const batch = srcPaths.slice(i, i + 100);
+      const { data: removedSrc } = await adminSupabase.storage
+        .from("sources")
+        .remove(batch);
+      storageFilesRemoved += removedSrc?.length ?? batch.length;
+    }
   }
 
-  // Delete project row (ON DELETE CASCADE clears jobs, clips, transcripts)
+  // 5. Delete project row (ON DELETE CASCADE clears jobs, clips, transcripts, social drafts)
   const { error: deleteErr } = await adminSupabase
     .from("projects")
     .delete()

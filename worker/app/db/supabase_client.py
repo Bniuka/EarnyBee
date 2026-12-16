@@ -10,6 +10,7 @@ import httpx
 from supabase import Client, create_client
 
 from app.config import Settings
+from app.storage.r2_storage import R2StorageClient, is_r2_storage_path
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,17 @@ class WorkerRepository:
         self.client: Client = create_client(
             settings.supabase_url.strip(),
             settings.supabase_service_role_key.strip(),
+        )
+        self.r2: Optional[R2StorageClient] = (
+            R2StorageClient(
+                account_id=settings.r2_account_id,
+                access_key_id=settings.r2_access_key_id,
+                secret_access_key=settings.r2_secret_access_key,
+                bucket_name=settings.r2_bucket_name,
+                endpoint=settings.r2_endpoint or None,
+            )
+            if settings.is_r2_configured
+            else None
         )
 
     # ------------------------------------------------------------------
@@ -271,27 +283,93 @@ class WorkerRepository:
         )
         return minutes_used
 
+    def is_project_or_job_cancelled(self, job_id: str, project_id: str) -> bool:
+        """
+        Returns True if the user deleted the project (row vanished) or cancelled
+        the job while the worker is mid-render so we abort immediately and avoid
+        uploading orphaned files into R2 or Supabase Storage.
+        """
+        try:
+            proj_res = (
+                self.client.table("projects")
+                .select("id")
+                .eq("id", project_id)
+                .limit(1)
+                .execute()
+            )
+            if not (proj_res.data or []):
+                return True
+            job_res = (
+                self.client.table("jobs")
+                .select("id, status, error_message")
+                .eq("id", job_id)
+                .limit(1)
+                .execute()
+            )
+            rows = job_res.data or []
+            if not rows:
+                return True
+            row = rows[0]
+            if row.get("status") == "failed" and "deleted by user" in str(
+                row.get("error_message") or ""
+            ).lower():
+                return True
+            return False
+        except Exception:
+            return False
+
     # ------------------------------------------------------------------
-    # Storage (Private per-user buckets: "sources" and "clips")
+    # Storage (Cloudflare R2 $0 egress primary; Supabase Storage fallback)
     # ------------------------------------------------------------------
     def download_source_video(self, storage_path: str, destination: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
+        if is_r2_storage_path(storage_path):
+            if not self.r2:
+                raise RuntimeError(
+                    "Project source is stored in Cloudflare R2, but R2 credentials are not set in worker/.env."
+                )
+            return self.r2.download_file(storage_path, destination)
+
         raw_bytes = self.client.storage.from_(self.settings.sources_bucket).download(
             storage_path
         )
         destination.write_bytes(raw_bytes)
         return destination
 
+    def delete_clip_artifact(self, storage_path: Optional[str]) -> None:
+        """Best-effort cleanup for a single artifact (used when a project is deleted mid-upload)."""
+        if not storage_path:
+            return
+        try:
+            if is_r2_storage_path(storage_path):
+                if self.r2:
+                    self.r2.delete_object(storage_path)
+            else:
+                self.client.storage.from_(self.settings.clips_bucket).remove(
+                    [storage_path.lstrip("/")]
+                )
+        except Exception as exc:
+            logger.warning("Cleanup delete failed for %s (%s)", storage_path, exc)
+
     def upload_clip_artifact(
         self, local_path: Path, storage_path: str, content_type: str
     ) -> str:
         """
-        Uploads a clip MP4/JPEG to Supabase Storage over HTTP/1.1 with generous
-        write timeouts (180s) and 3 retries to prevent `httpx.WriteTimeout` on
-        larger video files over slower home uplinks.
+        Uploads a clip MP4/JPEG:
+          - Primary: Cloudflare R2 (`r2:clips/{storage_path}`) — $0 egress!
+          - Fallback: Supabase Storage (`clips` bucket) when R2 is not configured.
+        Returns the final storage path to persist in Postgres.
         """
-        data = local_path.read_bytes()
         clean_path = storage_path.lstrip("/")
+        if self.r2 is not None:
+            r2_key = (
+                clean_path
+                if clean_path.startswith("clips/")
+                else f"clips/{clean_path}"
+            )
+            return self.r2.upload_file(local_path, r2_key, content_type)
+
+        data = local_path.read_bytes()
         url = (
             f"{self.settings.supabase_url.rstrip('/')}"
             f"/storage/v1/object/{self.settings.clips_bucket}/{clean_path}"

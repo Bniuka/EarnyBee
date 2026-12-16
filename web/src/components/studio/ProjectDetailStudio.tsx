@@ -276,6 +276,7 @@ function VerticalClipShowpieceCard({
             ref={videoRef}
             src={videoSrc}
             poster={clip.signed_thumbnail_url ?? undefined}
+            preload="none"
             muted
             loop
             playsInline

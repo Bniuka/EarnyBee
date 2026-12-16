@@ -44,6 +44,9 @@ export interface StudioClip {
   resolution?: string | null;
   status: string;
   preview_status?: string | null;
+  storage_path?: string | null;
+  preview_storage_path?: string | null;
+  thumbnail_path?: string | null;
   preview_url?: string | null;
   download_url?: string | null;
   signed_thumbnail_url?: string | null;
@@ -300,6 +303,7 @@ export function ClipCard({
             <video
               src={clip.download_url}
               poster={clip.signed_thumbnail_url ?? undefined}
+              preload="none"
               controls
               className="aspect-[16/9] w-full bg-black object-contain"
             />
@@ -308,6 +312,7 @@ export function ClipCard({
               <video
                 src={clip.preview_url}
                 poster={clip.signed_thumbnail_url ?? undefined}
+                preload="none"
                 controls
                 className="aspect-[16/9] w-full bg-black object-contain"
               />

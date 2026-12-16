@@ -183,8 +183,11 @@ export async function POST(request: Request) {
   // CASE 1: NORMAL DIRECT VIDEO UPLOAD (<= 10 minutes max)
   // ==========================================================================
   if (body.source_type === "upload") {
-    // Enforce that storage_path lives inside the authenticated user's private folder
-    if (!body.storage_path.startsWith(`${user.id}/`)) {
+    // Enforce that storage_path lives inside the authenticated user's private folder (R2 or Supabase)
+    const isValidUserPath =
+      body.storage_path.startsWith(`${user.id}/`) ||
+      body.storage_path.startsWith(`r2:sources/${user.id}/`);
+    if (!isValidUserPath || body.storage_path.includes("..")) {
       return NextResponse.json(
         {
           error: "INVALID_STORAGE_PATH",

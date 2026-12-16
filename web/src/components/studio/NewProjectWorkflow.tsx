@@ -455,11 +455,11 @@ export function NewProjectWorkflow() {
         }
 
         const ext = extensionForVideoMime(mimeType);
-        const storagePath = `${user.id}/${crypto.randomUUID()}${ext}`;
+        const requestedStoragePath = `${user.id}/${crypto.randomUUID()}${ext}`;
         setInfoBanner("Uploading video to storage... 0%");
-        await uploadVideoToSupabaseSources({
+        const finalStoragePath = await uploadVideoToSupabaseSources({
           supabase,
-          storagePath,
+          storagePath: requestedStoragePath,
           file: uploadedFile,
           contentType: mimeType,
           onProgress: (pct) => {
@@ -473,7 +473,7 @@ export function NewProjectWorkflow() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             source_type: "upload",
-            storage_path: storagePath,
+            storage_path: finalStoragePath,
             title: uploadedFile.name.slice(0, 200) || "Uploaded Video",
             mime_type: mimeType,
             duration_seconds: Math.max(1, Math.round(durSec || 60)),
@@ -640,12 +640,41 @@ export function NewProjectWorkflow() {
         setJobProgress(Number(data.job.progress ?? 0));
       }
       if (Array.isArray(data.clips)) {
-        setClips(data.clips);
+        // Keep stable signed media URLs across polls so <video> elements never
+        // re-download unchanged clips every few seconds
+        setClips((prev) => {
+          const prevById = new Map(prev.map((c) => [c.id, c]));
+          return data.clips!.map((next) => {
+            const old = prevById.get(next.id);
+            if (!old) return next;
+            return {
+              ...next,
+              preview_url:
+                old.preview_storage_path &&
+                old.preview_storage_path === next.preview_storage_path &&
+                old.preview_url
+                  ? old.preview_url
+                  : next.preview_url,
+              download_url:
+                old.storage_path &&
+                old.storage_path === next.storage_path &&
+                old.download_url
+                  ? old.download_url
+                  : next.download_url,
+              signed_thumbnail_url:
+                old.thumbnail_path &&
+                old.thumbnail_path === next.thumbnail_path &&
+                old.signed_thumbnail_url
+                  ? old.signed_thumbnail_url
+                  : next.signed_thumbnail_url,
+            };
+          });
+        });
         if (selectedClipIds.length === 0 && data.clips.length > 0) {
           setSelectedClipIds(data.clips.map((c: StudioClip) => c.id));
         }
       }
-      if (Array.isArray(data.transcriptSegments)) {
+      if (Array.isArray(data.transcriptSegments) && data.transcriptSegments.length > 0) {
         setTranscriptSegments(data.transcriptSegments);
       }
       if (data.shortfallMessage !== undefined) {
@@ -678,7 +707,7 @@ export function NewProjectWorkflow() {
     if (!shouldPoll) return;
     const timer = setInterval(() => {
       void pollJob();
-    }, 3500);
+    }, 5000);
     return () => clearInterval(timer);
   }, [activeJobId, phase, jobStatus, pollJob]);
 

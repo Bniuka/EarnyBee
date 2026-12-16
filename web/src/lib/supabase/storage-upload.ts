@@ -125,10 +125,56 @@ async function uploadViaTusResumable(params: {
   }
 }
 
+function uploadFileToPresignedUrl(params: {
+  uploadUrl: string;
+  file: File;
+  contentType: string;
+  onProgress?: (percent: number) => void;
+}): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", params.uploadUrl, true);
+    xhr.setRequestHeader("Content-Type", params.contentType);
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0) {
+        params.onProgress?.(
+          Math.min(100, Math.round((evt.loaded / evt.total) * 100))
+        );
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        params.onProgress?.(100);
+        resolve();
+      } else {
+        reject(
+          new Error(
+            `Cloudflare R2 upload failed (HTTP ${xhr.status}). Ensure CORS allows PUT from ${window.location.origin}.`
+          )
+        );
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(
+        new Error(
+          `Network/CORS error while uploading video to Cloudflare R2. Ensure your R2 bucket CORS policy allows PUT from ${window.location.origin}.`
+        )
+      );
+    };
+
+    xhr.send(params.file);
+  });
+}
+
 /**
- * Uploads a local PC video file directly from the browser into Supabase Storage (`sources` bucket),
- * bypassing Next.js / Vercel request body limits.
- * Uses Supabase's TUS resumable upload (6 MB chunks) for files > 6 MB and standard upload for smaller files.
+ * Uploads a local PC video file directly from the browser:
+ *  - Primary: Cloudflare R2 presigned PUT ($0 egress, no Supabase 5GB limit)
+ *  - Fallback: Supabase Storage (`sources` bucket, TUS resumable for > 6 MB)
+ * Returns the final `storagePath` to store on `projects.storage_path`
+ * (`r2:sources/...` for R2, or `{userId}/...` for Supabase).
  */
 export async function uploadVideoToSupabaseSources(params: {
   supabase: SupabaseClient;
@@ -136,8 +182,42 @@ export async function uploadVideoToSupabaseSources(params: {
   file: File;
   contentType: string;
   onProgress?: (percent: number) => void;
-}): Promise<void> {
+}): Promise<string> {
   const { supabase, storagePath, file, contentType, onProgress } = params;
+
+  // Prefer Cloudflare R2 direct presigned PUT when configured on the server
+  try {
+    const initRes = await fetch("/api/projects/upload-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ storagePath, contentType }),
+    });
+    if (initRes.ok) {
+      const initData = (await initRes.json()) as {
+        provider?: string;
+        storagePath?: string;
+        uploadUrl?: string | null;
+      };
+      if (initData.provider === "r2" && initData.uploadUrl && initData.storagePath) {
+        onProgress?.(1);
+        await uploadFileToPresignedUrl({
+          uploadUrl: initData.uploadUrl,
+          file,
+          contentType,
+          onProgress,
+        });
+        return initData.storagePath;
+      }
+    }
+  } catch (r2Err) {
+    // If R2 presigned upload itself failed (e.g. CORS misconfigured), surface the real error
+    if (
+      r2Err instanceof Error &&
+      /Cloudflare R2/i.test(r2Err.message)
+    ) {
+      throw r2Err;
+    }
+  }
 
   if (file.size <= TUS_CHUNK_SIZE_BYTES) {
     onProgress?.(10);
@@ -157,7 +237,7 @@ export async function uploadVideoToSupabaseSources(params: {
       throw new Error(msg);
     }
     onProgress?.(100);
-    return;
+    return storagePath;
   }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
@@ -177,7 +257,7 @@ export async function uploadVideoToSupabaseSources(params: {
       contentType,
       onProgress,
     });
-    return;
+    return storagePath;
   }
 
   // Fallback if session token wasn't directly readable
@@ -191,4 +271,5 @@ export async function uploadVideoToSupabaseSources(params: {
     throw new Error(error.message || "Failed to upload video file to storage.");
   }
   onProgress?.(100);
+  return storagePath;
 }

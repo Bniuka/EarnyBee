@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isR2Configured, uploadBufferToR2 } from "@/lib/storage/r2";
 
 export const ALLOWED_VIDEO_MIME_TYPES = [
   "video/mp4",
@@ -175,6 +176,14 @@ export async function copyGoogleDriveVideoToSourcesBucket(
   const ext = extensionForVideoMime(params.mimeType);
   const storagePath = `${params.userId}/${params.projectId}/source${ext}`;
   const buffer = Buffer.from(await driveRes.arrayBuffer());
+
+  if (isR2Configured()) {
+    return uploadBufferToR2({
+      objectKey: `sources/${storagePath}`,
+      body: buffer,
+      contentType: params.mimeType,
+    });
+  }
 
   const { error: uploadError } = await supabase.storage
     .from("sources")

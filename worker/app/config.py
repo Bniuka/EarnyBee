@@ -48,13 +48,31 @@ class Settings(BaseSettings):
     preview_preset: str = "ultrafast"
     preview_crf: int = 28
 
-    # Storage buckets
+    # Storage buckets (Supabase fallback)
     sources_bucket: str = "sources"
     clips_bucket: str = "clips"
+
+    # Cloudflare R2 Object Storage ($0 egress for source videos, clips, previews & thumbnails)
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket_name: str = ""
+    r2_endpoint: str = ""
 
     @property
     def is_supabase_configured(self) -> bool:
         return bool(self.supabase_url.strip() and self.supabase_service_role_key.strip())
+
+    @property
+    def is_r2_configured(self) -> bool:
+        return bool(
+            self.r2_account_id.strip()
+            and self.r2_access_key_id.strip()
+            and self.r2_secret_access_key.strip()
+            and self.r2_bucket_name.strip()
+            and not self.r2_account_id.strip().startswith("your_")
+            and not self.r2_access_key_id.strip().startswith("your_")
+        )
 
     def resolve_temp_dir(self) -> Path:
         if self.temp_work_dir:

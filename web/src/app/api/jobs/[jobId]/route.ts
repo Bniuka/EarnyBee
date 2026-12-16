@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getClipDownloadFilename } from "@/lib/clips/filename";
+import { signClipMediaUrl } from "@/lib/storage/media-url";
 import { createRequestSupabaseClient } from "@/lib/supabase/server";
 
 const UUID_REGEX =
@@ -62,7 +63,15 @@ export async function GET(
     );
   }
 
-  const [{ data: project }, { data: clips }, { data: latestTranscript }] =
+  // Only fetch heavy transcript JSON when explicitly requested or when job reached
+  // interactive selection/completion (avoids burning MBs of Supabase DB egress on 3.5s polls)
+  const url = new URL(request.url);
+  const includeTranscript =
+    url.searchParams.get("includeTranscript") === "1" ||
+    job.status === "awaiting_selection" ||
+    job.status === "done";
+
+  const [{ data: project }, { data: clips }, transcriptRes] =
     await Promise.all([
       supabase
         .from("projects")
@@ -76,44 +85,35 @@ export async function GET(
         .eq("job_id", jobId)
         .eq("user_id", user.id)
         .order("score", { ascending: false }),
-      supabase
-        .from("transcripts")
-        .select("segments")
-        .eq("project_id", job.project_id)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle(),
+      includeTranscript
+        ? supabase
+            .from("transcripts")
+            .select("segments")
+            .eq("project_id", job.project_id)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
     ]);
 
+  const latestTranscript = transcriptRes.data;
   const clipList = clips ?? [];
 
-  // Attach short-lived signed URLs for preview & exported videos/thumbnails
+  // Attach short-lived signed URLs for preview & exported videos/thumbnails (R2 $0 egress or legacy Supabase)
   const enrichedClips = await Promise.all(
     clipList.map(async (clip) => {
-      let previewUrl: string | null = null;
-      let downloadUrl: string | null = null;
-      let thumbnailUrl: string | null = null;
-
-      if (clip.preview_storage_path) {
-        const { data } = await supabase.storage
-          .from("clips")
-          .createSignedUrl(clip.preview_storage_path, 3600);
-        previewUrl = data?.signedUrl ?? null;
-      }
-      if (clip.storage_path) {
-        const { data } = await supabase.storage
-          .from("clips")
-          .createSignedUrl(clip.storage_path, 3600, {
-            download: getClipDownloadFilename(clip.hook_title),
-          });
-        downloadUrl = data?.signedUrl ?? null;
-      }
-      if (clip.thumbnail_path) {
-        const { data } = await supabase.storage
-          .from("clips")
-          .createSignedUrl(clip.thumbnail_path, 3600);
-        thumbnailUrl = data?.signedUrl ?? null;
-      }
+      const [previewUrl, downloadUrl, thumbnailUrl] = await Promise.all([
+        signClipMediaUrl(supabase, clip.preview_storage_path, {
+          expiresInSeconds: 3600,
+        }),
+        signClipMediaUrl(supabase, clip.storage_path, {
+          expiresInSeconds: 3600,
+          downloadFilename: getClipDownloadFilename(clip.hook_title),
+        }),
+        signClipMediaUrl(supabase, clip.thumbnail_path, {
+          expiresInSeconds: 3600,
+        }),
+      ]);
 
       return {
         ...clip,
