@@ -78,8 +78,14 @@ def _ensure_ytdlp_ffmpeg_location(settings: Settings) -> str:
     return shim_str
 
 
-def _build_format_selector(max_height: int) -> str:
+def _build_format_selector(max_height: int, video_only: bool = False) -> str:
     h = max(360, int(max_height))
+    if video_only:
+        return (
+            f"bestvideo[height<={h}][ext=mp4]/"
+            f"bestvideo[height<={h}]/"
+            f"best[height<={h}][ext=mp4]/best[height<={h}]/best"
+        )
     return (
         f"bestvideo[height<={h}][ext=mp4]+bestaudio[ext=m4a]/"
         f"bestvideo[height<={h}]+bestaudio/"
@@ -112,10 +118,13 @@ def download_youtube_video(
     settings: Settings,
     max_height: int = 720,
     progress_callback: Optional[Callable[[float], None]] = None,
+    video_only: bool = False,
 ) -> Path:
     """
     Download a YouTube video stream to `dest_path` (MP4, capped at `max_height`)
     using yt-dlp with 8 concurrent fragment downloads + resolved FFmpeg binary.
+    When `video_only=True` (used for music-only Viral Montages), skips downloading
+    and remuxing audio tracks for significantly faster fetches.
     """
     try:
         import yt_dlp
@@ -144,14 +153,14 @@ def download_youtube_video(
                     progress_callback(pct)
 
     ydl_opts: Dict[str, Any] = {
-        "format": _build_format_selector(max_height),
+        "format": _build_format_selector(max_height, video_only=video_only),
         "merge_output_format": "mp4",
         "outtmpl": outtmpl,
         "noplaylist": True,
         "quiet": True,
         "no_warnings": False,
-        "socket_timeout": 30,
-        "retries": 3,
+        "socket_timeout": 25,
+        "retries": 2,
         "concurrent_fragment_downloads": 8,
         "http_chunk_size": 10 * 1024 * 1024,
         "js_runtimes": {"deno": {}, "node": {}},
