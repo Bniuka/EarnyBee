@@ -128,6 +128,10 @@ class SourceVideoInput:
     width: int = 0
     height: int = 0
     fps: float = 30.0
+    stream_url: Optional[str] = None
+    audio_stream_url: Optional[str] = None
+    user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    storyboard: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -430,7 +434,186 @@ def extract_candidate_shots(
     per_video_budget = max(16, int(math.ceil(max_candidates * 1.35 / max(1, len(sources)))))
     per_video_budget = min(48, per_video_budget)
 
+    def _scan_from_storyboard(src: SourceVideoInput) -> List[CandidateShot]:
+        """
+        Ultra-fast zero-download YouTube scanner (~1-2s for a 42-minute video!):
+        Fetches evenly spaced YouTube storyboard sprite JPEGs (~43 KB each),
+        slices individual 320x180 keyframes with exact timestamps, filters out
+        intros/end-screens & duplicate frames, and refines face focus centers.
+        """
+        sb = src.storyboard
+        if not sb or not isinstance(sb.get("fragments"), list) or not sb["fragments"]:
+            return []
+
+        fragments = sb["fragments"]
+        rows = max(1, int(sb.get("rows") or 3))
+        cols = max(1, int(sb.get("columns") or 3))
+        cells_per_frag = rows * cols
+        duration = float(src.duration_seconds or 0.0)
+        if duration <= 1.0:
+            duration = sum(float(fr.get("duration") or 0.0) for fr in fragments)
+        if duration <= 1.0:
+            return []
+
+        # Compute time range of every fragment
+        frag_windows: List[Tuple[int, str, float, float]] = []
+        cursor_t = 0.0
+        for f_idx, fr in enumerate(fragments):
+            f_dur = float(fr.get("duration") or 0.0)
+            if f_dur <= 0.0:
+                f_dur = duration / float(max(1, len(fragments)))
+            f_url = str(fr.get("url") or "").strip()
+            if f_url:
+                frag_windows.append((f_idx, f_url, cursor_t, min(duration, cursor_t + f_dur)))
+            cursor_t += f_dur
+
+        if not frag_windows:
+            return []
+
+        if duration >= 60.0:
+            start_margin = min(15.0, max(4.0, duration * 0.03))
+            end_margin = min(45.0, max(22.0, duration * 0.06))
+        elif duration >= 25.0:
+            start_margin = 1.5
+            end_margin = min(6.0, duration * 0.12)
+        else:
+            start_margin = 0.3
+            end_margin = 0.3
+
+        usable_end = max(start_margin + 1.0, duration - end_margin)
+        usable_frags = [
+            fw for fw in frag_windows if fw[3] > start_margin and fw[2] < usable_end
+        ]
+        if not usable_frags:
+            usable_frags = frag_windows
+
+        # Pick up to 8 evenly spaced sprite sheets (~350 KB total -> 72+ crisp frames!)
+        max_sheets = min(len(usable_frags), max(4, int(math.ceil(per_video_budget / float(max(1, cells_per_frag)))) + 2))
+        max_sheets = min(max_sheets, 9)
+        if len(usable_frags) > max_sheets:
+            indices = [int(round(x)) for x in np.linspace(0, len(usable_frags) - 1, num=max_sheets)]
+            chosen_frags = [usable_frags[i] for i in dict.fromkeys(indices)]
+        else:
+            chosen_frags = usable_frags
+
+        def _fetch_sprite(fw: Tuple[int, str, float, float]) -> Tuple[Tuple[int, str, float, float], Optional[np.ndarray]]:
+            try:
+                with httpx.Client(timeout=12.0, follow_redirects=True) as client:
+                    r = client.get(fw[1], headers={"User-Agent": src.user_agent})
+                if r.status_code != 200 or not r.content:
+                    return (fw, None)
+                arr = np.frombuffer(r.content, dtype=np.uint8)
+                img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                return (fw, img)
+            except Exception as exc:
+                logger.warning("Storyboard fetch failed for %s: %s", src.filename, exc)
+                return (fw, None)
+
+        with ThreadPoolExecutor(max_workers=min(6, len(chosen_frags))) as sb_pool:
+            fetched = list(sb_pool.map(_fetch_sprite, chosen_frags))
+
+        shot_len = min(nominal_shot, max(0.8, duration * 0.85))
+        video_candidates: List[CandidateShot] = []
+
+        for (f_idx, _f_url, f_start, f_end), sprite in fetched:
+            if sprite is None or sprite.size == 0:
+                continue
+            sh, sw = sprite.shape[:2]
+            cell_h = sh // rows
+            cell_w = sw // cols
+            if cell_h < 30 or cell_w < 40:
+                continue
+            f_span = max(0.5, f_end - f_start)
+            cell_step = f_span / float(cells_per_frag)
+
+            for cell_i in range(cells_per_frag):
+                mid = f_start + (cell_i + 0.5) * cell_step
+                if mid < start_margin or mid > usable_end:
+                    continue
+                r_idx = cell_i // cols
+                c_idx = cell_i % cols
+                cell_bgr = sprite[r_idx * cell_h : (r_idx + 1) * cell_h, c_idx * cell_w : (c_idx + 1) * cell_w]
+                if cell_bgr.size == 0:
+                    continue
+
+                metrics, tiny_gray = _compute_frame_metrics(cell_bgr, None)
+                fx, fy, has_face, face_ratio = _detect_focus_point(cell_bgr, yunet=None)
+                score = _score_candidate_for_vibe(metrics, has_face, face_ratio, vibe)
+                if score <= 5.0:
+                    continue
+
+                st = max(0.0, min(duration - shot_len, mid - shot_len * 0.5))
+                ed = min(duration, st + shot_len)
+                thumb = cv2.resize(cell_bgr, (240, 144), interpolation=cv2.INTER_AREA)
+                video_candidates.append(
+                    CandidateShot(
+                        shot_id="",
+                        source_index=src.source_index,
+                        source_path=src.path,
+                        source_filename=src.filename,
+                        start_time=round(st, 3),
+                        end_time=round(ed, 3),
+                        mid_time=round(mid, 3),
+                        width=src.width or 1280,
+                        height=src.height or 720,
+                        fps=src.fps or 30.0,
+                        focus_x=fx,
+                        focus_y=fy,
+                        sharpness=metrics["sharpness"],
+                        brightness=metrics["brightness"],
+                        saturation=metrics["saturation"],
+                        contrast=metrics["contrast"],
+                        motion=metrics["motion"],
+                        warmth=metrics["warmth"],
+                        has_face=has_face,
+                        face_area_ratio=face_ratio,
+                        cv_vibe_score=score,
+                        thumb_bgr=thumb,
+                        tiny_gray=tiny_gray,
+                    )
+                )
+
+        if not video_candidates:
+            return []
+
+        video_candidates.sort(key=lambda c: c.cv_vibe_score, reverse=True)
+        deduped: List[CandidateShot] = []
+        min_gap = max(4.5, shot_len * 2.4) if duration >= 120.0 else max(2.2, shot_len * 1.4)
+        for cand in video_candidates:
+            if any(abs(cand.mid_time - kept.mid_time) < min_gap for kept in deduped):
+                continue
+            if any(_is_visually_similar(cand.tiny_gray, kept.tiny_gray, threshold=9.0) for kept in deduped):
+                continue
+            deduped.append(cand)
+            if len(deduped) >= per_video_budget:
+                break
+
+        yunet = _load_yunet_detector()
+        if yunet is not None:
+            for cand in deduped:
+                fx, fy, has_face, face_ratio = _detect_focus_point(cand.thumb_bgr, yunet)
+                if has_face:
+                    cand.focus_x = fx
+                    cand.focus_y = fy
+                    cand.has_face = True
+                    cand.face_area_ratio = face_ratio
+
+        deduped.sort(key=lambda c: c.mid_time)
+        logger.info(
+            "Storyboard scanner extracted %d distinct scenes from %s (%.0fs) with ZERO video download",
+            len(deduped),
+            src.filename,
+            duration,
+        )
+        return deduped
+
     def _scan_single_source(src: SourceVideoInput) -> List[CandidateShot]:
+        if src.storyboard:
+            sb_shots = _scan_from_storyboard(src)
+            if sb_shots:
+                return sb_shots
+        if not src.path or not src.path.exists():
+            return []
         cap = cv2.VideoCapture(str(src.path))
         if not cap.isOpened():
             logger.warning("Viral montage: unable to open source video %s", src.path)

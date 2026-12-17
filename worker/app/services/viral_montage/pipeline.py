@@ -5,8 +5,10 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -14,7 +16,11 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.config import Settings
 from app.db.supabase_client import WorkerRepository
 from app.services.audio_assets import resolve_clip_audio_bundle
-from app.services.youtube_downloader import download_youtube_video
+from app.services.ffmpeg_renderer import resolve_ffmpeg_binary
+from app.services.youtube_downloader import (
+    download_youtube_video,
+    extract_youtube_montage_info,
+)
 from app.services.viral_montage.analyzer import (
     MontagePlan,
     PlannedShot,
@@ -93,6 +99,122 @@ def _refund_reserved_montage_clips(
                     repo.update_clip(clip_id, status="failed", credit_status="refunded")
     except Exception as exc:
         logger.exception("Failed safety-net refund for montage job %s: %s", job.get("id"), exc)
+
+
+def _fetch_remote_micro_segment(
+    *,
+    ffmpeg_bin: str,
+    stream_url: str,
+    audio_stream_url: Optional[str],
+    user_agent: str,
+    start_time: float,
+    duration: float,
+    dest_path: Path,
+) -> bool:
+    """
+    Fetches ONLY a tiny ~1.5s-3.5s segment directly from YouTube's HTTPS CDN via
+    HTTP Range requests (~400 KB-1 MB instead of downloading a 400 MB full video!).
+    Retries once on transient CDN hiccups.
+    """
+    extract_dur = max(0.85, round(duration + 0.45, 3))
+    ss = f"{max(0.0, start_time):.3f}"
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+
+    for attempt in range(2):
+        cmd: List[str] = [
+            ffmpeg_bin,
+            "-y",
+            "-user_agent",
+            user_agent,
+            "-reconnect",
+            "1",
+            "-reconnect_streamed",
+            "1",
+            "-reconnect_delay_max",
+            "2",
+            "-ss",
+            ss,
+            "-t",
+            f"{extract_dur:.3f}",
+            "-i",
+            stream_url,
+        ]
+        if audio_stream_url:
+            cmd += [
+                "-user_agent",
+                user_agent,
+                "-reconnect",
+                "1",
+                "-reconnect_streamed",
+                "1",
+                "-reconnect_delay_max",
+                "2",
+                "-ss",
+                ss,
+                "-t",
+                f"{extract_dur:.3f}",
+                "-i",
+                audio_stream_url,
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0?",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "22",
+                "-vf",
+                "fps=24",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-threads",
+                "2",
+                str(dest_path),
+            ]
+        else:
+            cmd += [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "22",
+                "-vf",
+                "fps=24",
+                "-an",
+                "-threads",
+                "2",
+                str(dest_path),
+            ]
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=45,
+                check=False,
+            )
+            if proc.returncode == 0 and dest_path.exists() and dest_path.stat().st_size > 2048:
+                return True
+            logger.warning(
+                "Micro-segment fetch attempt %d failed (exit=%d) for %s: %s",
+                attempt + 1,
+                proc.returncode,
+                dest_path.name,
+                (proc.stderr or b"").decode("utf-8", errors="ignore")[-260:],
+            )
+        except Exception as exc:
+            logger.warning("Micro-segment fetch attempt %d error for %s: %s", attempt + 1, dest_path.name, exc)
+
+        if attempt == 0:
+            time.sleep(0.8)
+
+    return False
 
 
 def process_viral_montage_job(
@@ -206,23 +328,66 @@ def process_viral_montage_job(
                             len(raw_sources),
                             vid_id,
                         )
-                    else:
-                        logger.info(
-                            "Montage job %s: downloading YouTube video %d/%d (<=%dp, video_only=%s) %s",
-                            job_id,
-                            idx + 1,
-                            len(raw_sources),
-                            target_yt_height,
-                            use_video_only_yt,
-                            src_url,
+                        return (
+                            SourceVideoInput(
+                                source_index=idx,
+                                path=cached_dest,
+                                filename=label_name,
+                                duration_seconds=float(item.get("duration_seconds") or 0.0),
+                            ),
+                            None,
                         )
-                        download_youtube_video(
-                            src_url,
-                            cached_dest,
-                            settings,
-                            max_height=target_yt_height,
-                            video_only=use_video_only_yt,
+
+                    # FAST PATH (ZERO FULL-VIDEO DOWNLOAD!):
+                    # Probe stream URL + YouTube storyboard sheets (~5s vs 10+ min for 750 MB full downloads!)
+                    logger.info(
+                        "Montage job %s: probing YouTube stream & storyboards %d/%d (<=%dp) %s",
+                        job_id,
+                        idx + 1,
+                        len(raw_sources),
+                        target_yt_height,
+                        src_url,
+                    )
+                    yt_info = extract_youtube_montage_info(
+                        src_url,
+                        settings,
+                        max_height=target_yt_height,
+                        need_audio=keep_original_audio,
+                    )
+                    if yt_info.video_stream_url and yt_info.storyboard:
+                        return (
+                            SourceVideoInput(
+                                source_index=idx,
+                                path=sources_dir / f"remote_{idx:02d}.mp4",
+                                filename=yt_info.title or label_name,
+                                duration_seconds=yt_info.duration_seconds or float(item.get("duration_seconds") or 0.0),
+                                width=yt_info.width,
+                                height=yt_info.height,
+                                fps=yt_info.fps,
+                                stream_url=yt_info.video_stream_url,
+                                audio_stream_url=yt_info.audio_stream_url,
+                                user_agent=yt_info.user_agent,
+                                storyboard=yt_info.storyboard,
+                            ),
+                            None,
                         )
+
+                    # Fallback for short/storyboard-less videos: direct fast HTTPS download
+                    logger.info(
+                        "Montage job %s: downloading short YouTube video %d/%d (<=%dp) %s",
+                        job_id,
+                        idx + 1,
+                        len(raw_sources),
+                        target_yt_height,
+                        src_url,
+                    )
+                    download_youtube_video(
+                        src_url,
+                        cached_dest,
+                        settings,
+                        max_height=target_yt_height,
+                        video_only=use_video_only_yt,
+                    )
                     return (
                         SourceVideoInput(
                             source_index=idx,
@@ -234,7 +399,7 @@ def process_viral_montage_job(
                     )
                 except Exception as yt_exc:
                     logger.warning(
-                        "Montage job %s: failed downloading YouTube link %s (%s)",
+                        "Montage job %s: failed probing/downloading YouTube link %s (%s)",
                         job_id,
                         src_url,
                         yt_exc,
@@ -283,14 +448,15 @@ def process_viral_montage_job(
             detail = download_errors[0] if download_errors else "Could not download any source YouTube videos for this montage."
             raise RuntimeError(detail)
 
-        # Probe source dimensions once for saved-plan re-renders
+        # Probe local file dimensions once (remote stream sources already carry width/height)
         import cv2
         for src in local_sources:
-            cap = cv2.VideoCapture(str(src.path))
-            if cap.isOpened():
-                src.width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 1280)
-                src.height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 720)
-                cap.release()
+            if src.path and src.path.exists():
+                cap = cv2.VideoCapture(str(src.path))
+                if cap.isOpened():
+                    src.width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or src.width or 1280)
+                    src.height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or src.height or 720)
+                    cap.release()
 
         sources_by_idx = {s.source_index: s for s in local_sources}
 
@@ -377,6 +543,94 @@ def process_viral_montage_job(
                 plans_by_clip_id[str(c_row["id"])] = (
                     fresh_plans[idx] if idx < len(fresh_plans) else fresh_plans[-1]
                 )
+
+        # 3b. For zero-download YouTube stream sources, fetch ONLY the exact ~1.5s-3.5s
+        #     selected shots IN PARALLEL via HTTP Range requests (~15-25s total instead of 750 MB!)
+        original_shot_times: Dict[Tuple[str, int], Tuple[float, float]] = {}
+        remote_jobs: Dict[Tuple[int, float, float], Tuple[SourceVideoInput, float, float, Path]] = {}
+        seg_dir = work_dir / "segments"
+        seg_dir.mkdir(parents=True, exist_ok=True)
+
+        for cid, plan in plans_by_clip_id.items():
+            for s_idx, shot in enumerate(plan.shots):
+                original_shot_times[(cid, s_idx)] = (shot.start_time, shot.end_time)
+                src_obj = sources_by_idx.get(shot.source_index)
+                if src_obj and src_obj.stream_url and not (shot.source_path and shot.source_path.exists()):
+                    key = (shot.source_index, round(shot.start_time, 2), round(shot.duration, 2))
+                    if key not in remote_jobs:
+                        seg_path = seg_dir / f"seg_v{shot.source_index}_{int(round(shot.start_time * 100))}.mp4"
+                        remote_jobs[key] = (src_obj, shot.start_time, shot.duration, seg_path)
+
+        if remote_jobs:
+            ffmpeg_bin = resolve_ffmpeg_binary(settings)
+            logger.info(
+                "Montage job %s: fetching %d exact micro-segments in parallel from YouTube CDN...",
+                job_id,
+                len(remote_jobs),
+            )
+            seg_done = 0
+            seg_lock = threading.Lock()
+            fetched_seg_paths: Dict[Tuple[int, float, float], Path] = {}
+
+            def _run_seg(item: Tuple[Tuple[int, float, float], Tuple[SourceVideoInput, float, float, Path]]):
+                key, (src_obj, st_t, dur_t, dest_p) = item
+                ok = _fetch_remote_micro_segment(
+                    ffmpeg_bin=ffmpeg_bin,
+                    stream_url=str(src_obj.stream_url),
+                    audio_stream_url=src_obj.audio_stream_url if keep_original_audio else None,
+                    user_agent=src_obj.user_agent,
+                    start_time=st_t,
+                    duration=dur_t,
+                    dest_path=dest_p,
+                )
+                return key, dest_p if ok else None
+
+            with ThreadPoolExecutor(max_workers=min(8, len(remote_jobs))) as seg_pool:
+                futs = [seg_pool.submit(_run_seg, kv) for kv in remote_jobs.items()]
+                for fut in as_completed(futs):
+                    key, path_ok = fut.result()
+                    if path_ok is not None:
+                        fetched_seg_paths[key] = path_ok
+                    with seg_lock:
+                        seg_done += 1
+                        if seg_done % 2 == 0 or seg_done == len(remote_jobs):
+                            pct = 46 + int((seg_done / max(1, len(remote_jobs))) * 26)
+                            try:
+                                repo.update_job(job_id, progress=min(72, pct))
+                            except Exception:
+                                pass
+
+            # Point each planned shot at its tiny local fetched micro-segment (start_time=0.0)
+            for cid, plan in plans_by_clip_id.items():
+                updated_shots: List[PlannedShot] = []
+                for s_idx, shot in enumerate(plan.shots):
+                    src_obj = sources_by_idx.get(shot.source_index)
+                    if src_obj and src_obj.stream_url and not (shot.source_path and shot.source_path.exists()):
+                        key = (shot.source_index, round(shot.start_time, 2), round(shot.duration, 2))
+                        seg_p = fetched_seg_paths.get(key)
+                        if seg_p is None:
+                            continue
+                        updated_shots.append(
+                            PlannedShot(
+                                shot_id=shot.shot_id,
+                                source_index=shot.source_index,
+                                source_path=seg_p,
+                                source_filename=shot.source_filename,
+                                start_time=0.0,
+                                end_time=shot.duration,
+                                duration=shot.duration,
+                                width=shot.width,
+                                height=shot.height,
+                                focus_x=shot.focus_x,
+                                focus_y=shot.focus_y,
+                                label=shot.label,
+                            )
+                        )
+                    else:
+                        updated_shots.append(shot)
+                if updated_shots:
+                    plan.shots = updated_shots
+                    plan.total_duration = round(sum(s.duration for s in updated_shots), 3)
 
         # 4. Pre-assign distinct music tracks sequentially (race-free 100% unique songs!),
         #    then render & upload all montage clips IN PARALLEL for 2.5x-3x faster completion!
@@ -482,14 +736,14 @@ def process_viral_montage_job(
                         {
                             "source_index": s.source_index,
                             "source_filename": s.source_filename,
-                            "start_time": s.start_time,
-                            "end_time": s.end_time,
+                            "start_time": original_shot_times.get((clip_id, s_idx), (s.start_time, s.end_time))[0],
+                            "end_time": original_shot_times.get((clip_id, s_idx), (s.start_time, s.end_time))[1],
                             "duration": s.duration,
                             "focus_x": round(s.focus_x, 3),
                             "focus_y": round(s.focus_y, 3),
                             "label": s.label,
                         }
-                        for s in plan.shots
+                        for s_idx, s in enumerate(plan.shots)
                     ],
                 }
 
@@ -549,7 +803,8 @@ def process_viral_montage_job(
             finally:
                 with progress_lock:
                     finished_clips += 1
-                    pct = 48 + int((finished_clips / max(1, total_clips)) * 50)
+                    base_pct = 72 if remote_jobs else 48
+                    pct = base_pct + int((finished_clips / max(1, total_clips)) * (98 - base_pct))
                     try:
                         repo.update_job(job_id, progress=min(98, pct))
                     except Exception:
