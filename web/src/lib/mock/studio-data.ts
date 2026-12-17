@@ -8,6 +8,7 @@ export interface DashboardProjectItem {
   thumbnail_url: string | null;
   channel_name: string | null;
   duration_seconds: number;
+  project_mode?: "clipper" | "viral_montage" | string | null;
   created_at: string;
   clipsCount: number;
   latestJob: {

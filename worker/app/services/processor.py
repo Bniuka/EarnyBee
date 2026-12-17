@@ -39,6 +39,10 @@ from app.services.youtube_downloader import (
     download_youtube_clip_segment,
     download_youtube_video,
 )
+from app.services.viral_montage import (
+    is_viral_montage_project,
+    process_viral_montage_job,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +179,24 @@ def process_job(
             _refund_remaining_reserved_clips(repo, job, msg)
         repo.update_job(job_id, status="failed", error_message=msg)
         return JobProcessSummary(job_id, project_id, "failed", detail=msg)
+
+    # Multi-Video Viral Montage mode bypasses single-video transcript clipping
+    if is_viral_montage_project(repo, project):
+        result = process_viral_montage_job(
+            repo=repo,
+            settings=settings,
+            job=job,
+            project=project,
+            used_music_counts=_get_project_music_usage(project_id),
+        )
+        return JobProcessSummary(
+            job_id=job_id,
+            project_id=project_id,
+            final_status=str(result.get("final_status") or "failed"),
+            clips_rendered=int(result.get("clips_rendered") or 0),
+            clips_failed=int(result.get("clips_failed") or 0),
+            detail=str(result.get("detail") or ""),
+        )
 
     source_type = str(project.get("source_type") or "")
     if source_type not in ALLOWED_SOURCE_TYPES:

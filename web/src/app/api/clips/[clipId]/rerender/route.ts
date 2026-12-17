@@ -13,6 +13,7 @@ import {
 } from "@/lib/captions";
 import { evaluateFreeRerenderEligibility } from "@/lib/credits/service";
 import { CLIP_STYLES } from "@/lib/pricing";
+import { MONTAGE_TEXT_STYLES } from "@/lib/viral-montage/types";
 import {
   createRequestSupabaseClient,
   createServiceRoleSupabaseClient,
@@ -36,6 +37,7 @@ const captionOverridesSchema = z
 
 const rerenderSchema = z.object({
   caption_style: z.enum(CAPTION_STYLE_IDS).optional(),
+  montage_text_style: z.enum(MONTAGE_TEXT_STYLES).optional(),
   caption_position: z.enum(CAPTION_POSITIONS).optional(),
   caption_overrides: captionOverridesSchema.optional(),
   layout_mode: z.enum(REFRAME_LAYOUT_MODES).optional(),
@@ -159,6 +161,10 @@ export async function POST(
       clip.caption_style
     );
 
+  const isMontageRerender =
+    Boolean(parsed.data.montage_text_style) ||
+    Boolean((clip as { montage_plan?: unknown }).montage_plan);
+
   const baseRerenderUpdate = {
     clip_style: parsed.data.clip_style ?? clip.clip_style,
     hook_title: parsed.data.hook_title ?? clip.hook_title,
@@ -167,54 +173,69 @@ export async function POST(
     status: "queued" as const,
   };
 
-  // Update caption/style/position/overrides/layout fields and re-queue clip without charging extra credits
-  let includePos = true;
-  let includeOverrides = parsed.data.caption_overrides !== undefined;
-  let includeLayout = parsed.data.layout_mode !== undefined;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const needsFallbackLayout =
-      parsed.data.layout_mode !== undefined && !includeLayout;
-    const updatePayload: Record<string, unknown> = {
+  if (isMontageRerender) {
+    const montageUpdate: Record<string, unknown> = {
       ...baseRerenderUpdate,
-      caption_style:
-        includePos && !needsFallbackLayout
-          ? nextStyle
-          : encodeCaptionStyleWithPosition(
-              nextStyle,
-              includePos ? "bottom" : nextPosition,
-              null,
-              null,
-              needsFallbackLayout ? nextLayoutMode : null
-            ),
-      ...(includePos ? { caption_position: nextPosition } : {}),
-      ...(includeOverrides
-        ? { caption_overrides: parsed.data.caption_overrides }
+      ...(parsed.data.montage_text_style
+        ? { caption_style: parsed.data.montage_text_style }
         : {}),
-      ...(includeLayout ? { layout_mode: nextLayoutMode } : {}),
+      ...(parsed.data.hook_title ? { hook_line: parsed.data.hook_title } : {}),
     };
-    const { error: clipUpdateErr } = await adminSupabase
+    await adminSupabase
       .from("clips")
-      .update(updatePayload)
+      .update(montageUpdate)
       .eq("id", clipId)
       .eq("user_id", user.id);
+  } else {
+    // Update caption/style/position/overrides/layout fields and re-queue clip without charging extra credits
+    let includePos = true;
+    let includeOverrides = parsed.data.caption_overrides !== undefined;
+    let includeLayout = parsed.data.layout_mode !== undefined;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const needsFallbackLayout =
+        parsed.data.layout_mode !== undefined && !includeLayout;
+      const updatePayload: Record<string, unknown> = {
+        ...baseRerenderUpdate,
+        caption_style:
+          includePos && !needsFallbackLayout
+            ? nextStyle
+            : encodeCaptionStyleWithPosition(
+                nextStyle,
+                includePos ? "bottom" : nextPosition,
+                null,
+                null,
+                needsFallbackLayout ? nextLayoutMode : null
+              ),
+        ...(includePos ? { caption_position: nextPosition } : {}),
+        ...(includeOverrides
+          ? { caption_overrides: parsed.data.caption_overrides }
+          : {}),
+        ...(includeLayout ? { layout_mode: nextLayoutMode } : {}),
+      };
+      const { error: clipUpdateErr } = await adminSupabase
+        .from("clips")
+        .update(updatePayload)
+        .eq("id", clipId)
+        .eq("user_id", user.id);
 
-    if (!clipUpdateErr) break;
-    if (includePos && isMissingCaptionPositionColumnError(clipUpdateErr)) {
-      includePos = false;
-      continue;
+      if (!clipUpdateErr) break;
+      if (includePos && isMissingCaptionPositionColumnError(clipUpdateErr)) {
+        includePos = false;
+        continue;
+      }
+      if (
+        includeOverrides &&
+        isMissingCaptionOverridesColumnError(clipUpdateErr)
+      ) {
+        includeOverrides = false;
+        continue;
+      }
+      if (includeLayout && isMissingLayoutModeColumnError(clipUpdateErr)) {
+        includeLayout = false;
+        continue;
+      }
+      break;
     }
-    if (
-      includeOverrides &&
-      isMissingCaptionOverridesColumnError(clipUpdateErr)
-    ) {
-      includeOverrides = false;
-      continue;
-    }
-    if (includeLayout && isMissingLayoutModeColumnError(clipUpdateErr)) {
-      includeLayout = false;
-      continue;
-    }
-    break;
   }
 
   await adminSupabase

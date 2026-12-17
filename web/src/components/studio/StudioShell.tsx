@@ -6,6 +6,7 @@ import React, { useState } from "react";
 import { motion } from "framer-motion";
 import {
   BadgeDollarSign,
+  Clapperboard,
   LayoutGrid,
   LogIn,
   LogOut,
@@ -30,30 +31,42 @@ const NAV_ITEMS = [
     match: ["/dashboard", "/projects"],
     label: "Dashboard",
     icon: LayoutGrid,
+    badge: null,
   },
   {
     href: "/new",
     match: ["/new"],
     label: "New Project",
     icon: Sparkles,
+    badge: null,
+  },
+  {
+    href: "/viral-montage",
+    match: ["/viral-montage"],
+    label: "Viral Montage",
+    icon: Clapperboard,
+    badge: "NEW",
   },
   {
     href: "/affiliate",
     match: ["/affiliate"],
     label: "Affiliate",
     icon: BadgeDollarSign,
+    badge: null,
   },
   {
     href: "/pricing",
     match: ["/pricing"],
     label: "Pricing & Packs",
     icon: Tag,
+    badge: null,
   },
   {
     href: "/billing",
     match: ["/billing"],
     label: "Billing Ledger",
     icon: ReceiptText,
+    badge: null,
   },
 ] as const;
 
@@ -118,7 +131,12 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
                     active ? "text-violet-300" : "text-zinc-500"
                   }`}
                 />
-                <span className="relative z-10">{item.label}</span>
+                <span className="relative z-10 flex-1">{item.label}</span>
+                {item.badge && (
+                  <span className="relative z-10 rounded-full bg-pink-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-pink-300 ring-1 ring-pink-400/40">
+                    {item.badge}
+                  </span>
+                )}
               </Link>
             );
           })}

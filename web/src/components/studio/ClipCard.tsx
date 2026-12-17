@@ -14,6 +14,7 @@ import { downloadClipFile } from "@/lib/clips/download";
 import { getClipDownloadFilename } from "@/lib/clips/filename";
 import { type ClipStyle } from "@/lib/pricing";
 import type { SocialPlatform } from "@/lib/social/types";
+import type { MontageClipPlan } from "@/lib/viral-montage/types";
 import {
   CAPTION_POSITION_OPTIONS,
   CAPTION_PRESETS,
@@ -55,6 +56,7 @@ export interface StudioClip {
   exported_at?: string | null;
   free_rerender_until?: string | null;
   watermarked?: boolean | null;
+  montage_plan?: MontageClipPlan | null;
 }
 
 const CATEGORY_STYLES: Record<string, { label: string; badge: string }> = {

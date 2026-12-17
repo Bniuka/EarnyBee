@@ -177,15 +177,37 @@ export async function DELETE(
     );
   }
 
-  // Verify ownership first
-  const { data: project, error: projErr } = await adminSupabase
+  // Verify ownership first (gracefully handle pre-migration DBs without source_videos column)
+  type OwnedProjectRecord = {
+    id: string;
+    user_id: string;
+    storage_path: string | null;
+    source_videos?: Array<{ storage_path?: string }> | null;
+  };
+  let project: OwnedProjectRecord | null = null;
+
+  const fullProjRes = await adminSupabase
     .from("projects")
-    .select("id, user_id, storage_path")
+    .select("id, user_id, storage_path, source_videos")
     .eq("id", projectId)
     .eq("user_id", user.id)
     .single();
 
-  if (projErr || !project) {
+  if (!fullProjRes.error && fullProjRes.data) {
+    project = fullProjRes.data as unknown as OwnedProjectRecord;
+  } else {
+    const basicProjRes = await adminSupabase
+      .from("projects")
+      .select("id, user_id, storage_path")
+      .eq("id", projectId)
+      .eq("user_id", user.id)
+      .single();
+    if (!basicProjRes.error && basicProjRes.data) {
+      project = basicProjRes.data as unknown as OwnedProjectRecord;
+    }
+  }
+
+  if (!project) {
     return NextResponse.json(
       { error: "PROJECT_NOT_FOUND", message: "Project not found." },
       { status: 404 }
@@ -254,6 +276,18 @@ export async function DELETE(
       r2ExtraPaths.push(srcPath);
     } else {
       supabaseSourceBucketPaths.add(srcPath);
+    }
+  }
+
+  if (Array.isArray(project.source_videos)) {
+    for (const item of project.source_videos) {
+      if (!item || typeof item.storage_path !== "string" || !item.storage_path) continue;
+      const srcPath = String(item.storage_path);
+      if (isR2StoragePath(srcPath)) {
+        r2ExtraPaths.push(srcPath);
+      } else {
+        supabaseSourceBucketPaths.add(srcPath);
+      }
     }
   }
 

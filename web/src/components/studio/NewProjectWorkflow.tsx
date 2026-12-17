@@ -890,6 +890,22 @@ export function NewProjectWorkflow() {
   return (
     <PageTransition>
     <div className="space-y-6">
+      {/* Mode Switcher: AI Clipper vs Multi-Video Viral Montage */}
+      <div className="inline-flex w-fit items-center gap-1 rounded-2xl border border-white/10 bg-white/[0.03] p-1">
+        <span className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#7C3AED]/30 via-[#EC4899]/20 to-transparent px-4 py-2 text-xs font-bold text-white ring-1 ring-violet-400/45 shadow-[0_0_20px_rgba(124,58,237,0.25)]">
+          Long-to-Short Clipper
+        </span>
+        <Link
+          href="/viral-montage"
+          className="flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold text-zinc-300 transition hover:bg-white/[0.06] hover:text-white"
+        >
+          Viral Montage Maker
+          <span className="rounded-full bg-pink-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-pink-300 ring-1 ring-pink-400/40">
+            New
+          </span>
+        </Link>
+      </div>
+
       {/* Page Header + Inline Balance Strip (Section 6 requirement) */}
       <div className="flex flex-col justify-between gap-4 border-b border-white/[0.08] pb-6 md:flex-row md:items-end">
         <div>

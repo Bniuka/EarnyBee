@@ -50,6 +50,10 @@ import {
 } from "@/lib/mock/studio-data";
 import type { ClipStyle } from "@/lib/pricing";
 import type { SocialPlatform } from "@/lib/social/types";
+import {
+  MONTAGE_TEXT_STYLE_OPTIONS,
+  type MontageTextStyle,
+} from "@/lib/viral-montage/types";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 
 const UUID_REGEX =
@@ -133,7 +137,8 @@ interface VerticalClipCardProps {
   onFreeRerender: (
     clipId: string,
     payload: {
-      caption_style: CaptionStylePreset;
+      caption_style?: CaptionStylePreset;
+      montage_text_style?: MontageTextStyle;
       caption_position: CaptionPosition;
       caption_overrides?: EditorialClipOverrides;
       layout_mode?: ReframeLayoutMode;
@@ -177,6 +182,17 @@ function VerticalClipShowpieceCard({
     parseLayoutMode(clip.layout_mode, clip.caption_style)
   );
   const [hookTitle, setHookTitle] = useState(clip.hook_title || "");
+  const isMontageClip = Boolean(clip.montage_plan);
+  const initialMontageStyle: MontageTextStyle =
+    clip.montage_plan?.text_style ??
+    (clip.caption_style === "classic_viral" ||
+    clip.caption_style === "editorial_bold" ||
+    clip.caption_style === "kinetic_flash" ||
+    clip.caption_style === "none"
+      ? clip.caption_style
+      : "classic_viral");
+  const [montageTextStyle, setMontageTextStyle] =
+    useState<MontageTextStyle>(initialMontageStyle);
 
   const cat = getCategoryMeta(clip.category);
   const videoSrc = clip.download_url || clip.preview_url || null;
@@ -235,15 +251,25 @@ function VerticalClipShowpieceCard({
     setSaving(true);
     setEditMsg(null);
     try {
-      await onFreeRerender(clip.id, {
-        caption_style: captionStyle,
-        caption_position: captionPosition,
-        caption_overrides:
-          captionStyle === "editorial_mix" ? captionOverrides : undefined,
-        layout_mode: layoutMode,
-        clip_style: clipStyle,
-        hook_title: hookTitle.trim() || clip.hook_title || "Highlight",
-      });
+      await onFreeRerender(
+        clip.id,
+        isMontageClip
+          ? {
+              montage_text_style: montageTextStyle,
+              caption_position: captionPosition,
+              clip_style: clipStyle,
+              hook_title: hookTitle.trim() || clip.hook_title || "Viral Edit",
+            }
+          : {
+              caption_style: captionStyle,
+              caption_position: captionPosition,
+              caption_overrides:
+                captionStyle === "editorial_mix" ? captionOverrides : undefined,
+              layout_mode: layoutMode,
+              clip_style: clipStyle,
+              hook_title: hookTitle.trim() || clip.hook_title || "Highlight",
+            }
+      );
       setEditMsg("Free re-render queued (0 cr)!");
       setEditing(false);
     } catch (err) {
@@ -269,8 +295,14 @@ function VerticalClipShowpieceCard({
           : "hover:border-white/20"
       }`}
     >
-      {/* Vertical 9:16 Preview Stage (Autoplay on Hover) */}
-      <div className="relative aspect-[9/14] w-full overflow-hidden bg-[#06070d]">
+      {/* Video Preview Stage (Autoplay on Hover — respects 16:9 widescreen montages vs 9:16 vertical) */}
+      <div
+        className={`relative w-full overflow-hidden bg-[#06070d] ${
+          clip.montage_plan?.aspect_ratio === "16:9"
+            ? "aspect-video"
+            : "aspect-[9/14]"
+        }`}
+      >
         {videoSrc ? (
           <video
             ref={videoRef}
@@ -431,6 +463,16 @@ function VerticalClipShowpieceCard({
               {clip.moral_summary}
             </p>
           )}
+          {clip.montage_plan && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+              <Badge variant="magenta">Viral Montage</Badge>
+              <span className="rounded-full border border-cyan-400/30 bg-cyan-500/10 px-2 py-0.5 text-cyan-200">
+                {clip.montage_plan.shots.length} cuts · {clip.montage_plan.source_video_count} vid
+                {clip.montage_plan.source_video_count === 1 ? "" : "s"} ·{" "}
+                {clip.montage_plan.aspect_ratio}
+              </span>
+            </div>
+          )}
           {clip.credit_status && clip.credit_status !== "none" && (
             <div className="mt-2.5">
               <Badge
@@ -542,66 +584,85 @@ function VerticalClipShowpieceCard({
               aria-label="Edit hook title"
               className="w-full rounded-lg border border-white/12 bg-zinc-900 px-2.5 py-1.5 text-xs text-white"
             />
-            <div className="grid grid-cols-3 gap-2">
+            {isMontageClip ? (
               <select
-                value={clipStyle}
-                onChange={(e) => setClipStyle(e.target.value as ClipStyle)}
-                className="rounded-lg border border-white/12 bg-zinc-900 px-2 py-1.5 text-xs text-white"
-              >
-                <option value="premium">Premium</option>
-                <option value="normal">Normal</option>
-              </select>
-              <select
-                value={captionStyle}
+                value={montageTextStyle}
                 onChange={(e) =>
-                  setCaptionStyle(e.target.value as CaptionStylePreset)
+                  setMontageTextStyle(e.target.value as MontageTextStyle)
                 }
-                className="rounded-lg border border-white/12 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                aria-label="Viral montage text style"
+                className="w-full rounded-lg border border-white/12 bg-zinc-900 px-2.5 py-1.5 text-xs text-white"
               >
-                {CAPTION_PRESETS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
+                {MONTAGE_TEXT_STYLE_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    Text Style: {opt.label}
                   </option>
                 ))}
               </select>
-              <select
-                value={captionPosition}
-                onChange={(e) =>
-                  setCaptionPosition(e.target.value as CaptionPosition)
-                }
-                aria-label="Text animation position"
-                className="rounded-lg border border-white/12 bg-zinc-900 px-2 py-1.5 text-xs text-white"
-              >
-                {CAPTION_POSITION_OPTIONS.map((pos) => (
-                  <option key={pos.id} value={pos.id}>
-                    {pos.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <select
-              value={layoutMode}
-              onChange={(e) =>
-                setLayoutMode(e.target.value as ReframeLayoutMode)
-              }
-              aria-label="AI Reframe layout"
-              className="w-full rounded-lg border border-white/12 bg-zinc-900 px-2.5 py-1.5 text-xs text-white"
-            >
-              {REFRAME_LAYOUT_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  Layout: {opt.label}
-                </option>
-              ))}
-            </select>
-            {captionStyle === "editorial_mix" && (
-              <EditorialMixPhraseEditor
-                clipStart={clip.start_time}
-                clipEnd={clip.end_time}
-                transcriptSegments={transcriptSegments}
-                fallbackText={clip.hook_line || clip.hook_title}
-                overrides={captionOverrides}
-                onChange={setCaptionOverrides}
-              />
+            ) : (
+              <>
+                <div className="grid grid-cols-3 gap-2">
+                  <select
+                    value={clipStyle}
+                    onChange={(e) => setClipStyle(e.target.value as ClipStyle)}
+                    className="rounded-lg border border-white/12 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                  >
+                    <option value="premium">Premium</option>
+                    <option value="normal">Normal</option>
+                  </select>
+                  <select
+                    value={captionStyle}
+                    onChange={(e) =>
+                      setCaptionStyle(e.target.value as CaptionStylePreset)
+                    }
+                    className="rounded-lg border border-white/12 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                  >
+                    {CAPTION_PRESETS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={captionPosition}
+                    onChange={(e) =>
+                      setCaptionPosition(e.target.value as CaptionPosition)
+                    }
+                    aria-label="Text animation position"
+                    className="rounded-lg border border-white/12 bg-zinc-900 px-2 py-1.5 text-xs text-white"
+                  >
+                    {CAPTION_POSITION_OPTIONS.map((pos) => (
+                      <option key={pos.id} value={pos.id}>
+                        {pos.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <select
+                  value={layoutMode}
+                  onChange={(e) =>
+                    setLayoutMode(e.target.value as ReframeLayoutMode)
+                  }
+                  aria-label="AI Reframe layout"
+                  className="w-full rounded-lg border border-white/12 bg-zinc-900 px-2.5 py-1.5 text-xs text-white"
+                >
+                  {REFRAME_LAYOUT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      Layout: {opt.label}
+                    </option>
+                  ))}
+                </select>
+                {captionStyle === "editorial_mix" && (
+                  <EditorialMixPhraseEditor
+                    clipStart={clip.start_time}
+                    clipEnd={clip.end_time}
+                    transcriptSegments={transcriptSegments}
+                    fallbackText={clip.hook_line || clip.hook_title}
+                    overrides={captionOverrides}
+                    onChange={setCaptionOverrides}
+                  />
+                )}
+              </>
             )}
             <Button
               type="button"
@@ -768,7 +829,8 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
   const handleFreeRerender = async (
     clipId: string,
     payload: {
-      caption_style: CaptionStylePreset;
+      caption_style?: CaptionStylePreset;
+      montage_text_style?: MontageTextStyle;
       caption_position: CaptionPosition;
       caption_overrides?: EditorialClipOverrides;
       layout_mode?: ReframeLayoutMode;

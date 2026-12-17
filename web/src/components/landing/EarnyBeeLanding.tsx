@@ -98,6 +98,16 @@ const FEATURES = [
     spotlight: "rgba(124, 58, 237, 0.22)",
     span: "md:col-span-3",
   },
+  {
+    title: "Multi-Video Viral Montage Maker",
+    description:
+      "Upload several raw clips at once — AI captures luxury, calm nature, happy, or hustle scenes across every video, smart-crops each shot, and stitches viral 20s edits with quotes & music.",
+    icon: Video,
+    badge: "New Mode",
+    badgeVariant: "magenta" as const,
+    spotlight: "rgba(236, 72, 153, 0.26)",
+    span: "md:col-span-6",
+  },
 ];
 
 interface ShowcaseClip {
@@ -481,6 +491,19 @@ export function EarnyBeeLanding() {
                   <span>✓ Free quick check (0 cr)</span>
                   <span>✓ First 30 min analysis free</span>
                   <span>✓ Preview before paying</span>
+                </div>
+
+                <div className="mt-4 flex justify-center">
+                  <Link
+                    href="/viral-montage"
+                    className="inline-flex items-center gap-2 rounded-full border border-pink-400/35 bg-pink-500/10 px-4 py-1.5 text-xs font-semibold text-pink-200 transition hover:border-pink-400/60 hover:bg-pink-500/20"
+                  >
+                    <span className="rounded-full bg-pink-500/25 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-pink-100">
+                      New
+                    </span>
+                    Or upload several clips for a 20s Viral Montage
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
                 </div>
               </motion.form>
 

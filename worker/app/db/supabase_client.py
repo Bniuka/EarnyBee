@@ -163,6 +163,14 @@ class WorkerRepository:
         credit_status: Optional[str] = None,
         exported_at: Optional[str] = None,
         free_rerender_until: Optional[str] = None,
+        hook_title: Optional[str] = None,
+        hook_line: Optional[str] = None,
+        reason: Optional[str] = None,
+        score: Optional[float] = None,
+        category: Optional[str] = None,
+        start_time: Optional[float] = None,
+        end_time: Optional[float] = None,
+        montage_plan: Optional[Dict[str, Any]] = None,
     ) -> None:
         payload: Dict[str, Any] = {}
         if status is not None:
@@ -181,8 +189,32 @@ class WorkerRepository:
             payload["exported_at"] = exported_at
         if free_rerender_until is not None:
             payload["free_rerender_until"] = free_rerender_until
+        if hook_title is not None:
+            payload["hook_title"] = hook_title
+        if hook_line is not None:
+            payload["hook_line"] = hook_line
+        if reason is not None:
+            payload["reason"] = reason
+        if score is not None:
+            payload["score"] = round(float(score), 2)
+        if category is not None:
+            payload["category"] = category
+        if start_time is not None:
+            payload["start_time"] = round(float(start_time), 3)
+        if end_time is not None:
+            payload["end_time"] = round(float(end_time), 3)
+        if montage_plan is not None:
+            payload["montage_plan"] = montage_plan
         if payload:
-            self.client.table("clips").update(payload).eq("id", clip_id).execute()
+            try:
+                self.client.table("clips").update(payload).eq("id", clip_id).execute()
+            except Exception as exc:
+                if "montage_plan" in payload and "montage_plan" in str(exc).lower():
+                    payload.pop("montage_plan", None)
+                    if payload:
+                        self.client.table("clips").update(payload).eq("id", clip_id).execute()
+                else:
+                    raise
 
     # ------------------------------------------------------------------
     # Phase 6 Atomic Credit Settlement RPCs (Service Role)

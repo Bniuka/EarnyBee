@@ -32,28 +32,42 @@ export async function GET(request: Request) {
     );
   }
 
-  const [{ data: projects, error: projErr }, { data: jobs }, { data: clips }] =
-    await Promise.all([
-      supabase
-        .from("projects")
-        .select(
-          "id, title, source_type, source_url, thumbnail_url, channel_name, duration_seconds, language, created_at"
-        )
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: false })
-        .limit(40),
-      supabase
-        .from("jobs")
-        .select(
-          "id, project_id, status, progress, clips_requested, clip_style, resolution, created_at"
-        )
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: false }),
-      supabase
-        .from("clips")
-        .select("id, project_id, status")
-        .eq("user_id", user.id),
-    ]);
+  let projectsRes = await supabase
+    .from("projects")
+    .select(
+      "id, title, source_type, source_url, thumbnail_url, channel_name, duration_seconds, language, project_mode, created_at"
+    )
+    .eq("user_id", user.id)
+    .order("created_at", { ascending: false })
+    .limit(40);
+
+  if (projectsRes.error) {
+    projectsRes = (await supabase
+      .from("projects")
+      .select(
+        "id, title, source_type, source_url, thumbnail_url, channel_name, duration_seconds, language, created_at"
+      )
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(40)) as typeof projectsRes;
+  }
+
+  const [{ data: jobs }, { data: clips }] = await Promise.all([
+    supabase
+      .from("jobs")
+      .select(
+        "id, project_id, status, progress, clips_requested, clip_style, resolution, created_at"
+      )
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("clips")
+      .select("id, project_id, status")
+      .eq("user_id", user.id),
+  ]);
+
+  const projects = projectsRes.data;
+  const projErr = projectsRes.error;
 
   if (projErr) {
     return NextResponse.json(

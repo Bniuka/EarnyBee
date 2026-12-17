@@ -5,6 +5,7 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import {
   ArrowRight,
+  Clapperboard,
   Clock,
   Coins,
   Film,
@@ -180,6 +181,12 @@ export default function DashboardPage() {
               <Coins className="h-4 w-4 text-amber-300" />
               Top Up Credits
             </Button>
+            <Link href="/viral-montage">
+              <Button variant="glass" size="md">
+                <Clapperboard className="h-4 w-4 text-pink-300" />
+                Viral Montage
+              </Button>
+            </Link>
             <Link href="/new">
               <MagneticButton>
                 <Button variant="gradient" size="md">
@@ -362,6 +369,10 @@ export default function DashboardPage() {
 
                         <div className="absolute top-3 left-3 flex items-center gap-2">
                           <Badge variant={status.variant}>{status.label}</Badge>
+                          {(project.project_mode === "viral_montage" ||
+                            project.title.startsWith("[Viral Montage]")) && (
+                            <Badge variant="magenta">Viral Montage</Badge>
+                          )}
                         </div>
                         <button
                           type="button"

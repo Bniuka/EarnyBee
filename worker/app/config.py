@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_whisper_model: str = "whisper-large-v3-turbo"
 
+    # Gemini Vision (for AI viral montage scene capturing & hook quote generation)
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    gemini_fallback_model: str = "gemini-2.5-flash-lite"
+
     # Optional yt-dlp YouTube cookie authentication (needed on cloud datacenter IPs)
     ytdlp_cookies_file: Optional[str] = None
     ytdlp_cookies_b64: str = ""
