@@ -17,12 +17,14 @@ import {
   createRequestSupabaseClient,
   createServiceRoleSupabaseClient,
 } from "@/lib/supabase/server";
+import { parseYoutubeUrl } from "@/lib/youtube";
 import {
   MAX_TOTAL_POOL_DURATION_SECONDS,
   createViralMontageSchema,
   getViralVibeMeta,
   mapMontageDurationToPricingTier,
   mapVibeToClipCategory,
+  type UploadedMontageVideo,
   type ViralMontageConfig,
 } from "@/lib/viral-montage/types";
 
@@ -131,21 +133,67 @@ export async function POST(request: Request) {
 
   const input = parsed.data;
 
-  // 3. Verify ownership of every uploaded video path & check combined duration
+  // 3. Validate & normalize every source video (YouTube link or legacy uploaded storage path)
+  const normalizedSources: UploadedMontageVideo[] = [];
+  const seenYoutubeIds = new Set<string>();
+
   for (const vid of input.source_videos) {
-    if (!isOwnedSourcePath(vid.storage_path, user.id)) {
-      return NextResponse.json(
-        {
-          error: "INVALID_STORAGE_PATH",
-          message: "One or more uploaded video paths are outside your private folder.",
-        },
-        { status: 403 }
-      );
+    if (vid.source_type === "youtube") {
+      const yt = parseYoutubeUrl(vid.source_url ?? "");
+      if (!yt) {
+        return NextResponse.json(
+          {
+            error: "INVALID_YOUTUBE_URL",
+            message: `Invalid YouTube link: ${vid.source_url ?? "(empty)"}`,
+          },
+          { status: 400 }
+        );
+      }
+      if (seenYoutubeIds.has(yt.videoId)) continue;
+      seenYoutubeIds.add(yt.videoId);
+      const cleanTitle = vid.title?.trim() || vid.filename?.trim() || `YouTube (${yt.videoId})`;
+      normalizedSources.push({
+        source_type: "youtube",
+        source_url: yt.canonicalUrl,
+        video_id: yt.videoId,
+        title: cleanTitle,
+        filename: cleanTitle,
+        channel_name: vid.channel_name ?? null,
+        thumbnail_url:
+          vid.thumbnail_url ?? `https://i.ytimg.com/vi/${yt.videoId}/hqdefault.jpg`,
+        duration_seconds: Math.max(1, Math.round(vid.duration_seconds ?? 120)),
+      });
+    } else {
+      if (!vid.storage_path || !isOwnedSourcePath(vid.storage_path, user.id)) {
+        return NextResponse.json(
+          {
+            error: "INVALID_STORAGE_PATH",
+            message: "One or more uploaded video paths are outside your private folder.",
+          },
+          { status: 403 }
+        );
+      }
+      normalizedSources.push({
+        ...vid,
+        source_type: "upload",
+        filename: vid.filename?.trim() || vid.title?.trim() || "video.mp4",
+        duration_seconds: Math.max(1, Math.round(vid.duration_seconds ?? 30)),
+      });
     }
   }
 
+  if (normalizedSources.length === 0) {
+    return NextResponse.json(
+      {
+        error: "NO_VALID_SOURCES",
+        message: "Provide at least one valid YouTube link.",
+      },
+      { status: 400 }
+    );
+  }
+
   const totalPoolDurationSeconds = Math.round(
-    input.source_videos.reduce((sum, v) => sum + Math.max(1, v.duration_seconds), 0)
+    normalizedSources.reduce((sum, v) => sum + Math.max(1, v.duration_seconds ?? 60), 0)
   );
   if (totalPoolDurationSeconds > MAX_TOTAL_POOL_DURATION_SECONDS) {
     return NextResponse.json(
@@ -222,8 +270,8 @@ export async function POST(request: Request) {
   const vibeMeta = getViralVibeMeta(input.vibe);
   const projectTitle =
     input.title?.trim() ||
-    `${vibeMeta.label} Montage (${input.source_videos.length} video${
-      input.source_videos.length === 1 ? "" : "s"
+    `${vibeMeta.label} Montage (${normalizedSources.length} video${
+      normalizedSources.length === 1 ? "" : "s"
     })`;
 
   const cleanedQuotes = input.custom_quotes
@@ -244,18 +292,27 @@ export async function POST(request: Request) {
     music_enabled: input.music_enabled,
     music_volume: input.music_volume,
     keep_original_audio: input.keep_original_audio,
-    source_videos: input.source_videos,
+    source_videos: normalizedSources,
   };
 
   // 6. Insert project row (graceful fallback if 20261217000001 migration is not pushed yet)
-  const primaryStoragePath = input.source_videos[0].storage_path;
+  const primarySource = normalizedSources[0];
+  const isYoutubeBatch = primarySource.source_type === "youtube";
+  const primaryStoragePath = isYoutubeBatch ? null : (primarySource.storage_path ?? null);
+  const primarySourceUrl = isYoutubeBatch ? (primarySource.source_url ?? null) : null;
   let projectId: string | null = null;
   let usedLegacySchemaFallback = false;
 
   const fullProjectPayload = {
     user_id: user.id,
-    source_type: "upload",
+    source_type: isYoutubeBatch ? "youtube" : "upload",
+    source_url: primarySourceUrl,
     storage_path: primaryStoragePath,
+    thumbnail_url: primarySource.thumbnail_url ?? null,
+    channel_name:
+      normalizedSources.length > 1
+        ? `${normalizedSources.length} YouTube Videos`
+        : (primarySource.channel_name ?? null),
     title: projectTitle,
     duration_seconds: totalPoolDurationSeconds,
     language: "en",
@@ -267,7 +324,7 @@ export async function POST(request: Request) {
     hook_voiceover_enabled: false,
     caption_style: input.text_style,
     project_mode: "viral_montage",
-    source_videos: input.source_videos,
+    source_videos: normalizedSources,
     montage_config: montageConfig,
   };
 
@@ -288,10 +345,14 @@ export async function POST(request: Request) {
       .from("projects")
       .insert({
         user_id: user.id,
-        source_type: "upload",
+        source_type: isYoutubeBatch ? "youtube" : "upload",
+        source_url: primarySourceUrl,
         storage_path: primaryStoragePath,
+        thumbnail_url: primarySource.thumbnail_url ?? null,
         title: `[Viral Montage] ${projectTitle}`,
-        duration_seconds: Math.min(600, Math.max(1, totalPoolDurationSeconds)),
+        duration_seconds: isYoutubeBatch
+          ? totalPoolDurationSeconds
+          : Math.min(600, Math.max(1, totalPoolDurationSeconds)),
         language: "en",
         rights_confirmed: true,
         music_enabled: input.music_enabled,
@@ -457,7 +518,7 @@ export async function POST(request: Request) {
       cleanedQuotes[idx] ||
       `${vibeMeta.label} Edit #${idx + 1}`,
     hook_line: cleanedQuotes[idx] || vibeMeta.sampleQuote,
-    reason: `AI capturing ${vibeMeta.label.toLowerCase()} moments across ${input.source_videos.length} uploaded videos...`,
+    reason: `AI capturing ${vibeMeta.label.toLowerCase()} moments across ${normalizedSources.length} YouTube video(s)...`,
     caption_style: input.text_style,
     clip_style: "premium",
     resolution: input.resolution,

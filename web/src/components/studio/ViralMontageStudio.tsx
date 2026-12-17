@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import {
@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Film,
   Flame,
+  Link2,
   Loader2,
   Plus,
   Scissors,
@@ -19,7 +20,7 @@ import {
   Sun,
   Trash2,
   Trees,
-  Upload,
+  Video,
   Wand2,
   Zap,
 } from "lucide-react";
@@ -29,21 +30,14 @@ import { Badge } from "@/components/ui/badge";
 import { downloadClipFile } from "@/lib/clips/download";
 import { getClipDownloadFilename } from "@/lib/clips/filename";
 import {
-  extensionForVideoMime,
-  isAllowedVideoMimeType,
-  type AllowedVideoMimeType,
-} from "@/lib/google-drive";
-import {
   CLIP_RESOLUTIONS,
   calculatePrice,
   evaluateCreditCoverage,
   type ClipResolution,
 } from "@/lib/pricing";
-import { createBrowserSupabaseClient } from "@/lib/supabase/client";
-import { uploadVideoToSupabaseSources } from "@/lib/supabase/storage-upload";
+import type { SocialPlatform } from "@/lib/social/types";
 import {
   MAX_MONTAGE_SOURCE_VIDEOS,
-  MAX_SINGLE_VIDEO_DURATION_SECONDS,
   MONTAGE_CLIP_COUNTS,
   MONTAGE_DURATIONS,
   MONTAGE_PACING_OPTIONS,
@@ -60,129 +54,35 @@ import {
   type UploadedMontageVideo,
   type ViralVibe,
 } from "@/lib/viral-montage/types";
-import type { SocialPlatform } from "@/lib/social/types";
 import type { StudioClip } from "./ClipCard";
 import { MusicVolumeControl } from "./MusicVolumeControl";
 import { SocialPublishModal } from "./SocialPublishModal";
 import { formatCredits, useStudio } from "./StudioContext";
 
-interface LocalQueuedVideo {
-  localId: string;
-  file: File;
-  mimeType: AllowedVideoMimeType;
-  filename: string;
-  sizeBytes: number;
+interface QueuedYoutubeVideo {
+  videoId: string;
+  canonicalUrl: string;
+  title: string;
+  channelName: string | null;
+  thumbnailUrl: string;
   durationSeconds: number;
-  width: number;
-  height: number;
-  thumbnailDataUrl: string | null;
-  uploadProgress: number;
-  uploadedStoragePath: string | null;
 }
 
 interface MontageResultClip extends StudioClip {
   montage_plan?: MontageClipPlan | null;
 }
 
-type StudioPhase = "configure" | "uploading" | "processing" | "done";
-
-const EXT_TO_VIDEO_MIME: Record<string, AllowedVideoMimeType> = {
-  ".mp4": "video/mp4",
-  ".mov": "video/quicktime",
-  ".webm": "video/webm",
-  ".mkv": "video/x-matroska",
-};
-
-function resolveVideoMime(file: File): AllowedVideoMimeType | null {
-  const normalized = file.type.trim().toLowerCase();
-  if (isAllowedVideoMimeType(normalized)) return normalized;
-  const match = file.name.toLowerCase().match(/\.(mp4|mov|webm|mkv)$/);
-  return match ? (EXT_TO_VIDEO_MIME[`.${match[1]}`] ?? null) : null;
-}
+type StudioPhase = "configure" | "submitting" | "processing" | "done";
 
 function formatClock(seconds: number): string {
   if (!seconds || seconds <= 0) return "0:00";
-  const m = Math.floor(seconds / 60);
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
   const s = Math.floor(seconds % 60);
+  if (h > 0) {
+    return `${h}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+  }
   return `${m}:${s.toString().padStart(2, "0")}`;
-}
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function probeLocalVideoMetadata(file: File): Promise<{
-  durationSeconds: number;
-  width: number;
-  height: number;
-  thumbnailDataUrl: string | null;
-}> {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
-    const video = document.createElement("video");
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = "metadata";
-
-    let settled = false;
-    const finish = (thumb: string | null) => {
-      if (settled) return;
-      settled = true;
-      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 10;
-      const w = video.videoWidth || 0;
-      const h = video.videoHeight || 0;
-      URL.revokeObjectURL(url);
-      resolve({
-        durationSeconds: Math.round(dur),
-        width: w,
-        height: h,
-        thumbnailDataUrl: thumb,
-      });
-    };
-
-    const timeout = window.setTimeout(() => finish(null), 4000);
-
-    video.onloadedmetadata = () => {
-      const seekTarget = Math.min(1.2, Math.max(0.1, (video.duration || 2) * 0.2));
-      try {
-        video.currentTime = seekTarget;
-      } catch {
-        window.clearTimeout(timeout);
-        finish(null);
-      }
-    };
-
-    video.onseeked = () => {
-      window.clearTimeout(timeout);
-      try {
-        const canvas = document.createElement("canvas");
-        const targetW = 320;
-        const aspect =
-          video.videoWidth > 0 && video.videoHeight > 0
-            ? video.videoHeight / video.videoWidth
-            : 9 / 16;
-        canvas.width = targetW;
-        canvas.height = Math.max(120, Math.min(320, Math.round(targetW * aspect)));
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          finish(canvas.toDataURL("image/jpeg", 0.72));
-          return;
-        }
-      } catch {
-        // Fallback without thumbnail
-      }
-      finish(null);
-    };
-
-    video.onerror = () => {
-      window.clearTimeout(timeout);
-      finish(null);
-    };
-
-    video.src = url;
-  });
 }
 
 function VibeIcon({ vibe, className }: { vibe: ViralVibe; className?: string }) {
@@ -211,11 +111,10 @@ export function ViralMontageStudio() {
     openBuyCreditsModal,
   } = useStudio();
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-
-  // Step 1: Multi-video pool
-  const [videos, setVideos] = useState<LocalQueuedVideo[]>([]);
+  // Step 1: Multi-YouTube links pool
+  const [linkInput, setLinkInput] = useState("");
+  const [checkingLinks, setCheckingLinks] = useState(false);
+  const [videos, setVideos] = useState<QueuedYoutubeVideo[]>([]);
   const [projectTitle, setProjectTitle] = useState("");
   const [rightsConfirmed, setRightsConfirmed] = useState(false);
 
@@ -258,62 +157,83 @@ export function ViralMontageStudio() {
     setTextStyle(meta.defaultTextStyle);
   };
 
-  // Add multiple videos at once
-  const handleAddFiles = useCallback(async (fileList: FileList | File[]) => {
+  // Add one or multiple YouTube links at once (0-credit check)
+  const handleAddLinks = useCallback(async () => {
     setErrorBanner(null);
-    const incoming = Array.from(fileList);
-    if (incoming.length === 0) return;
+    const rawUrls = linkInput
+      .split(/[\n,\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+
+    if (rawUrls.length === 0) {
+      setErrorBanner("Paste one or more YouTube links first.");
+      return;
+    }
 
     const remainingSlots = MAX_MONTAGE_SOURCE_VIDEOS - videos.length;
     if (remainingSlots <= 0) {
       setErrorBanner(
-        `Maximum ${MAX_MONTAGE_SOURCE_VIDEOS} videos per montage batch reached. Remove a video to add another.`
+        `Maximum ${MAX_MONTAGE_SOURCE_VIDEOS} YouTube links per montage batch reached. Remove a video to add another.`
       );
       return;
     }
 
-    const accepted = incoming.slice(0, remainingSlots);
-    const rejectedNames: string[] = [];
-    const newEntries: LocalQueuedVideo[] = [];
+    const urlsToCheck = rawUrls.slice(0, remainingSlots);
+    setCheckingLinks(true);
 
-    for (const file of accepted) {
-      const mime = resolveVideoMime(file);
-      if (!mime) {
-        rejectedNames.push(`${file.name} (unsupported format)`);
-        continue;
-      }
-      const meta = await probeLocalVideoMetadata(file);
-      if (meta.durationSeconds > MAX_SINGLE_VIDEO_DURATION_SECONDS) {
-        rejectedNames.push(`${file.name} (> 10 min limit)`);
-        continue;
-      }
-      newEntries.push({
-        localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        file,
-        mimeType: mime,
-        filename: file.name,
-        sizeBytes: file.size,
-        durationSeconds: Math.max(1, meta.durationSeconds),
-        width: meta.width,
-        height: meta.height,
-        thumbnailDataUrl: meta.thumbnailDataUrl,
-        uploadProgress: 0,
-        uploadedStoragePath: null,
+    try {
+      const res = await fetch("/api/projects/viral-montage/check-links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ urls: urlsToCheck }),
       });
-    }
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message ?? "Could not check YouTube links.");
+      }
 
-    if (newEntries.length > 0) {
-      setVideos((prev) => [...prev, ...newEntries]);
-    }
-    if (rejectedNames.length > 0) {
+      const checkedVideos: QueuedYoutubeVideo[] = Array.isArray(data.videos)
+        ? data.videos
+        : [];
+      const linkErrors: Array<{ url: string; message: string }> = Array.isArray(
+        data.errors
+      )
+        ? data.errors
+        : [];
+
+      if (checkedVideos.length > 0) {
+        setVideos((prev) => {
+          const existingIds = new Set(prev.map((v) => v.videoId));
+          const uniqueNew = checkedVideos.filter((v) => !existingIds.has(v.videoId));
+          return [...prev, ...uniqueNew].slice(0, MAX_MONTAGE_SOURCE_VIDEOS);
+        });
+        setLinkInput("");
+      }
+
+      if (linkErrors.length > 0) {
+        const detail = linkErrors
+          .slice(0, 3)
+          .map((e) => `${e.url}: ${e.message}`)
+          .join(" · ");
+        setErrorBanner(
+          checkedVideos.length > 0
+            ? `Added ${checkedVideos.length} video(s), skipped ${linkErrors.length}: ${detail}`
+            : detail
+        );
+      } else if (checkedVideos.length === 0) {
+        setErrorBanner("Those YouTube videos are already in your list.");
+      }
+    } catch (err) {
       setErrorBanner(
-        `Skipped ${rejectedNames.length} file(s): ${rejectedNames.join(", ")}. Supported: MP4, MOV, WebM, MKV (max 10m each).`
+        err instanceof Error ? err.message : "Failed to verify YouTube links."
       );
+    } finally {
+      setCheckingLinks(false);
     }
-  }, [videos.length]);
+  }, [linkInput, videos.length]);
 
-  const handleRemoveVideo = (localId: string) => {
-    setVideos((prev) => prev.filter((v) => v.localId !== localId));
+  const handleRemoveVideo = (videoId: string) => {
+    setVideos((prev) => prev.filter((v) => v.videoId !== videoId));
   };
 
   const totalPoolDuration = useMemo(
@@ -355,7 +275,7 @@ export function ViralMontageStudio() {
     return firstLine || selectedVibeMeta.sampleQuote;
   }, [customQuotesText, selectedVibeMeta.sampleQuote]);
 
-  // Poll job status while worker is scanning & stitching
+  // Poll job status while worker is fetching & stitching
   const pollJob = useCallback(async () => {
     if (!activeJobId) return;
     try {
@@ -394,17 +314,19 @@ export function ViralMontageStudio() {
     return () => window.clearInterval(timer);
   }, [phase, activeJobId, pollJob]);
 
-  // Launch multi-video upload -> POST /api/projects/viral-montage
+  // Launch multi-YouTube Viral Montage job
   const handleStartMontage = async () => {
     setErrorBanner(null);
     setInfoBanner(null);
 
     if (!authenticated) {
-      setErrorBanner("Please sign in first to upload videos and generate viral montages.");
+      setErrorBanner("Please sign in first to generate viral montages.");
       return;
     }
     if (videos.length === 0) {
-      setErrorBanner("Upload at least 1 video (2–10 videos recommended for the best viral edits).");
+      setErrorBanner(
+        "Add at least 1 YouTube link first (2–8 links recommended for the best viral edits)."
+      );
       return;
     }
     if (!rightsConfirmed) {
@@ -427,74 +349,19 @@ export function ViralMontageStudio() {
       return;
     }
 
-    const supabase = createBrowserSupabaseClient();
-    if (!supabase) {
-      setErrorBanner("Supabase browser client is not configured.");
-      return;
-    }
-
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) {
-      setErrorBanner("Your session expired. Please sign in again.");
-      return;
-    }
-
-    setPhase("uploading");
+    setPhase("submitting");
 
     try {
-      const batchId =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
-          ? crypto.randomUUID()
-          : `batch-${Date.now()}`;
-
-      const uploadedPayload: UploadedMontageVideo[] = [];
-
-      for (let i = 0; i < videos.length; i++) {
-        const item = videos[i];
-        let finalPath = item.uploadedStoragePath;
-
-        if (!finalPath) {
-          const ext = extensionForVideoMime(item.mimeType);
-          const safeStem = item.filename
-            .replace(/\.[^.]+$/, "")
-            .replace(/[^a-zA-Z0-9_-]+/g, "_")
-            .slice(0, 40);
-          const storagePath = `${user.id}/montage_${batchId}/${i + 1}_${safeStem || "clip"}${ext}`;
-
-          finalPath = await uploadVideoToSupabaseSources({
-            supabase,
-            storagePath,
-            file: item.file,
-            contentType: item.mimeType,
-            onProgress: (pct) => {
-              setVideos((prev) =>
-                prev.map((v) =>
-                  v.localId === item.localId ? { ...v, uploadProgress: pct } : v
-                )
-              );
-            },
-          });
-
-          setVideos((prev) =>
-            prev.map((v) =>
-              v.localId === item.localId
-                ? { ...v, uploadProgress: 100, uploadedStoragePath: finalPath }
-                : v
-            )
-          );
-        }
-
-        uploadedPayload.push({
-          storage_path: finalPath,
-          filename: item.filename,
-          duration_seconds: item.durationSeconds,
-          size_bytes: item.sizeBytes,
-          width: item.width,
-          height: item.height,
-        });
-      }
+      const sourcePayload: UploadedMontageVideo[] = videos.map((vid) => ({
+        source_type: "youtube",
+        source_url: vid.canonicalUrl,
+        video_id: vid.videoId,
+        title: vid.title,
+        filename: vid.title,
+        channel_name: vid.channelName,
+        thumbnail_url: vid.thumbnailUrl,
+        duration_seconds: vid.durationSeconds,
+      }));
 
       const customQuotes = customQuotesText
         .split("\n")
@@ -506,7 +373,7 @@ export function ViralMontageStudio() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: projectTitle.trim() || undefined,
-          source_videos: uploadedPayload,
+          source_videos: sourcePayload,
           rights_confirmed: true,
           vibe,
           custom_prompt: customPrompt.trim(),
@@ -543,9 +410,9 @@ export function ViralMontageStudio() {
       setJobStatus("exporting");
       setJobProgress(8);
       setInfoBanner(
-        `Uploaded ${uploadedPayload.length} video(s) and reserved ${formatCredits(
+        `Queued ${sourcePayload.length} YouTube video(s) and reserved ${formatCredits(
           Number(data.creditsReserved ?? priceBreakdown.clipsTotal)
-        )} cr. AI is capturing the best ${selectedVibeMeta.label.toLowerCase()} moments now.`
+        )} cr. AI is fetching the footage and capturing the best ${selectedVibeMeta.label.toLowerCase()} moments now.`
       );
       setPhase("processing");
     } catch (err) {
@@ -599,14 +466,14 @@ export function ViralMontageStudio() {
           <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
             <div>
               <div className="flex items-center gap-2">
-                <Badge variant="magenta">Multi-Video AI Editor</Badge>
+                <Badge variant="magenta">Multi-YouTube AI Editor</Badge>
                 <Badge variant="cyan">20s Viral Reels &amp; TikTok Style</Badge>
               </div>
               <h1 className="mt-2 font-display text-3xl font-bold tracking-tight text-white sm:text-4xl">
                 Viral Montage Maker
               </h1>
               <p className="mt-1 max-w-2xl text-sm text-zinc-400">
-                Upload several raw videos at once — AI scans every clip to capture the best{" "}
+                Paste several YouTube links at once — AI scans every video to capture the best{" "}
                 <span className="text-zinc-200">luxury, calm nature, happy, or hustle</span>{" "}
                 moments, smart-crops each subject, and stitches beat-paced 20-second viral edits
                 with iconic hook quotes &amp; music.
@@ -660,8 +527,8 @@ export function ViralMontageStudio() {
                     </h2>
                     <p className="text-xs text-zinc-400">
                       {phase === "done"
-                        ? "Watch, download, or jump to your Project Studio to publish directly."
-                        : `Scanning ${videos.length} uploaded video(s), cropping hero frames & stitching ${clipDuration}s edits (${jobProgress}%).`}
+                        ? "Watch, download, share directly, or jump to your Project Studio."
+                        : `Fetching ${videos.length} YouTube video(s), cropping hero frames & stitching ${clipDuration}s edits (${jobProgress}%).`}
                     </p>
                   </div>
                 </div>
@@ -688,7 +555,7 @@ export function ViralMontageStudio() {
               {/* Pipeline Progress Steps */}
               <div className="mt-5 grid gap-2 sm:grid-cols-4">
                 {[
-                  "Downloading footage",
+                  "Fetching YouTube videos",
                   "Scanning all videos for best shots",
                   "AI selecting vibe & quotes",
                   "Cropping, grading & stitching 20s clips",
@@ -850,12 +717,12 @@ export function ViralMontageStudio() {
           </div>
         )}
 
-        {/* CONFIGURE & UPLOAD VIEW */}
-        {(phase === "configure" || phase === "uploading") && (
+        {/* CONFIGURE VIEW */}
+        {(phase === "configure" || phase === "submitting") && (
           <div className="grid gap-6 lg:grid-cols-12">
             {/* LEFT COLUMN: 3 Steps */}
             <div className="space-y-6 lg:col-span-8">
-              {/* STEP 1 — Multi-Video Upload Pool */}
+              {/* STEP 1 — Multi-YouTube Links Pool */}
               <section className="studio-card rounded-2xl p-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
@@ -864,84 +731,94 @@ export function ViralMontageStudio() {
                     </span>
                     <div>
                       <h2 className="text-lg font-semibold text-white">
-                        Upload several videos at once
+                        Add YouTube links
                       </h2>
                       <p className="text-xs text-zinc-400">
-                        Drop 2–{MAX_MONTAGE_SOURCE_VIDEOS} clips (MP4, MOV, WebM, MKV). AI will
-                        capture the best scenes across all of them.
+                        Paste 1–{MAX_MONTAGE_SOURCE_VIDEOS} YouTube links at once (one per line
+                        or one by one). AI captures the best moments across all of them.
                       </p>
                     </div>
                   </div>
 
                   {videos.length > 0 && (
                     <span className="rounded-full border border-cyan-400/35 bg-cyan-500/10 px-3 py-1 font-mono text-xs font-semibold text-cyan-200">
-                      {videos.length} video{videos.length === 1 ? "" : "s"} ·{" "}
+                      {videos.length} YouTube video{videos.length === 1 ? "" : "s"} ·{" "}
                       {formatClock(totalPoolDuration)} pool
                     </span>
                   )}
                 </div>
 
-                {/* Drag & Drop Zone */}
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDragging(true);
-                  }}
-                  onDragLeave={() => setIsDragging(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setIsDragging(false);
-                    if (phase === "uploading") return;
-                    void handleAddFiles(e.dataTransfer.files);
-                  }}
-                  onClick={() => {
-                    if (phase !== "uploading") fileInputRef.current?.click();
-                  }}
-                  className={`mt-4 flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-8 text-center transition ${
-                    isDragging
-                      ? "border-pink-400 bg-pink-500/10"
-                      : "border-white/15 bg-white/[0.02] hover:border-violet-400/50 hover:bg-violet-500/[0.04]"
-                  } ${phase === "uploading" ? "pointer-events-none opacity-60" : ""}`}
-                >
-                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#7C3AED]/25 to-[#EC4899]/25 text-violet-200 ring-1 ring-white/15">
-                    <Upload className="h-5 w-5" />
+                {/* Multi-YouTube Paste Box */}
+                <div className="mt-4 rounded-2xl border border-white/12 bg-black/40 p-4">
+                  <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+                    <span className="flex items-center gap-1.5 font-medium text-zinc-300">
+                      <Video className="h-4 w-4 text-rose-400" />
+                      Paste YouTube URLs (watch, youtu.be, or Shorts)
+                    </span>
+                    <span className="text-[11px] text-emerald-300">
+                      ✓ Free link check (0 cr)
+                    </span>
                   </div>
-                  <p className="mt-3 text-sm font-semibold text-white">
-                    Drop multiple videos here, or click to browse
-                  </p>
-                  <p className="mt-1 text-xs text-zinc-400">
-                    Select several clips at once · Up to {MAX_MONTAGE_SOURCE_VIDEOS} videos · Max
-                    10 min per video
-                  </p>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    accept="video/mp4,video/quicktime,video/webm,video/x-matroska"
-                    className="hidden"
-                    onChange={(e) => {
-                      if (e.target.files) {
-                        void handleAddFiles(e.target.files);
+                  <textarea
+                    rows={3}
+                    value={linkInput}
+                    disabled={checkingLinks || phase === "submitting"}
+                    onChange={(e) => setLinkInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                        e.preventDefault();
+                        void handleAddLinks();
                       }
-                      e.target.value = "";
                     }}
+                    placeholder={
+                      "https://www.youtube.com/watch?v=...\nhttps://youtu.be/...\nhttps://www.youtube.com/shorts/..."
+                    }
+                    className="mt-2.5 w-full resize-none rounded-xl border border-white/10 bg-[#070810] px-3.5 py-2.5 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-violet-400/60 focus:outline-none"
                   />
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                    <span className="text-[11px] text-zinc-500">
+                      Tip: Paste multiple links on separate lines to add them all at once.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={
+                        checkingLinks ||
+                        phase === "submitting" ||
+                        !linkInput.trim() ||
+                        videos.length >= MAX_MONTAGE_SOURCE_VIDEOS
+                      }
+                      onClick={() => void handleAddLinks()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-400/45 bg-cyan-500/15 px-4 py-2 text-xs font-bold text-cyan-100 transition hover:bg-cyan-500/25 disabled:opacity-45"
+                    >
+                      {checkingLinks ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Checking links...
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-3.5 w-3.5" />
+                          Add YouTube Link(s)
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
-                {/* Uploaded Video Pool Cards */}
+                {/* Added YouTube Videos Grid */}
                 {videos.length > 0 && (
                   <div className="mt-4 grid gap-3 sm:grid-cols-2 md:grid-cols-3">
                     {videos.map((vid, idx) => (
                       <div
-                        key={vid.localId}
+                        key={vid.videoId}
                         className="group relative overflow-hidden rounded-xl border border-white/10 bg-black/40"
                       >
                         <div className="relative h-24 w-full bg-zinc-900">
-                          {vid.thumbnailDataUrl ? (
+                          {vid.thumbnailUrl ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img
-                              src={vid.thumbnailDataUrl}
-                              alt={vid.filename}
+                              src={vid.thumbnailUrl}
+                              alt={vid.title}
                               className="h-full w-full object-cover"
                             />
                           ) : (
@@ -955,54 +832,30 @@ export function ViralMontageStudio() {
                           <span className="absolute bottom-2 right-2 rounded-md bg-black/75 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200">
                             {formatClock(vid.durationSeconds)}
                           </span>
-                          {phase !== "uploading" && (
+                          {phase !== "submitting" && (
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleRemoveVideo(vid.localId);
-                              }}
-                              className="absolute right-2 top-2 rounded-lg bg-black/70 p-1 text-zinc-300 opacity-85 transition hover:bg-rose-500 hover:text-white"
-                              aria-label={`Remove ${vid.filename}`}
+                              onClick={() => handleRemoveVideo(vid.videoId)}
+                              className="absolute right-2 top-2 rounded-lg bg-black/75 p-1 text-zinc-300 opacity-90 transition hover:bg-rose-500 hover:text-white"
+                              aria-label={`Remove ${vid.title}`}
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </button>
                           )}
                         </div>
                         <div className="p-2.5">
-                          <div className="truncate text-xs font-medium text-zinc-100">
-                            {vid.filename}
+                          <div className="line-clamp-1 text-xs font-semibold text-zinc-100">
+                            {vid.title}
                           </div>
-                          <div className="mt-0.5 flex items-center justify-between text-[11px] text-zinc-500">
-                            <span>{formatFileSize(vid.sizeBytes)}</span>
-                            {vid.uploadProgress > 0 && (
-                              <span className="font-mono text-cyan-300">
-                                {vid.uploadProgress}%
-                              </span>
-                            )}
+                          <div className="mt-0.5 flex items-center gap-1 truncate text-[11px] text-zinc-500">
+                            <Link2 className="h-3 w-3 shrink-0 text-rose-400" />
+                            <span className="truncate">
+                              {vid.channelName || "YouTube"}
+                            </span>
                           </div>
-                          {vid.uploadProgress > 0 && (
-                            <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/10">
-                              <div
-                                className="h-full rounded-full bg-gradient-to-r from-[#22D3EE] to-[#7C3AED] transition-all"
-                                style={{ width: `${vid.uploadProgress}%` }}
-                              />
-                            </div>
-                          )}
                         </div>
                       </div>
                     ))}
-
-                    {videos.length < MAX_MONTAGE_SOURCE_VIDEOS && phase !== "uploading" && (
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="flex min-h-[148px] flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-white/15 bg-white/[0.02] text-xs font-semibold text-zinc-400 transition hover:border-violet-400/50 hover:text-white"
-                      >
-                        <Plus className="h-5 w-5" />
-                        Add more videos
-                      </button>
-                    )}
                   </div>
                 )}
 
@@ -1045,8 +898,8 @@ export function ViralMontageStudio() {
                       Choose the viral vibe to capture
                     </h2>
                     <p className="text-xs text-zinc-400">
-                      AI inspects frames across all your videos and picks the exact shots that
-                      match this energy.
+                      AI inspects frames across all your YouTube videos and picks the exact shots
+                      that match this energy.
                     </p>
                   </div>
                 </div>
@@ -1397,7 +1250,7 @@ export function ViralMontageStudio() {
 
                 <div className="space-y-2.5 rounded-xl border border-white/[0.08] bg-black/35 p-4 text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="text-zinc-400">Uploaded videos</span>
+                    <span className="text-zinc-400">YouTube links</span>
                     <span className="font-semibold text-white">
                       {videos.length} video{videos.length === 1 ? "" : "s"}
                     </span>
@@ -1465,15 +1318,15 @@ export function ViralMontageStudio() {
                 <button
                   type="button"
                   disabled={
-                    phase === "uploading" || videos.length === 0 || !rightsConfirmed
+                    phase === "submitting" || videos.length === 0 || !rightsConfirmed
                   }
                   onClick={() => void handleStartMontage()}
                   className="btn-sheen flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#7C3AED] via-[#EC4899] to-[#22D3EE] px-5 py-3.5 text-sm font-bold text-white shadow-lg shadow-violet-500/30 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                 >
-                  {phase === "uploading" ? (
+                  {phase === "submitting" ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      Uploading {videos.length} video(s)...
+                      Queueing {videos.length} YouTube video(s)...
                     </>
                   ) : (
                     <>
@@ -1486,7 +1339,7 @@ export function ViralMontageStudio() {
 
                 <p className="text-center text-[11px] text-zinc-500">
                   Smart-crops subjects automatically, color-grades to match your vibe, and
-                  stitches beat-paced clips across all uploaded footage.
+                  stitches beat-paced clips across all YouTube videos.
                 </p>
               </div>
             </aside>

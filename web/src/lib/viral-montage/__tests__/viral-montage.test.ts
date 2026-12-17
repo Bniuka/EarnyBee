@@ -7,18 +7,22 @@ import {
   mapVibeToClipCategory,
 } from "../types";
 
-test("createViralMontageSchema validates multi-video viral montage payload", () => {
+test("createViralMontageSchema validates multi-YouTube-link viral montage payload", () => {
   const parsed = createViralMontageSchema.safeParse({
     source_videos: [
       {
-        storage_path: "user-1/montage/1_car.mp4",
-        filename: "car.mp4",
-        duration_seconds: 18,
+        source_type: "youtube",
+        source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        video_id: "dQw4w9WgXcQ",
+        title: "Luxury Supercar Vlog",
+        duration_seconds: 240,
       },
       {
-        storage_path: "user-1/montage/2_watch.mp4",
-        filename: "watch.mp4",
-        duration_seconds: 24,
+        source_type: "youtube",
+        source_url: "https://youtu.be/9bZkp7q19f0",
+        video_id: "9bZkp7q19f0",
+        title: "Monaco Penthouse Tour",
+        duration_seconds: 310,
       },
     ],
     rights_confirmed: true,
@@ -34,12 +38,13 @@ test("createViralMontageSchema validates multi-video viral montage payload", () 
   assert.equal(parsed.success, true);
   if (parsed.success) {
     assert.equal(parsed.data.source_videos.length, 2);
+    assert.equal(parsed.data.source_videos[0].source_type, "youtube");
     assert.equal(parsed.data.clip_duration_seconds, 20);
     assert.equal(parsed.data.vibe, "luxury_money");
   }
 });
 
-test("createViralMontageSchema rejects missing rights confirmation or empty videos", () => {
+test("createViralMontageSchema rejects missing rights confirmation, empty videos, or invalid source", () => {
   const noVideos = createViralMontageSchema.safeParse({
     source_videos: [],
     rights_confirmed: true,
@@ -48,11 +53,21 @@ test("createViralMontageSchema rejects missing rights confirmation or empty vide
 
   const noRights = createViralMontageSchema.safeParse({
     source_videos: [
-      { storage_path: "u/a.mp4", filename: "a.mp4", duration_seconds: 15 },
+      {
+        source_type: "youtube",
+        source_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        duration_seconds: 120,
+      },
     ],
     rights_confirmed: false,
   });
   assert.equal(noRights.success, false);
+
+  const missingUrl = createViralMontageSchema.safeParse({
+    source_videos: [{ source_type: "youtube", title: "Missing URL" }],
+    rights_confirmed: true,
+  });
+  assert.equal(missingUrl.success, false);
 });
 
 test("viral montage duration tier & vibe mapping align with pricing engine", () => {

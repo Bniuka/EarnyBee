@@ -34,9 +34,9 @@ export type MontageClipCount = (typeof MONTAGE_CLIP_COUNTS)[number];
 export const MONTAGE_DURATIONS = [15, 20, 30] as const;
 export type MontageDurationSeconds = (typeof MONTAGE_DURATIONS)[number];
 
-export const MAX_MONTAGE_SOURCE_VIDEOS = 15;
-export const MAX_SINGLE_VIDEO_DURATION_SECONDS = 600; // 10 min per uploaded video
-export const MAX_TOTAL_POOL_DURATION_SECONDS = 3600; // 60 min combined footage
+export const MAX_MONTAGE_SOURCE_VIDEOS = 12;
+export const MAX_SINGLE_VIDEO_DURATION_SECONDS = 3600; // 60 min per YouTube video
+export const MAX_TOTAL_POOL_DURATION_SECONDS = 14400; // 4 hours combined YouTube footage
 
 export interface ViralVibeMeta {
   id: ViralVibe;
@@ -178,14 +178,34 @@ export const MONTAGE_PACING_OPTIONS: ReadonlyArray<{
   },
 ];
 
-export const uploadedMontageVideoSchema = z.object({
-  storage_path: z.string().trim().min(3).max(400),
-  filename: z.string().trim().min(1).max(200),
-  duration_seconds: z.number().min(1).max(MAX_SINGLE_VIDEO_DURATION_SECONDS),
-  size_bytes: z.number().int().min(0).optional(),
-  width: z.number().int().min(0).optional(),
-  height: z.number().int().min(0).optional(),
-});
+export const uploadedMontageVideoSchema = z
+  .object({
+    source_type: z.enum(["youtube", "upload"]).default("youtube"),
+    source_url: z.string().trim().url().optional(),
+    video_id: z.string().trim().min(6).max(32).optional(),
+    storage_path: z.string().trim().min(3).max(400).optional(),
+    title: z.string().trim().min(1).max(200).optional(),
+    filename: z.string().trim().min(1).max(200).optional(),
+    channel_name: z.string().trim().max(160).nullable().optional(),
+    thumbnail_url: z.string().trim().url().nullable().optional(),
+    duration_seconds: z
+      .number()
+      .min(1)
+      .max(MAX_SINGLE_VIDEO_DURATION_SECONDS)
+      .optional()
+      .default(60),
+    size_bytes: z.number().int().min(0).optional(),
+    width: z.number().int().min(0).optional(),
+    height: z.number().int().min(0).optional(),
+  })
+  .refine(
+    (v) =>
+      (v.source_type === "youtube" && Boolean(v.source_url)) ||
+      (v.source_type === "upload" && Boolean(v.storage_path)),
+    {
+      message: "Each video must provide a valid YouTube link.",
+    }
+  );
 
 export type UploadedMontageVideo = z.infer<typeof uploadedMontageVideoSchema>;
 
@@ -193,10 +213,10 @@ export const createViralMontageSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   source_videos: z
     .array(uploadedMontageVideoSchema)
-    .min(1, "Upload at least 1 video (2+ videos recommended for best montages).")
+    .min(1, "Add at least 1 YouTube link (2+ links recommended for best montages).")
     .max(
       MAX_MONTAGE_SOURCE_VIDEOS,
-      `You can upload up to ${MAX_MONTAGE_SOURCE_VIDEOS} videos per viral montage batch.`
+      `You can add up to ${MAX_MONTAGE_SOURCE_VIDEOS} YouTube links per viral montage batch.`
     ),
   rights_confirmed: z.literal(true, {
     errorMap: () => ({

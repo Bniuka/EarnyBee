@@ -101,7 +101,7 @@ const FEATURES = [
   {
     title: "Multi-Video Viral Montage Maker",
     description:
-      "Upload several raw clips at once — AI captures luxury, calm nature, happy, or hustle scenes across every video, smart-crops each shot, and stitches viral 20s edits with quotes & music.",
+      "Paste several YouTube links at once — AI captures luxury, calm nature, happy, or hustle scenes across every video, smart-crops each shot, and stitches viral 20s edits with quotes & music.",
     icon: Video,
     badge: "New Mode",
     badgeVariant: "magenta" as const,
@@ -501,7 +501,7 @@ export function EarnyBeeLanding() {
                     <span className="rounded-full bg-pink-500/25 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-pink-100">
                       New
                     </span>
-                    Or upload several clips for a 20s Viral Montage
+                    Or paste several YouTube links for a 20s Viral Montage
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
                 </div>

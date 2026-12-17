@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -10,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from app.config import Settings
 from app.db.supabase_client import WorkerRepository
 from app.services.audio_assets import resolve_clip_audio_bundle
+from app.services.youtube_downloader import download_youtube_video
 from app.services.viral_montage.analyzer import (
     MontagePlan,
     PlannedShot,
@@ -155,39 +157,98 @@ def process_viral_montage_job(
     )
 
     try:
-        # 1. Download all uploaded source videos
+        # 1. Download all source videos (YouTube links with local cache OR legacy storage_path)
         repo.update_job(job_id, status="exporting", progress=10)
         sources_dir = work_dir / "sources"
         sources_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = settings.resolve_temp_dir() / "_source_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+        res_lower = resolution.lower()
+        target_yt_height = 1080 if "1080" in res_lower else (480 if "480" in res_lower else 720)
         local_sources: List[SourceVideoInput] = []
+        download_errors: List[str] = []
 
         for idx, item in enumerate(raw_sources):
             if repo.is_project_or_job_cancelled(job_id, project_id):
                 return {"final_status": "cancelled", "clips_rendered": 0, "clips_failed": 0, "detail": "Project deleted"}
 
-            if not isinstance(item, dict) or not item.get("storage_path"):
+            if not isinstance(item, dict):
                 continue
-            sp = str(item["storage_path"])
-            fname = str(item.get("filename") or f"video_{idx + 1}.mp4")
-            ext = Path(fname).suffix.lower() or Path(sp).suffix.lower() or ".mp4"
-            if ext not in (".mp4", ".mov", ".webm", ".mkv"):
-                ext = ".mp4"
-            dest = sources_dir / f"src_{idx:02d}{ext}"
-            logger.info("Montage job %s: downloading source %d/%d (%s)", job_id, idx + 1, len(raw_sources), fname)
-            repo.download_source_video(sp, dest)
-            local_sources.append(
-                SourceVideoInput(
-                    source_index=idx,
-                    path=dest,
-                    filename=fname,
-                    duration_seconds=float(item.get("duration_seconds") or 0.0),
+
+            src_type = str(item.get("source_type") or ("youtube" if item.get("source_url") else "upload"))
+            src_url = str(item.get("source_url") or "").strip()
+            sp = str(item.get("storage_path") or "").strip()
+            label_name = str(item.get("title") or item.get("filename") or f"video_{idx + 1}.mp4")
+
+            if src_type == "youtube" and src_url:
+                vid_id = str(item.get("video_id") or "").strip()
+                if not vid_id:
+                    m = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", src_url)
+                    vid_id = m.group(1) if m else f"yt_{idx:02d}"
+                cached_dest = cache_dir / f"yt_{vid_id}_{target_yt_height}p.mp4"
+                try:
+                    if cached_dest.exists() and cached_dest.stat().st_size > 0:
+                        logger.info(
+                            "Montage job %s: reusing cached YouTube video %d/%d (%s)",
+                            job_id,
+                            idx + 1,
+                            len(raw_sources),
+                            vid_id,
+                        )
+                    else:
+                        logger.info(
+                            "Montage job %s: downloading YouTube video %d/%d (<=%dp) %s",
+                            job_id,
+                            idx + 1,
+                            len(raw_sources),
+                            target_yt_height,
+                            src_url,
+                        )
+                        download_youtube_video(
+                            src_url,
+                            cached_dest,
+                            settings,
+                            max_height=target_yt_height,
+                        )
+                    local_sources.append(
+                        SourceVideoInput(
+                            source_index=idx,
+                            path=cached_dest,
+                            filename=label_name,
+                            duration_seconds=float(item.get("duration_seconds") or 0.0),
+                        )
+                    )
+                except Exception as yt_exc:
+                    logger.warning(
+                        "Montage job %s: failed downloading YouTube link %s (%s)",
+                        job_id,
+                        src_url,
+                        yt_exc,
+                    )
+                    download_errors.append(str(yt_exc))
+            elif sp:
+                ext = Path(label_name).suffix.lower() or Path(sp).suffix.lower() or ".mp4"
+                if ext not in (".mp4", ".mov", ".webm", ".mkv"):
+                    ext = ".mp4"
+                dest = sources_dir / f"src_{idx:02d}{ext}"
+                logger.info("Montage job %s: downloading source %d/%d (%s)", job_id, idx + 1, len(raw_sources), label_name)
+                repo.download_source_video(sp, dest)
+                local_sources.append(
+                    SourceVideoInput(
+                        source_index=idx,
+                        path=dest,
+                        filename=label_name,
+                        duration_seconds=float(item.get("duration_seconds") or 0.0),
+                    )
                 )
-            )
+
             dl_pct = 10 + int(((idx + 1) / max(1, len(raw_sources))) * 15)
             repo.update_job(job_id, progress=min(25, dl_pct))
 
         if not local_sources:
-            raise RuntimeError("Could not download any uploaded source videos for this montage.")
+            detail = download_errors[0] if download_errors else "Could not download any source YouTube videos for this montage."
+            raise RuntimeError(detail)
 
         # Probe source dimensions once for saved-plan re-renders
         import cv2
