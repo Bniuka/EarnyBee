@@ -7,7 +7,7 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import cv2
 import httpx
@@ -83,24 +83,31 @@ FALLBACK_VIRAL_QUOTES: Dict[str, List[str]] = {
 
 VIBE_VISION_DESCRIPTIONS: Dict[str, str] = {
     "luxury_money": (
-        "Luxury, wealth, high-status lifestyle, supercars, sports cars, watches, jewelry, "
-        "cash, designer fashion, penthouses, private travel, upscale restaurants, confident main-character portraits."
+        "LUXURY & MONEY B-ROLL ONLY: supercars, sports cars, Ferrari, Lamborghini, Rolls-Royce, Porsche, "
+        "car interiors/steering wheels, luxury watches, jewelry, cash/money, yachts, private jets, helicopters, "
+        "penthouses, infinity pools, exotic villas, luxury hotels, upscale restaurants, designer fashion, "
+        "night city skylines, confident main-character lifestyle shots. "
+        "STRICTLY REJECT: boring indoor talking-to-camera vlog closeups, podcast desks, YouTube subscribe end-screens, "
+        "text/chart slides, black frames, or plain hallways."
     ),
     "calm_environment": (
-        "Calm, peaceful, serene environment: nature, ocean, sunset, sunrise, trees, mountains, "
-        "rain, coffee, aesthetic architecture, cozy warm lighting, peaceful skies, tranquil scenic views."
+        "CALM & SERENE ENVIRONMENT ONLY: nature, ocean waves, beaches, sunsets, sunrises, mountains, forests, "
+        "trees, peaceful skies, rain, lakes, waterfalls, cozy coffee/morning light, scenic architecture, tranquil views. "
+        "STRICTLY REJECT: loud talking heads, crowded indoor rooms, text graphics, YouTube end-screens, or blurry shots."
     ),
     "happy_vibes": (
-        "Happy, joyful, uplifting good vibes: genuine smiles, laughter, friends hanging out, "
-        "sunshine, beach, travel fun, celebrations, dancing, warm bright energetic moments."
+        "HAPPY & GOOD VIBES ONLY: genuine big smiles, laughter, friends hanging out, sunny beaches, road trips, "
+        "travel adventures, dancing, celebrations, golden sunlight, joyful energetic moments. "
+        "STRICTLY REJECT: gloomy dark indoor monologues, text screens, YouTube end-screens, or sad/neutral faces."
     ),
     "hustle_grind": (
-        "Hustle, discipline, late-night grind, workouts, running, gym, neon desk setups, coding/working on laptops, "
-        "focused ambition, dark moody cinematic dedication, early morning training."
+        "HUSTLE & GRIND ONLY: workouts, gym lifting, running, training, boxing, late-night coding/desk setups, "
+        "neon monitors, studying/working intently, dark moody cinematic focus, early-morning discipline. "
+        "STRICTLY REJECT: casual lounging, YouTube subscribe end-screens, blank title cards, or off-topic chatter."
     ),
     "aesthetic_mix": (
-        "Visually striking, cinematic, sharp, well-composed highlight frames with strong lighting, "
-        "clean framing, dynamic movement, and viral aesthetic appeal."
+        "VISUALLY CINEMATIC AESTHETIC B-ROLL: striking lighting, sharp composition, dynamic scenes, cars, travel, "
+        "architecture, nature, lifestyle highlights. STRICTLY REJECT: YouTube end-screens, text slides, or plain talking-head walls."
     ),
 }
 
@@ -143,8 +150,10 @@ class CandidateShot:
     motion: float
     warmth: float
     has_face: bool
+    face_area_ratio: float
     cv_vibe_score: float
     thumb_bgr: np.ndarray
+    tiny_gray: np.ndarray  # 16x16 perceptual fingerprint to reject near-duplicate frames
 
 
 @dataclass
@@ -193,18 +202,18 @@ def _load_yunet_detector() -> Optional[Any]:
 def _detect_focus_point(
     frame_bgr: np.ndarray,
     yunet: Optional[Any],
-) -> Tuple[float, float, bool]:
+) -> Tuple[float, float, bool, float]:
     """
-    Finds the best normalized (x, y) focus center in [0.0..1.0] for smart cropping:
+    Finds the best normalized (x, y) focus center in [0.0..1.0] for smart cropping
+    plus (has_face, face_area_ratio):
       1. Largest/highest-confidence face via YuNet (biased slightly above chin)
       2. Fallback: Sobel gradient/saliency center of mass so cars, watches,
          buildings, laptops, and scenery remain centered.
     """
     h, w = frame_bgr.shape[:2]
     if h <= 0 or w <= 0:
-        return (0.5, 0.45, False)
+        return (0.5, 0.45, False, 0.0)
 
-    # Downscale for ultra-fast detection
     scale = min(1.0, 360.0 / float(max(w, h)))
     sw = max(32, int(round(w * scale)))
     sh = max(32, int(round(h * scale)))
@@ -216,22 +225,22 @@ def _detect_focus_point(
             _, faces = yunet.detect(small)
             if faces is not None and len(faces) > 0:
                 best = max(faces, key=lambda f: float(f[2] * f[3]) * float(f[14]))
+                face_area_ratio = float(best[2] * best[3]) / float(max(1, sw * sh))
                 fx = (float(best[0]) + float(best[2]) * 0.5) / float(sw)
                 fy = (float(best[1]) + float(best[3]) * 0.45) / float(sh)
                 return (
                     max(0.15, min(0.85, fx)),
                     max(0.15, min(0.75, fy)),
                     True,
+                    face_area_ratio,
                 )
         except Exception:
             pass
 
-    # Visual saliency / edge energy centroid fallback
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
     mag = cv2.magnitude(gx, gy)
-    # Weight center slightly higher to avoid extreme corner HUD/logos pulling focus
     ys = np.linspace(-1.0, 1.0, sh, dtype=np.float32)[:, None]
     xs = np.linspace(-1.0, 1.0, sw, dtype=np.float32)[None, :]
     center_prior = np.exp(-(xs * xs * 0.6 + ys * ys * 0.6))
@@ -242,33 +251,36 @@ def _detect_focus_point(
         row_indices = np.arange(sh, dtype=np.float32)[:, None]
         cx = float((weight * col_indices).sum() / total) / float(sw)
         cy = float((weight * row_indices).sum() / total) / float(sh)
-        # Blend gently toward center so crops stay rock-steady
         cx = 0.72 * cx + 0.28 * 0.5
         cy = 0.72 * cy + 0.28 * 0.48
         return (
             max(0.18, min(0.82, cx)),
             max(0.18, min(0.78, cy)),
             False,
+            0.0,
         )
 
-    return (0.5, 0.48, False)
+    return (0.5, 0.48, False, 0.0)
 
 
 def _compute_frame_metrics(
     frame_bgr: np.ndarray,
     prev_bgr: Optional[np.ndarray],
-) -> Dict[str, float]:
-    """Computes fast visual aesthetics metrics on a resized frame."""
+) -> Tuple[Dict[str, float], np.ndarray]:
+    """Computes fast visual aesthetics metrics + 16x16 perceptual fingerprint."""
     small = cv2.resize(frame_bgr, (240, 135), interpolation=cv2.INTER_AREA)
     gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
     hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+    tiny_gray = cv2.resize(gray, (16, 16), interpolation=cv2.INTER_AREA)
 
     sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     brightness = float(gray.mean())
     contrast = float(gray.std())
     saturation = float(hsv[:, :, 1].mean())
+    # Detect flat graphic/title-card/end-screen frames (huge ratio of identical dark/light pixels)
+    dark_frac = float((gray < 18).mean())
+    bright_frac = float((gray > 240).mean())
 
-    # Warmth: red channel minus blue channel
     b_mean = float(small[:, :, 0].mean())
     r_mean = float(small[:, :, 2].mean())
     warmth = r_mean - b_mean
@@ -279,19 +291,25 @@ def _compute_frame_metrics(
         prev_gray = cv2.cvtColor(prev_small, cv2.COLOR_BGR2GRAY)
         motion = float(cv2.absdiff(gray, prev_gray).mean())
 
-    return {
-        "sharpness": sharpness,
-        "brightness": brightness,
-        "contrast": contrast,
-        "saturation": saturation,
-        "warmth": warmth,
-        "motion": motion,
-    }
+    return (
+        {
+            "sharpness": sharpness,
+            "brightness": brightness,
+            "contrast": contrast,
+            "saturation": saturation,
+            "warmth": warmth,
+            "motion": motion,
+            "dark_frac": dark_frac,
+            "bright_frac": bright_frac,
+        },
+        tiny_gray,
+    )
 
 
 def _score_candidate_for_vibe(
     metrics: Dict[str, float],
     has_face: bool,
+    face_area_ratio: float,
     vibe: str,
 ) -> float:
     """Heuristic visual quality & vibe-fit score in [0..100]."""
@@ -301,81 +319,105 @@ def _score_candidate_for_vibe(
     saturation = metrics["saturation"]
     warmth = metrics["warmth"]
     motion = metrics["motion"]
+    dark_frac = metrics["dark_frac"]
+    bright_frac = metrics["bright_frac"]
 
-    # Reject near-black or completely washed-out frames
-    if brightness < 16.0 or brightness > 242.0 or contrast < 10.0:
-        return 5.0
+    # Reject near-black, blown-out, static graphic/title cards, or frozen end-screens
+    if (
+        brightness < 18.0
+        or brightness > 238.0
+        or contrast < 12.0
+        or dark_frac > 0.65
+        or bright_frac > 0.65
+    ):
+        return 3.0
 
-    sharp_norm = min(1.0, math.log1p(max(0.0, sharpness)) / 6.0)
+    # Cap Laplacian variance so sharp graphic text boxes don't beat real cinematic footage
+    sharp_norm = min(1.0, math.log1p(min(800.0, max(0.0, sharpness))) / 6.7)
     contrast_norm = min(1.0, contrast / 68.0)
     sat_norm = min(1.0, saturation / 135.0)
-    # Exposure bell curve centered around mid-brightness
     exp_norm = max(0.0, 1.0 - abs(brightness - 118.0) / 115.0)
-    # Smooth cinematic motion sweet spot (5..32)
-    motion_norm = max(0.15, 1.0 - abs(motion - 16.0) / 36.0)
+    # Penalize completely frozen frames (< 1.5 diff = static title card / end-screen)
+    if motion < 1.5:
+        motion_norm = 0.1
+    else:
+        motion_norm = max(0.2, 1.0 - abs(motion - 16.0) / 38.0)
     warm_norm = max(0.0, min(1.0, (warmth + 30.0) / 70.0))
+
+    # For luxury & calm themes, penalize giant talking-head vlog closeups (prefer B-roll & wide lifestyle!)
+    talking_head_penalty = 0.0
+    if has_face and face_area_ratio > 0.14 and vibe in ("luxury_money", "calm_environment"):
+        talking_head_penalty = 18.0
+    elif has_face and face_area_ratio > 0.08 and vibe == "calm_environment":
+        talking_head_penalty = 12.0
 
     if vibe == "luxury_money":
         score = (
-            30.0 * sharp_norm
+            26.0 * sharp_norm
             + 24.0 * contrast_norm
-            + 16.0 * sat_norm
-            + 14.0 * motion_norm
-            + 8.0 * exp_norm
-            + (10.0 if has_face else 4.0)
+            + 20.0 * sat_norm
+            + 20.0 * motion_norm
+            + 10.0 * exp_norm
+            - talking_head_penalty
         )
     elif vibe == "calm_environment":
-        calm_motion = max(0.2, 1.0 - abs(motion - 8.0) / 28.0)
+        calm_motion = 0.15 if motion < 1.0 else max(0.25, 1.0 - abs(motion - 8.0) / 28.0)
         score = (
-            26.0 * sharp_norm
-            + 24.0 * sat_norm
-            + 20.0 * exp_norm
+            24.0 * sharp_norm
+            + 26.0 * sat_norm
+            + 22.0 * exp_norm
             + 18.0 * calm_motion
-            + 12.0 * contrast_norm
+            + 10.0 * contrast_norm
+            - talking_head_penalty
         )
     elif vibe == "happy_vibes":
         bright_bonus = max(0.0, min(1.0, (brightness - 55.0) / 110.0))
         score = (
-            22.0 * sharp_norm
-            + 22.0 * sat_norm
+            20.0 * sharp_norm
+            + 24.0 * sat_norm
             + 18.0 * warm_norm
             + 14.0 * bright_bonus
-            + 12.0 * motion_norm
-            + (12.0 if has_face else 2.0)
+            + 14.0 * motion_norm
+            + (10.0 if has_face else 2.0)
         )
     elif vibe == "hustle_grind":
-        moody_bonus = max(0.0, 1.0 - abs(brightness - 85.0) / 95.0)
+        moody_bonus = max(0.0, 1.0 - abs(brightness - 88.0) / 95.0)
         score = (
-            26.0 * sharp_norm
+            24.0 * sharp_norm
             + 26.0 * contrast_norm
             + 18.0 * moody_bonus
-            + 18.0 * motion_norm
-            + (12.0 if has_face else 5.0)
+            + 22.0 * motion_norm
+            + (10.0 if has_face and face_area_ratio < 0.18 else 5.0)
         )
-    else:  # aesthetic_mix
+    else:
         score = (
-            28.0 * sharp_norm
+            26.0 * sharp_norm
             + 22.0 * contrast_norm
             + 20.0 * sat_norm
-            + 16.0 * motion_norm
-            + 10.0 * exp_norm
-            + (6.0 if has_face else 3.0)
+            + 20.0 * motion_norm
+            + 12.0 * exp_norm
+            - (talking_head_penalty * 0.5)
         )
 
     return round(max(1.0, min(99.0, score)), 2)
+
+
+def _is_visually_similar(a: np.ndarray, b: np.ndarray, threshold: float = 9.5) -> bool:
+    """Returns True if two 16x16 grayscale thumbnails represent the same static shot/room."""
+    return float(cv2.absdiff(a, b).mean()) < threshold
 
 
 def extract_candidate_shots(
     sources: Sequence[SourceVideoInput],
     vibe: str,
     pacing: str,
-    max_candidates: int = 32,
+    max_candidates: int = 96,
 ) -> List[CandidateShot]:
     """
-    Scans EVERY uploaded video with OpenCV, finds sharp, well-composed,
-    non-overlapping candidate windows across the full timeline, computes
-    face/saliency focus centers for smart cropping, and returns the top
-    balanced pool across all uploaded videos.
+    Scans EVERY source video richly across its entire usable timeline (skipping
+    YouTube intros and subscribe end-screens), deduplicates visually repetitive
+    shots, computes face/saliency focus centers, and returns a large balanced pool
+    ready for Gemini Vision multi-sheet inspection.
     """
     if not sources:
         return []
@@ -385,8 +427,9 @@ def extract_candidate_shots(
     nominal_shot = round((min_shot + max_shot) * 0.5, 2)
 
     per_video_raw: List[List[CandidateShot]] = []
-    # Aim to sample enough candidate timestamps per video to capture variety
-    target_samples_per_video = max(6, min(18, int(math.ceil(48 / max(1, len(sources))))))
+    # Sample richly per video (up to ~65 probes per video for long YouTube videos)
+    per_video_budget = max(16, int(math.ceil(max_candidates * 1.6 / max(1, len(sources)))))
+    per_video_budget = min(68, per_video_budget)
 
     for src in sources:
         cap = cv2.VideoCapture(str(src.path))
@@ -415,20 +458,26 @@ def extract_candidate_shots(
             shot_len = min(nominal_shot, max(0.8, duration * 0.85))
             usable_span = max(0.0, duration - shot_len)
 
-            if usable_span <= 0.3:
+            if usable_span <= 0.5:
                 sample_starts = [0.0]
             else:
-                # Keep slight margin from very first/last 0.15s fade-in/out when video is long enough
-                margin = min(0.35, usable_span * 0.05)
-                span_start = margin
-                span_end = max(span_start, usable_span - margin)
-                n_samples = max(
-                    2,
-                    min(
-                        target_samples_per_video,
-                        int(max(2, round(duration / max(1.0, shot_len * 0.85)))),
-                    ),
-                )
+                # Skip YouTube channel intros and subscribe end-screen outros on longer videos!
+                if duration >= 60.0:
+                    start_margin = min(15.0, max(4.0, duration * 0.03))
+                    end_margin = min(45.0, max(22.0, duration * 0.06))
+                elif duration >= 25.0:
+                    start_margin = 1.5
+                    end_margin = min(6.0, duration * 0.12)
+                else:
+                    start_margin = min(0.3, usable_span * 0.04)
+                    end_margin = min(0.3, usable_span * 0.04)
+
+                span_start = min(start_margin, usable_span * 0.25)
+                span_end = max(span_start + 0.5, usable_span - end_margin)
+                effective_span = max(0.5, span_end - span_start)
+
+                max_non_overlap = max(2, int(effective_span / max(1.8, shot_len * 1.15)))
+                n_samples = max(2, min(per_video_budget, max_non_overlap))
                 sample_starts = [
                     float(t) for t in np.linspace(span_start, span_end, num=n_samples)
                 ]
@@ -447,11 +496,13 @@ def extract_candidate_shots(
                 if not ok_mid or mid_frame is None:
                     continue
 
-                metrics = _compute_frame_metrics(mid_frame, prev_frame if ok_prev else None)
-                fx, fy, has_face = _detect_focus_point(mid_frame, yunet)
-                score = _score_candidate_for_vibe(metrics, has_face, vibe)
+                metrics, tiny_gray = _compute_frame_metrics(mid_frame, prev_frame if ok_prev else None)
+                fx, fy, has_face, face_ratio = _detect_focus_point(mid_frame, yunet)
+                score = _score_candidate_for_vibe(metrics, has_face, face_ratio, vibe)
+                if score <= 5.0:
+                    continue
 
-                thumb = cv2.resize(mid_frame, (240, 150), interpolation=cv2.INTER_AREA)
+                thumb = cv2.resize(mid_frame, (280, 168), interpolation=cv2.INTER_AREA)
                 video_candidates.append(
                     CandidateShot(
                         shot_id="",
@@ -473,25 +524,45 @@ def extract_candidate_shots(
                         motion=metrics["motion"],
                         warmth=metrics["warmth"],
                         has_face=has_face,
+                        face_area_ratio=face_ratio,
                         cv_vibe_score=score,
                         thumb_bgr=thumb,
+                        tiny_gray=tiny_gray,
                     )
                 )
 
-            # Sort this video's candidates by vibe score and deduplicate overlapping windows
+            # Deduplicate temporally AND visually (so 40 frames of the same indoor talking-head room collapse to 1!)
             video_candidates.sort(key=lambda c: c.cv_vibe_score, reverse=True)
             deduped: List[CandidateShot] = []
-            min_gap = max(1.6, shot_len * 1.15)
+            min_gap = max(2.2, shot_len * 1.4)
+            if duration >= 120.0:
+                min_gap = max(4.5, shot_len * 2.4)
+
             for cand in video_candidates:
-                if all(abs(cand.mid_time - kept.mid_time) >= min_gap for kept in deduped):
+                if any(abs(cand.mid_time - kept.mid_time) < min_gap for kept in deduped):
+                    continue
+                if any(_is_visually_similar(cand.tiny_gray, kept.tiny_gray, threshold=9.0) for kept in deduped):
+                    continue
+                deduped.append(cand)
+
+            # Relax visual similarity slightly if video was very short/uniform
+            if len(deduped) < 4 and len(video_candidates) > len(deduped):
+                for cand in video_candidates:
+                    if cand in deduped:
+                        continue
+                    if any(abs(cand.mid_time - kept.mid_time) < max(1.6, shot_len * 1.05) for kept in deduped):
+                        continue
                     deduped.append(cand)
-            if not deduped and video_candidates:
-                deduped = [video_candidates[0]]
+                    if len(deduped) >= 8:
+                        break
+
+            # Sort kept shots chronologically inside each video for clean visual inspection
+            deduped.sort(key=lambda c: c.mid_time)
             per_video_raw.append(deduped)
         finally:
             cap.release()
 
-    # Round-robin pick across ALL uploaded videos so every video contributes its best moments
+    # Round-robin pick across ALL videos so every video contributes evenly to the pool
     selected: List[CandidateShot] = []
     round_idx = 0
     while len(selected) < max_candidates:
@@ -506,12 +577,13 @@ def extract_candidate_shots(
             break
         round_idx += 1
 
-    # Assign clean sequential IDs S01, S02, ...
+    # Assign clean sequential IDs S01..S99 or S001..S144
+    pad = 3 if len(selected) >= 100 else 2
     for idx, cand in enumerate(selected, start=1):
-        cand.shot_id = f"S{idx:02d}"
+        cand.shot_id = f"S{idx:0{pad}d}"
 
     logger.info(
-        "Viral montage analyzer extracted %d candidate shots across %d uploaded video(s) for vibe=%s",
+        "Viral montage analyzer extracted %d distinct candidate shots across %d video(s) for vibe=%s",
         len(selected),
         len(sources),
         vibe,
@@ -519,49 +591,69 @@ def extract_candidate_shots(
     return selected
 
 
+def build_contact_sheets(
+    candidates: Sequence[CandidateShot],
+    work_dir: Path,
+    tiles_per_sheet: int = 36,
+    cols: int = 6,
+) -> List[Path]:
+    """
+    Renders 1..N crisp contact-sheet JPEGs (up to 36 tiles per sheet at 280x168)
+    so Gemini Vision can visually inspect 90-108+ candidate scenes cleanly.
+    """
+    if not candidates:
+        raise ValueError("Cannot build contact sheet from empty candidate list.")
+
+    tile_w, tile_h = 280, 168
+    sheet_paths: List[Path] = []
+    total_sheets = int(math.ceil(len(candidates) / float(tiles_per_sheet)))
+
+    for sheet_idx in range(total_sheets):
+        chunk = candidates[sheet_idx * tiles_per_sheet : (sheet_idx + 1) * tiles_per_sheet]
+        rows = int(math.ceil(len(chunk) / float(cols)))
+        sheet = np.zeros((rows * tile_h, cols * tile_w, 3), dtype=np.uint8)
+
+        for idx, cand in enumerate(chunk):
+            r = idx // cols
+            c = idx % cols
+            y0, x0 = r * tile_h, c * tile_w
+            tile = cand.thumb_bgr.copy()
+            if tile.shape[0] != tile_h or tile.shape[1] != tile_w:
+                tile = cv2.resize(tile, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
+
+            mins = int(cand.mid_time // 60)
+            secs = int(cand.mid_time % 60)
+            label = f"{cand.shot_id} V{cand.source_index + 1} {mins}:{secs:02d}"
+            cv2.rectangle(tile, (4, 4), (192, 30), (10, 10, 14), -1)
+            cv2.rectangle(tile, (4, 4), (192, 30), (255, 255, 255), 1)
+            cv2.putText(
+                tile,
+                label,
+                (10, 22),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (255, 255, 255),
+                1,
+                cv2.LINE_AA,
+            )
+            sheet[y0 : y0 + tile_h, x0 : x0 + tile_w] = tile
+
+        out_path = work_dir / f"viral_montage_sheet_{sheet_idx + 1}.jpg"
+        cv2.imwrite(str(out_path), sheet, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        sheet_paths.append(out_path)
+
+    return sheet_paths
+
+
 def build_contact_sheet(
     candidates: Sequence[CandidateShot],
     output_path: Path,
     cols: int = 6,
 ) -> Path:
-    """
-    Renders a crisp, labeled contact-sheet JPEG of all candidate keyframes
-    so Gemini Vision can visually inspect every moment across all uploaded videos.
-    """
-    if not candidates:
-        raise ValueError("Cannot build contact sheet from empty candidate list.")
-
-    tile_w, tile_h = 240, 150
-    rows = int(math.ceil(len(candidates) / float(cols)))
-    sheet = np.zeros((rows * tile_h, cols * tile_w, 3), dtype=np.uint8)
-
-    for idx, cand in enumerate(candidates):
-        r = idx // cols
-        c = idx % cols
-        y0, x0 = r * tile_h, c * tile_w
-        tile = cand.thumb_bgr.copy()
-        if tile.shape[0] != tile_h or tile.shape[1] != tile_w:
-            tile = cv2.resize(tile, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
-
-        # Draw crisp top-left label pill: "S01 | V1 0:04"
-        mins = int(cand.mid_time // 60)
-        secs = int(cand.mid_time % 60)
-        label = f"{cand.shot_id} V{cand.source_index + 1} {mins}:{secs:02d}"
-        cv2.rectangle(tile, (4, 4), (166, 28), (12, 12, 16), -1)
-        cv2.rectangle(tile, (4, 4), (166, 28), (255, 255, 255), 1)
-        cv2.putText(
-            tile,
-            label,
-            (9, 21),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
-            (255, 255, 255),
-            1,
-            cv2.LINE_AA,
-        )
-        sheet[y0 : y0 + tile_h, x0 : x0 + tile_w] = tile
-
-    cv2.imwrite(str(output_path), sheet, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
+    """Backward-compatible single contact sheet helper."""
+    sheets = build_contact_sheets(candidates, output_path.parent, tiles_per_sheet=len(candidates), cols=cols)
+    if sheets and sheets[0] != output_path:
+        sheets[0].replace(output_path)
     return output_path
 
 
@@ -569,7 +661,6 @@ def _parse_json_from_text(raw: str) -> Optional[Dict[str, Any]]:
     text = raw.strip()
     if not text:
         return None
-    # Strip markdown code fences if present
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
@@ -588,7 +679,7 @@ def _parse_json_from_text(raw: str) -> Optional[Dict[str, Any]]:
 
 
 def _call_gemini_vision_planner(
-    contact_sheet_path: Path,
+    sheet_paths: Sequence[Path],
     candidates: Sequence[CandidateShot],
     vibe: str,
     custom_prompt: str,
@@ -597,90 +688,102 @@ def _call_gemini_vision_planner(
     pacing: str,
     custom_quotes: Sequence[str],
     settings: Settings,
-) -> Optional[List[Dict[str, Any]]]:
+) -> Optional[Dict[str, Any]]:
     """
-    Calls Gemini Vision REST API with the candidate contact sheet to visually
-    select the strongest vibe-matching moments across all uploaded videos and
-    generate viral social-media overlay quotes.
+    Calls Gemini Vision REST API with ALL candidate contact sheets so Gemini
+    visually inspects every moment, filters strictly for the user's target theme,
+    scores all on-theme shots, and builds N completely non-overlapping montages.
     """
     api_key = settings.gemini_api_key.strip()
     if not api_key:
+        logger.warning(
+            "GEMINI_API_KEY is not set on worker — skipping Gemini Vision and using OpenCV fallback."
+        )
         return None
 
-    image_b64 = base64.b64encode(contact_sheet_path.read_bytes()).decode("ascii")
     min_shot, max_shot = PACING_SHOT_DURATION.get(pacing, (1.6, 2.3))
     avg_shot = (min_shot + max_shot) * 0.5
-    shots_per_clip = max(4, min(16, int(round(target_duration / avg_shot))))
+    shots_per_clip = max(5, min(14, int(round(target_duration / avg_shot))))
 
     vibe_desc = VIBE_VISION_DESCRIPTIONS.get(vibe, VIBE_VISION_DESCRIPTIONS["aesthetic_mix"])
-    shot_catalog_lines = [
-        f"- {c.shot_id}: Video V{c.source_index + 1} ({c.source_filename}), "
-        f"window {c.start_time:.1f}s-{c.end_time:.1f}s, cv_quality={c.cv_vibe_score:.0f}/100"
-        for c in candidates
-    ]
+    video_names = sorted({(c.source_index + 1, c.source_filename) for c in candidates})
+    video_list_str = "\n".join(f"- V{i}: {name}" for i, name in video_names)
 
     user_quotes_note = ""
     if custom_quotes:
         quoted = "; ".join(f'Clip {i + 1}: "{q}"' for i, q in enumerate(custom_quotes))
         user_quotes_note = (
-            f"\nUSER CUSTOM OVERLAY QUOTES (use these verbatim for the corresponding clip indices): {quoted}"
+            f"\nUSER CUSTOM OVERLAY QUOTES (use verbatim for corresponding clips): {quoted}"
         )
 
     custom_focus_note = (
         f"\nUSER EXTRA VISUAL FOCUS: {custom_prompt}" if custom_prompt.strip() else ""
     )
 
-    prompt = f"""You are a viral short-form video editor creating {num_clips} distinct ~{int(target_duration)}-second viral social-media montage edits (like Instagram Reels / TikTok aesthetic edits).
+    first_id = candidates[0].shot_id
+    last_id = candidates[-1].shot_id
 
-TARGET VIBE: {vibe}
-WHAT TO LOOK FOR VISUALLY: {vibe_desc}{custom_focus_note}{user_quotes_note}
+    prompt = f"""You are an elite viral short-form video editor inspecting {len(candidates)} candidate frames (labeled {first_id}..{last_id}) across {len(sheet_paths)} contact sheet image(s) extracted from these source videos:
+{video_list_str}
 
-The attached contact sheet shows candidate moments labeled S01..S{len(candidates):02d} extracted from the user's uploaded videos:
-{chr(10).join(shot_catalog_lines)}
+TARGET THEME / VIBE: {vibe}
+VISUAL CRITERIA: {vibe_desc}{custom_focus_note}{user_quotes_note}
 
-TASK:
-1. Inspect every tile visually. Prioritize tiles that GENUINELY match the target vibe ({vibe}) and look crisp, aesthetic, and viral. Avoid blurry, dark, awkward, or off-vibe tiles whenever better tiles exist.
-2. Mix shots across ALL uploaded videos (V1, V2, ...) so each montage feels dynamic and rich.
-3. Create EXACTLY {num_clips} montage plans. Each montage must list {shots_per_clip} shot_ids in an intentional cinematic arc (strongest hook visual first -> rhythmic escalation -> memorable closer). Never put the exact same shot_id twice in a row.
-4. Make each of the {num_clips} variations genuinely different (different opener, different order/combination, different viral overlay quote).
-5. Write a short, punchy viral overlay quote (5 to 14 words) matching the vibe and what's visible in the footage (examples: "Trust me bro, 2027 is personal." / "No celebration until I shut every mouth that doubted me" / "Peace hits different when you stop rushing.").
+CRITICAL RULES (MUST FOLLOW 100%):
+1. LOOK AT EVERY TILE IMAGE CAREFULLY. Identify ALL tiles that genuinely match the theme "{vibe}".
+   - Give each matching tile a `theme_score` from 1 to 10 (10 = iconic textbook match like a supercar/yacht/watch/cash for luxury_money, or breathtaking sunset/ocean/forest for calm_environment; 1-4 = off-theme talking head / plain room / YouTube end-screen / text slide -> EXCLUDE these!).
+   - Write an accurate 2-5 word visual `label` describing what is ACTUALLY visible in that tile (e.g. "Red Ferrari exterior", "Gold Rolex close-up", "St Barths yacht view").
+2. Build EXACTLY {num_clips} completely UNIQUE montage plans of ~{int(target_duration)}s ({shots_per_clip} shots each).
+3. ZERO DUPLICATES INSIDE A CLIP: NEVER use the same `shot_id` more than once inside a single montage!
+4. ZERO RECYCLED CLIPS ACROSS THE BATCH: Give each of the {num_clips} montages a DIFFERENT set of `shot_id`s from the other montages whenever enough matching shots exist! Mix shots from different videos (V1, V2, V3...) inside every montage.
+5. Write a punchy viral overlay quote (5 to 14 words) for each montage matching the theme.
 
-Return STRICT JSON ONLY with this exact structure:
+Return STRICT JSON ONLY:
 {{
+  "matching_shots": [
+    {{"shot_id": "{first_id}", "theme_score": 9, "label": "Short real visual description"}}
+  ],
   "montages": [
     {{
       "overlay_quote": "Short punchy viral hook line",
       "score": 95,
-      "reason": "1 sentence explaining which visual vibe moments were captured across the uploaded videos",
+      "reason": "1 sentence describing the exact theme-matched visuals captured across the videos",
       "shots": [
-        {{"shot_id": "S01", "duration": {avg_shot:.2f}, "label": "Short 2-4 word visual label"}}
+        {{"shot_id": "{first_id}", "duration": {avg_shot:.2f}, "label": "Short real visual description"}}
       ]
     }}
   ]
 }}"""
 
-    models_to_try = []
-    for m in (settings.gemini_model, settings.gemini_fallback_model, "gemini-2.5-flash", "gemini-2.0-flash"):
+    parts: List[Dict[str, Any]] = [{"text": prompt}]
+    for sp in sheet_paths:
+        img_b64 = base64.b64encode(sp.read_bytes()).decode("ascii")
+        parts.append(
+            {
+                "inline_data": {
+                    "mime_type": "image/jpeg",
+                    "data": img_b64,
+                }
+            }
+        )
+
+    models_to_try: List[str] = []
+    for m in (
+        settings.gemini_model,
+        settings.gemini_fallback_model,
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest",
+    ):
         clean = (m or "").strip()
         if clean and clean not in models_to_try:
             models_to_try.append(clean)
 
     payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": prompt},
-                    {
-                        "inline_data": {
-                            "mime_type": "image/jpeg",
-                            "data": image_b64,
-                        }
-                    },
-                ]
-            }
-        ],
+        "contents": [{"parts": parts}],
         "generationConfig": {
-            "temperature": 0.75,
+            "temperature": 0.45,
             "responseMimeType": "application/json",
         },
     }
@@ -691,14 +794,14 @@ Return STRICT JSON ONLY with this exact structure:
             f"{model_name}:generateContent?key={api_key}"
         )
         try:
-            with httpx.Client(timeout=35.0) as client:
+            with httpx.Client(timeout=60.0) as client:
                 res = client.post(url, json=payload)
             if res.status_code != 200:
                 logger.warning(
                     "Gemini Vision planner (%s) returned HTTP %d: %s",
                     model_name,
                     res.status_code,
-                    res.text[:220],
+                    res.text[:260],
                 )
                 continue
             body = res.json()
@@ -709,13 +812,17 @@ Return STRICT JSON ONLY with this exact structure:
                 .get("text", "")
             )
             parsed = _parse_json_from_text(text)
-            if parsed and isinstance(parsed.get("montages"), list) and parsed["montages"]:
+            if parsed and (
+                (isinstance(parsed.get("montages"), list) and parsed["montages"])
+                or (isinstance(parsed.get("matching_shots"), list) and parsed["matching_shots"])
+            ):
                 logger.info(
-                    "Gemini Vision (%s) planned %d viral montage(s) successfully.",
+                    "Gemini Vision (%s) succeeded: %d theme-matched shots, %d planned montage(s).",
                     model_name,
-                    len(parsed["montages"]),
+                    len(parsed.get("matching_shots") or []),
+                    len(parsed.get("montages") or []),
                 )
-                return parsed["montages"]
+                return parsed
         except Exception as exc:
             logger.warning("Gemini Vision planner (%s) failed: %s", model_name, exc)
 
@@ -740,8 +847,7 @@ def _normalize_shot_durations(
     for shot in planned:
         src = sources_by_idx.get(shot.source_index)
         src_dur = src.duration_seconds if src and src.duration_seconds > 0 else (shot.end_time + 2.0)
-        desired = max(0.85, min(4.5, round(shot.duration * scale, 3)))
-        # Keep centered around original mid_time inside source video bounds
+        desired = max(0.90, min(4.5, round(shot.duration * scale, 3)))
         mid = (shot.start_time + shot.end_time) * 0.5
         st = max(0.0, mid - desired * 0.5)
         ed = min(src_dur, st + desired)
@@ -782,25 +888,27 @@ def plan_viral_montages(
     settings: Settings,
 ) -> List[MontagePlan]:
     """
-    Produces `num_clips` distinct ~`target_duration`-second MontagePlan objects.
-    Uses Gemini Vision on the candidate contact sheet when GEMINI_API_KEY is available,
-    with a deterministic OpenCV-ranked fallback so rendering always succeeds.
+    Produces `num_clips` completely distinct ~`target_duration`-second MontagePlan
+    objects with:
+      - Multi-sheet Gemini Vision theme scoring & visual labels
+      - STRICT zero duplicate shots inside any single clip
+      - STRICT batch-wide diversity (unused theme-matched shots prioritized so
+        5 or 10 clips don't recycle the same sequence!)
     """
     if not candidates:
-        raise RuntimeError("No usable video frames were found across the uploaded videos.")
+        raise RuntimeError("No usable video frames were found across the source videos.")
 
-    cand_map: Dict[str, CandidateShot] = {c.shot_id: c for c in candidates}
+    cand_map: Dict[str, CandidateShot] = {c.shot_id.upper(): c for c in candidates}
     sources_by_idx: Dict[int, SourceVideoInput] = {s.source_index: s for s in sources}
     min_shot, max_shot = PACING_SHOT_DURATION.get(pacing, (1.6, 2.3))
     avg_shot = (min_shot + max_shot) * 0.5
-    desired_shot_count = max(4, min(16, int(round(target_duration / avg_shot))))
+    desired_shot_count = max(5, min(14, int(round(target_duration / avg_shot))))
 
-    ai_montages: Optional[List[Dict[str, Any]]] = None
+    ai_result: Optional[Dict[str, Any]] = None
     try:
-        sheet_path = work_dir / "viral_montage_contact_sheet.jpg"
-        build_contact_sheet(candidates, sheet_path)
-        ai_montages = _call_gemini_vision_planner(
-            contact_sheet_path=sheet_path,
+        sheet_paths = build_contact_sheets(candidates, work_dir, tiles_per_sheet=36, cols=6)
+        ai_result = _call_gemini_vision_planner(
+            sheet_paths=sheet_paths,
             candidates=candidates,
             vibe=vibe,
             custom_prompt=custom_prompt,
@@ -813,30 +921,162 @@ def plan_viral_montages(
     except Exception as exc:
         logger.warning("Contact sheet / Gemini Vision planning failed, using CV fallback: %s", exc)
 
+    # Extract Gemini's per-shot theme scores & real visual descriptions
+    ai_theme_scores: Dict[str, float] = {}
+    ai_labels: Dict[str, str] = {}
+    ai_montages: List[Dict[str, Any]] = []
+
+    if isinstance(ai_result, dict):
+        for item in ai_result.get("matching_shots") or []:
+            if not isinstance(item, dict):
+                continue
+            sid = str(item.get("shot_id") or "").strip().upper()
+            if sid in cand_map:
+                t_score = float(item.get("theme_score") or 7.0)
+                ai_theme_scores[sid] = max(0.0, min(10.0, t_score))
+                lbl = str(item.get("label") or "").strip()[:60]
+                if lbl:
+                    ai_labels[sid] = lbl
+
+        raw_m = ai_result.get("montages")
+        if isinstance(raw_m, list):
+            ai_montages = [m for m in raw_m if isinstance(m, dict)]
+            for m in ai_montages:
+                for s_item in m.get("shots") or []:
+                    if not isinstance(s_item, dict):
+                        continue
+                    sid = str(s_item.get("shot_id") or "").strip().upper()
+                    if sid in cand_map:
+                        ai_theme_scores.setdefault(sid, 8.0)
+                        lbl = str(s_item.get("label") or "").strip()[:60]
+                        if lbl and sid not in ai_labels:
+                            ai_labels[sid] = lbl
+
+    # Build master ranked pool: Gemini theme-matched shots FIRST (highest theme_score),
+    # then CV-scored fallback shots only if needed to meet requested unique count.
+    if ai_theme_scores:
+        strong_ai_ids = [sid for sid, sc in ai_theme_scores.items() if sc >= 5.5]
+        strong_ai_cands = sorted(
+            [cand_map[sid] for sid in strong_ai_ids],
+            key=lambda c: (ai_theme_scores.get(c.shot_id.upper(), 0.0), c.cv_vibe_score),
+            reverse=True,
+        )
+        other_cands = sorted(
+            [c for c in candidates if c.shot_id.upper() not in set(strong_ai_ids)],
+            key=lambda c: (ai_theme_scores.get(c.shot_id.upper(), 0.0), c.cv_vibe_score),
+            reverse=True,
+        )
+        master_pool = strong_ai_cands + other_cands
+    else:
+        master_pool = sorted(candidates, key=lambda c: c.cv_vibe_score, reverse=True)
+
+    # Track batch-wide shot usage so every clip gets fresh, unique shots!
+    global_shot_usage: Dict[str, int] = {c.shot_id.upper(): 0 for c in candidates}
     quote_bank = FALLBACK_VIRAL_QUOTES.get(vibe, FALLBACK_VIRAL_QUOTES["aesthetic_mix"])
-    ranked_pool = sorted(candidates, key=lambda c: c.cv_vibe_score, reverse=True)
     plans: List[MontagePlan] = []
 
+    def _too_close_in_clip(
+        cand: CandidateShot,
+        chosen: Sequence[PlannedShot],
+        min_time_sep: float = 4.5,
+    ) -> bool:
+        for existing in chosen:
+            if existing.source_index == cand.source_index:
+                existing_mid = (existing.start_time + existing.end_time) * 0.5
+                if abs(existing_mid - cand.mid_time) < min_time_sep:
+                    return True
+        return False
+
+    def _pick_next_best_candidate(
+        used_in_clip: Set[str],
+        chosen: Sequence[PlannedShot],
+        last_source_idx: Optional[int],
+    ) -> Optional[CandidateShot]:
+        """
+        Selects the best candidate prioritizing:
+          1. NOT already in this clip (`used_in_clip`) and temporally separated
+          2. Lowest `global_shot_usage` across previous clips (strongly prefers 0 = brand new!)
+          3. Different source video from immediately preceding shot (dynamic multi-video cuts!)
+          4. Highest Gemini theme_score (then CV score)
+        """
+        best_cand: Optional[CandidateShot] = None
+        best_rank: Optional[Tuple[int, int, int, float, float]] = None
+
+        for cand in master_pool:
+            sid = cand.shot_id.upper()
+            if sid in used_in_clip:
+                continue
+            if _too_close_in_clip(cand, chosen, min_time_sep=4.5):
+                continue
+
+            use_cnt = global_shot_usage.get(sid, 0)
+            same_src_penalty = 1 if (last_source_idx is not None and cand.source_index == last_source_idx) else 0
+            # Group AI-verified shots (tier 0) strictly ahead of unverified fallback shots (tier 1)
+            ai_sc = ai_theme_scores.get(sid, -1.0)
+            theme_tier = 0 if (not ai_theme_scores or ai_sc >= 5.5) else 1
+            rank = (use_cnt, theme_tier, same_src_penalty, -ai_sc, -cand.cv_vibe_score)
+            if best_rank is None or rank < best_rank:
+                best_rank = rank
+                best_cand = cand
+
+        # Relax temporal separation only for ultra-short source videos where pool is tiny
+        if best_cand is None:
+            for cand in master_pool:
+                sid = cand.shot_id.upper()
+                if sid in used_in_clip:
+                    continue
+                use_cnt = global_shot_usage.get(sid, 0)
+                same_src_penalty = 1 if (last_source_idx is not None and cand.source_index == last_source_idx) else 0
+                rank = (use_cnt, 0, same_src_penalty, -ai_theme_scores.get(sid, 0.0), -cand.cv_vibe_score)
+                if best_rank is None or rank < best_rank:
+                    best_rank = rank
+                    best_cand = cand
+
+        return best_cand
+
     for clip_idx in range(num_clips):
-        ai_entry = (
-            ai_montages[clip_idx]
-            if ai_montages and clip_idx < len(ai_montages) and isinstance(ai_montages[clip_idx], dict)
-            else None
+        ai_entry = ai_montages[clip_idx] if clip_idx < len(ai_montages) else None
+        chosen_shots: List[PlannedShot] = []
+        used_in_clip: Set[str] = set()
+
+        # Check how many globally unused strong shots remain before honoring AI's exact IDs
+        unused_remaining = sum(
+            1
+            for c in master_pool
+            if global_shot_usage.get(c.shot_id.upper(), 0) == 0
+            and (not ai_theme_scores or ai_theme_scores.get(c.shot_id.upper(), 0.0) >= 5.5)
         )
 
-        chosen_shots: List[PlannedShot] = []
         if ai_entry and isinstance(ai_entry.get("shots"), list):
             for raw_item in ai_entry["shots"]:
+                if len(chosen_shots) >= desired_shot_count:
+                    break
                 if not isinstance(raw_item, dict):
                     continue
                 sid = str(raw_item.get("shot_id") or "").strip().upper()
                 cand = cand_map.get(sid)
                 if not cand:
                     continue
-                if chosen_shots and chosen_shots[-1].shot_id == cand.shot_id:
+                # Hard rule 1: NEVER allow duplicate shot_id or overlapping window inside the same clip
+                if sid in used_in_clip or _too_close_in_clip(cand, chosen_shots, min_time_sep=4.5):
                     continue
+                # Hard rule 2: If AI reused a shot from an earlier clip while unused theme-matched
+                # shots still exist, swap it cleanly for a fresh unused theme-matched shot!
+                if global_shot_usage.get(sid, 0) > 0 and unused_remaining > 0:
+                    last_src = chosen_shots[-1].source_index if chosen_shots else None
+                    replacement = _pick_next_best_candidate(used_in_clip, chosen_shots, last_src)
+                    if replacement and global_shot_usage.get(replacement.shot_id.upper(), 0) == 0:
+                        cand = replacement
+                        sid = cand.shot_id.upper()
+                        unused_remaining = max(0, unused_remaining - 1)
+
                 dur = float(raw_item.get("duration") or avg_shot)
-                dur = max(min_shot * 0.8, min(max_shot * 1.25, dur))
+                dur = max(min_shot * 0.85, min(max_shot * 1.2, dur))
+                lbl = (
+                    ai_labels.get(sid)
+                    or str(raw_item.get("label") or "").strip()[:60]
+                    or f"{vibe.replace('_', ' ').title()} scene"
+                )
                 chosen_shots.append(
                     PlannedShot(
                         shot_id=cand.shot_id,
@@ -850,63 +1090,66 @@ def plan_viral_montages(
                         height=cand.height,
                         focus_x=cand.focus_x,
                         focus_y=cand.focus_y,
-                        label=str(raw_item.get("label") or "").strip()[:60],
+                        label=lbl,
                     )
                 )
+                used_in_clip.add(sid)
+                global_shot_usage[sid] = global_shot_usage.get(sid, 0) + 1
 
-        # Top up or build from CV-ranked candidates if AI returned fewer shots or fallback mode
-        if len(chosen_shots) < max(4, desired_shot_count - 2):
-            # Rotate offset per clip_idx so each montage variation starts with a different hero shot
-            rotated = ranked_pool[clip_idx % len(ranked_pool) :] + ranked_pool[: clip_idx % len(ranked_pool)]
-            # Interleave by source_index to maximize multi-video variety
-            by_source: Dict[int, List[CandidateShot]] = {}
-            for c in rotated:
-                by_source.setdefault(c.source_index, []).append(c)
-            interleaved: List[CandidateShot] = []
-            max_len = max((len(v) for v in by_source.values()), default=0)
-            src_keys = list(by_source.keys())
-            # Rotate source order per variation
-            if src_keys:
-                shift = clip_idx % len(src_keys)
-                src_keys = src_keys[shift:] + src_keys[:shift]
-            for r in range(max_len):
-                for sk in src_keys:
-                    if r < len(by_source[sk]):
-                        interleaved.append(by_source[sk][r])
+        # Top up cleanly to desired_shot_count with guaranteed unique, unused shots
+        while len(chosen_shots) < desired_shot_count:
+            last_src = chosen_shots[-1].source_index if chosen_shots else None
+            cand = _pick_next_best_candidate(used_in_clip, chosen_shots, last_src)
+            if cand is None:
+                # Only happens if user gave e.g. 1 tiny 6-second video for a 20s edit
+                break
+            sid = cand.shot_id.upper()
+            rhythm_dur = (
+                min_shot + (max_shot - min_shot) * (0.28 if len(chosen_shots) % 2 == 0 else 0.72)
+            )
+            chosen_shots.append(
+                PlannedShot(
+                    shot_id=cand.shot_id,
+                    source_index=cand.source_index,
+                    source_path=cand.source_path,
+                    source_filename=cand.source_filename,
+                    start_time=cand.start_time,
+                    end_time=cand.end_time,
+                    duration=round(rhythm_dur, 3),
+                    width=cand.width,
+                    height=cand.height,
+                    focus_x=cand.focus_x,
+                    focus_y=cand.focus_y,
+                    label=ai_labels.get(sid) or f"{vibe.replace('_', ' ').title()} scene",
+                )
+            )
+            used_in_clip.add(sid)
+            global_shot_usage[sid] = global_shot_usage.get(sid, 0) + 1
 
-            pool_cursor = 0
-            while len(chosen_shots) < desired_shot_count and interleaved:
-                cand = interleaved[pool_cursor % len(interleaved)]
-                pool_cursor += 1
-                if chosen_shots and chosen_shots[-1].shot_id == cand.shot_id and len(interleaved) > 1:
-                    continue
-                # Slight rhythmic alternation between punchy short and slightly longer hero shots
-                rhythm_dur = (
-                    min_shot + (max_shot - min_shot) * (0.25 if len(chosen_shots) % 2 == 0 else 0.75)
+        # Ultra-short source edge case: if total unique candidates < 3 (e.g. a single 4s video),
+        # keep at least 1 valid shot without crashing
+        if not chosen_shots:
+            first_c = master_pool[0]
+            chosen_shots.append(
+                PlannedShot(
+                    shot_id=first_c.shot_id,
+                    source_index=first_c.source_index,
+                    source_path=first_c.source_path,
+                    source_filename=first_c.source_filename,
+                    start_time=first_c.start_time,
+                    end_time=first_c.end_time,
+                    duration=min(target_duration, max(1.0, first_c.end_time - first_c.start_time)),
+                    width=first_c.width,
+                    height=first_c.height,
+                    focus_x=first_c.focus_x,
+                    focus_y=first_c.focus_y,
+                    label=ai_labels.get(first_c.shot_id.upper()) or "Highlight",
                 )
-                chosen_shots.append(
-                    PlannedShot(
-                        shot_id=cand.shot_id,
-                        source_index=cand.source_index,
-                        source_path=cand.source_path,
-                        source_filename=cand.source_filename,
-                        start_time=cand.start_time,
-                        end_time=cand.end_time,
-                        duration=round(rhythm_dur, 3),
-                        width=cand.width,
-                        height=cand.height,
-                        focus_x=cand.focus_x,
-                        focus_y=cand.focus_y,
-                        label=f"Highlight {len(chosen_shots) + 1}",
-                    )
-                )
-                if pool_cursor > desired_shot_count * 3:
-                    break
+            )
 
         normalized_shots = _normalize_shot_durations(chosen_shots, target_duration, sources_by_idx)
         total_dur = round(sum(s.duration for s in normalized_shots), 3)
 
-        # Resolve overlay quote: user custom quote > Gemini quote > curated vibe bank
         custom_q = (
             custom_quotes[clip_idx].strip()
             if clip_idx < len(custom_quotes) and custom_quotes[clip_idx].strip()
@@ -918,13 +1161,13 @@ def plan_viral_montages(
         distinct_sources = len({s.source_index for s in normalized_shots})
         ai_reason = str(ai_entry.get("reason") or "").strip() if ai_entry else ""
         reason = ai_reason or (
-            f"Stitched {len(normalized_shots)} top {vibe.replace('_', ' ')} shots "
-            f"across {distinct_sources} uploaded video(s) into a {total_dur:.0f}s viral edit."
+            f"Stitched {len(normalized_shots)} unique {vibe.replace('_', ' ')} shots "
+            f"across {distinct_sources} video(s) into a {total_dur:.0f}s viral edit."
         )
 
         raw_score = float(ai_entry.get("score") or 0.0) if ai_entry else 0.0
         if raw_score < 60.0 or raw_score > 99.0:
-            raw_score = max(84.0, min(97.0, 95.0 - clip_idx * 1.4))
+            raw_score = max(84.0, min(97.0, 95.0 - clip_idx * 1.1))
 
         plans.append(
             MontagePlan(

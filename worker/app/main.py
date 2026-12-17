@@ -143,6 +143,8 @@ def health(settings: Settings = Depends(get_settings)):
         "opencv_version": cv2.__version__,
         "supabase_configured": settings.is_supabase_configured,
         "groq_whisper_configured": bool(settings.groq_api_key.strip()),
+        "gemini_vision_configured": bool(settings.gemini_api_key.strip()),
+        "gemini_model": settings.gemini_model,
         "poller_running": state.poller_running,
     }
 

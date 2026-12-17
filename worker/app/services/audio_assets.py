@@ -397,6 +397,21 @@ def _duration_fit_score(track_dur: float, clip_dur: Optional[float]) -> Tuple[in
     return (2, max(0.0, target - track_dur))
 
 
+def _canonical_track_key(path: Path) -> str:
+    """
+    Stable track identity independent of temp/cache directory paths so the same
+    song is never reused across clips in a batch even when cache dirs differ.
+    """
+    return f"{path.parent.name}/{path.name}".strip().lower()
+
+
+def _canonical_remote_key(remote_path: str) -> str:
+    parts = [p for p in remote_path.replace("\\", "/").split("/") if p]
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}".strip().lower()
+    return remote_path.strip().lower()
+
+
 def _select_best_track(
     candidates: Sequence[Tuple[Path, float, int]],
     clip_duration_seconds: Optional[float],
@@ -415,7 +430,7 @@ def _select_best_track(
 
     def _sort_key(item: Tuple[Path, float, int]) -> Tuple[int, int, int, float, float]:
         path, dur, folder_prio = item
-        track_key = str(path.resolve())
+        track_key = _canonical_track_key(path)
         use_count = counts.get(track_key, 0)
         tier, dist = _duration_fit_score(dur, clip_duration_seconds)
         # Round distance to 0.4s buckets so virtually identical durations vary slightly across projects
@@ -424,7 +439,7 @@ def _select_best_track(
 
     best_path, best_dur, _ = min(candidates, key=_sort_key)
     if used_music_counts is not None:
-        key = str(best_path.resolve())
+        key = _canonical_track_key(best_path)
         used_music_counts[key] = used_music_counts.get(key, 0) + 1
     return best_path, best_dur
 
@@ -545,12 +560,15 @@ def _download_supabase_music_track(
                     uncached_remotes.append(rt)
 
             # Prioritize unused uncached tracks when warming the cache (fetched in parallel)
-            random.shuffle(uncached_remotes)
-            unused_cached = [
-                p for p in cached_paths if counts.get(str(p.resolve()), 0) == 0
+            unused_uncached = [
+                rt for rt in uncached_remotes if counts.get(_canonical_remote_key(rt), 0) == 0
             ]
-            fetch_quota = 4 if len(unused_cached) < 3 else 0
-            to_fetch = uncached_remotes[:fetch_quota]
+            random.shuffle(unused_uncached)
+            unused_cached = [
+                p for p in cached_paths if counts.get(_canonical_track_key(p), 0) == 0
+            ]
+            fetch_quota = 6 if len(unused_cached) < 3 else 0
+            to_fetch = unused_uncached[:fetch_quota]
             if len(to_fetch) == 1:
                 dl = _download_single_supabase_track(to_fetch[0], cache_root)
                 if dl is not None:
@@ -568,7 +586,7 @@ def _download_supabase_music_track(
                 downloaded_candidates.append((p, dur, prio_offset + idx))
 
             # Stop expanding to secondary prefixes once we have unused tracks in primary prefix
-            if any(counts.get(str(p.resolve()), 0) == 0 for p, _, _ in downloaded_candidates):
+            if any(counts.get(_canonical_track_key(p), 0) == 0 for p, _, _ in downloaded_candidates):
                 break
 
     _collect_from_prefixes(primary_prefixes, 0)

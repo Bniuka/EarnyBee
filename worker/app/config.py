@@ -25,8 +25,8 @@ class Settings(BaseSettings):
 
     # Gemini Vision (for AI viral montage scene capturing & hook quote generation)
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
-    gemini_fallback_model: str = "gemini-2.5-flash-lite"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_fallback_model: str = "gemini-3.1-flash-lite"
 
     # Optional yt-dlp YouTube cookie authentication (needed on cloud datacenter IPs)
     ytdlp_cookies_file: Optional[str] = None

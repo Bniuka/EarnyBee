@@ -312,13 +312,16 @@ def process_viral_montage_job(
             clips_needing_planning.append(c_row)
 
         if clips_needing_planning:
-            # 2. Scan all uploaded videos for crisp vibe-matching candidate moments
+            # 2. Scan all source videos richly so every clip gets unique, theme-matched shots
             repo.update_job(job_id, progress=30)
+            avg_shot_est = 1.55 if pacing == "fast" else (2.2 if pacing == "balanced" else 3.0)
+            shots_needed = int(round((target_duration / avg_shot_est) * len(clips_needing_planning)))
+            dynamic_max_candidates = max(72, min(144, int(shots_needed * 2.0)))
             candidates = extract_candidate_shots(
                 sources=local_sources,
                 vibe=vibe,
                 pacing=pacing,
-                max_candidates=36,
+                max_candidates=dynamic_max_candidates,
             )
             if not candidates:
                 raise RuntimeError("No valid visual frames could be extracted from the uploaded videos.")
@@ -375,14 +378,24 @@ def process_viral_montage_job(
 
                 audio_bundle = None
                 if music_enabled:
+                    shared_music_cache = settings.resolve_temp_dir() / "_music_cache"
+                    shared_music_cache.mkdir(parents=True, exist_ok=True)
                     audio_bundle = resolve_clip_audio_bundle(
                         category=music_category,
                         clip_duration_seconds=plan.total_duration,
-                        cache_dir=work_dir / f"audio_{clip_id[:8]}",
+                        cache_dir=shared_music_cache,
                         music_enabled=True,
                         sfx_enabled=False,
                         used_music_counts=used_music_counts,
                         music_volume_percent=music_volume,
+                    )
+                    logger.info(
+                        "Montage job %s clip %d/%d: selected music track=%s (category=%s)",
+                        job_id,
+                        idx + 1,
+                        total_clips,
+                        audio_bundle.music_path.name if audio_bundle.music_path else None,
+                        music_category,
                     )
 
                 local_mp4 = work_dir / f"montage_{clip_id}.mp4"

@@ -5,13 +5,24 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services.audio_assets import CATEGORY_MUSIC_FOLDERS, SUPABASE_MUSIC_PREFIXES
+from app.services.audio_assets import (
+    CATEGORY_MUSIC_FOLDERS,
+    SUPABASE_MUSIC_PREFIXES,
+    resolve_clip_audio_bundle,
+)
+from app.services.viral_montage.analyzer import (
+    CandidateShot,
+    SourceVideoInput,
+    plan_viral_montages,
+)
 from app.services.viral_montage.pipeline import VIBE_TO_MUSIC_CATEGORY
 from app.services.viral_montage.renderer import (
     _compute_subject_crop_rect,
     generate_montage_overlay_ass,
     resolve_montage_dimensions,
 )
+from app.config import Settings
+import numpy as np
 
 
 class ViralMontageRendererUnitTests(unittest.TestCase):
@@ -87,6 +98,92 @@ class ViralMontageRendererUnitTests(unittest.TestCase):
         self.assertEqual(SUPABASE_MUSIC_PREFIXES["hard_life_lesson_only"], ("hard_life_lesson",))
         self.assertEqual(SUPABASE_MUSIC_PREFIXES["happy"], ("happy",))
         self.assertEqual(SUPABASE_MUSIC_PREFIXES["emotional"], ("emotional",))
+
+    def test_five_clips_get_five_distinct_music_tracks(self):
+        used_counts = {}
+        chosen_tracks = []
+        with tempfile.TemporaryDirectory() as tmp:
+            shared_cache = Path(tmp)
+            for _ in range(5):
+                bundle = resolve_clip_audio_bundle(
+                    category="hard_life_lesson_only",
+                    clip_duration_seconds=20.0,
+                    cache_dir=shared_cache,
+                    music_enabled=True,
+                    sfx_enabled=False,
+                    used_music_counts=used_counts,
+                    music_volume_percent=85,
+                )
+                self.assertIsNotNone(bundle.music_path)
+                assert bundle.music_path is not None
+                chosen_tracks.append(bundle.music_path.name)
+        # All 5 clips must receive 5 distinct tracks (no repeat!)
+        self.assertEqual(len(set(chosen_tracks)), 5, f"Expected 5 unique tracks, got {chosen_tracks}")
+
+    def test_no_duplicate_shots_within_clip_or_across_5_clip_batch(self):
+        # Build 75 distinct synthetic candidates across 3 source videos (25 each, 20s apart)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            sources = [
+                SourceVideoInput(source_index=i, path=tmp_dir / f"v{i}.mp4", filename=f"v{i}.mp4", duration_seconds=600.0, width=1280, height=720)
+                for i in range(3)
+            ]
+            candidates = []
+            idx = 1
+            for s_idx in range(3):
+                for k in range(25):
+                    st = 20.0 + k * 20.0
+                    candidates.append(
+                        CandidateShot(
+                            shot_id=f"S{idx:02d}",
+                            source_index=s_idx,
+                            source_path=sources[s_idx].path,
+                            source_filename=sources[s_idx].filename,
+                            start_time=st,
+                            end_time=st + 1.6,
+                            mid_time=st + 0.8,
+                            width=1280,
+                            height=720,
+                            fps=30.0,
+                            focus_x=0.5,
+                            focus_y=0.5,
+                            sharpness=250.0,
+                            brightness=120.0,
+                            saturation=90.0,
+                            contrast=55.0,
+                            motion=15.0,
+                            warmth=10.0,
+                            has_face=False,
+                            face_area_ratio=0.0,
+                            cv_vibe_score=90.0 - (k * 0.5),
+                            thumb_bgr=np.full((168, 280, 3), (idx * 3) % 255, dtype=np.uint8),
+                            tiny_gray=np.full((16, 16), (idx * 3) % 255, dtype=np.uint8),
+                        )
+                    )
+                    idx += 1
+
+            plans = plan_viral_montages(
+                sources=sources,
+                candidates=candidates,
+                vibe="luxury_money",
+                custom_prompt="",
+                num_clips=5,
+                target_duration=20.0,
+                pacing="fast",
+                custom_quotes=[],
+                work_dir=tmp_dir,
+                settings=Settings(gemini_api_key=""),
+            )
+
+            self.assertEqual(len(plans), 5)
+            all_used_ids = []
+            for p in plans:
+                ids = [s.shot_id for s in p.shots]
+                # Zero duplicates inside a single clip
+                self.assertEqual(len(ids), len(set(ids)), f"Duplicate shot inside clip {p.clip_index}: {ids}")
+                all_used_ids.extend(ids)
+            # Zero overlap across all 5 clips since 75 candidates > 5 * 13 = 65 shots!
+            self.assertEqual(len(all_used_ids), len(set(all_used_ids)), "Shots were recycled across clips!")
 
 
 if __name__ == "__main__":
