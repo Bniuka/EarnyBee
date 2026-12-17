@@ -87,6 +87,6 @@ test("viral montage duration tier & vibe mapping align with pricing engine", () 
   );
   assert.equal(price.clipsTotal, 22.5);
   assert.equal(mapVibeToClipCategory("calm_environment"), "emotional");
-  assert.equal(mapVibeToClipCategory("luxury_money"), "exciting");
+  assert.equal(mapVibeToClipCategory("luxury_money"), "hard_life_lesson");
   assert.equal(mapVibeToClipCategory("hustle_grind"), "hard_life_lesson");
 });

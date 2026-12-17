@@ -61,7 +61,7 @@ export const VIRAL_VIBE_OPTIONS: readonly ViralVibeMeta[] = [
     sampleQuote: "Trust me bro, 2027 is personal.",
     defaultPacing: "fast",
     defaultTextStyle: "classic_viral",
-    musicCategory: "exciting",
+    musicCategory: "hard_life_lesson",
     gradient: "from-amber-500/20 via-orange-500/10 to-transparent",
     ring: "border-amber-400/50",
     badgeText: "Most Viral",
@@ -87,7 +87,7 @@ export const VIRAL_VIBE_OPTIONS: readonly ViralVibeMeta[] = [
     sampleQuote: "Collect moments that feel like sunlight.",
     defaultPacing: "balanced",
     defaultTextStyle: "classic_viral",
-    musicCategory: "funny",
+    musicCategory: "happy",
     gradient: "from-pink-500/20 via-rose-500/10 to-transparent",
     ring: "border-pink-400/50",
     badgeText: "Feel Good",
@@ -129,20 +129,20 @@ export const MONTAGE_TEXT_STYLE_OPTIONS: ReadonlyArray<{
   {
     id: "classic_viral",
     label: "Classic Viral Hook",
-    hint: "Crisp white bold center caption with dark outline (Reels/TikTok luxury style).",
+    hint: "Full quote shown all at once in crisp bold white with dark outline (Reels/TikTok luxury style).",
     sample: "Trust me bro, 2027 is personal.",
   },
   {
     id: "editorial_bold",
     label: "Editorial Condensed",
-    hint: "Tall clean two-line discipline/calm quote with cinematic drop shadow.",
+    hint: "Full quote shown all at once in tall condensed type with cinematic drop shadow.",
     sample: "Man to man.\nLet them party, we have our own path.",
   },
   {
     id: "kinetic_flash",
-    label: "Kinetic Beat Flash",
-    hint: "Punchy word/phrase pops synced to each visual cut across the 20s edit.",
-    sample: "STARTED AT ZERO -> BUILT MY BEST",
+    label: "Bold Impact Pop",
+    hint: "Full quote shown all at once in large bold center type with a crisp opening pop-in.",
+    sample: "One day you'll realize every small step mattered.",
   },
   {
     id: "none",
@@ -298,7 +298,7 @@ export function mapMontageDurationToPricingTier(
 export function mapVibeToClipCategory(vibe: ViralVibe): string {
   switch (vibe) {
     case "luxury_money":
-      return "exciting";
+      return "hard_life_lesson";
     case "calm_environment":
       return "emotional";
     case "happy_vibes":

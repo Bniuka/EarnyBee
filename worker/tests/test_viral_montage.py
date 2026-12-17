@@ -5,6 +5,8 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.services.audio_assets import CATEGORY_MUSIC_FOLDERS, SUPABASE_MUSIC_PREFIXES
+from app.services.viral_montage.pipeline import VIBE_TO_MUSIC_CATEGORY
 from app.services.viral_montage.renderer import (
     _compute_subject_crop_rect,
     generate_montage_overlay_ass,
@@ -59,7 +61,11 @@ class ViralMontageRendererUnitTests(unittest.TestCase):
                 self.assertIsNotNone(out)
                 assert out is not None
                 content = out.read_text(encoding="utf-8")
-                self.assertIn("Dialogue:", content)
+                dialogue_lines = [l for l in content.splitlines() if l.startswith("Dialogue:")]
+                # Must display full quote all at once (single Dialogue line, never word-by-word)
+                self.assertEqual(len(dialogue_lines), 1)
+                self.assertIn("Trust me bro", dialogue_lines[0])
+                self.assertIn("personal.", dialogue_lines[0])
 
             none_out = generate_montage_overlay_ass(
                 output_path=tmp_dir / "none.ass",
@@ -71,6 +77,16 @@ class ViralMontageRendererUnitTests(unittest.TestCase):
                 shot_boundaries=boundaries,
             )
             self.assertIsNone(none_out)
+
+    def test_vibe_music_mappings_are_strict(self):
+        self.assertEqual(VIBE_TO_MUSIC_CATEGORY["luxury_money"], "hard_life_lesson_only")
+        self.assertEqual(VIBE_TO_MUSIC_CATEGORY["happy_vibes"], "happy")
+        self.assertEqual(VIBE_TO_MUSIC_CATEGORY["calm_environment"], "emotional")
+        # Luxury & money must ONLY use hard life lesson music (no exciting spillover)
+        self.assertNotIn("exciting", CATEGORY_MUSIC_FOLDERS["hard_life_lesson_only"])
+        self.assertEqual(SUPABASE_MUSIC_PREFIXES["hard_life_lesson_only"], ("hard_life_lesson",))
+        self.assertEqual(SUPABASE_MUSIC_PREFIXES["happy"], ("happy",))
+        self.assertEqual(SUPABASE_MUSIC_PREFIXES["emotional"], ("emotional",))
 
 
 if __name__ == "__main__":

@@ -54,6 +54,20 @@ CATEGORY_AUDIO_PROFILES: Dict[str, Dict[str, object]] = {
         "ending_impact_volume": 0.46,
         "sfx": "boom",
     },
+    "hard_life_lesson_only": {
+        "music_volume": 0.25,
+        "hook_impact_volume": 0.50,
+        "transition_sfx_volume": 0.34,
+        "ending_impact_volume": 0.46,
+        "sfx": "boom",
+    },
+    "happy": {
+        "music_volume": 0.25,
+        "hook_impact_volume": 0.42,
+        "transition_sfx_volume": 0.32,
+        "ending_impact_volume": 0.40,
+        "sfx": "pop",
+    },
     "emotional_life_lesson": {
         "music_volume": 0.25,
         "hook_impact_volume": 0.44,
@@ -122,6 +136,14 @@ CATEGORY_MUSIC_FOLDERS: Dict[str, Sequence[str]] = {
         "hard_life_lesson",
         "exciting",
     ),
+    "hard_life_lesson_only": (
+        "Life lessons/hard life lesson",
+        "hard_life_lesson",
+    ),
+    "happy": (
+        "happy",
+        "Happy",
+    ),
     "moral_lesson": (
         "Life lessons/hard life lesson",
         "Life lessons/emotional life lesson",
@@ -142,6 +164,8 @@ SUPABASE_MUSIC_PREFIXES: Dict[str, Sequence[str]] = {
     "funny": ("funny",),
     "emotional_life_lesson": ("emotional_life_lesson", "emotional"),
     "hard_life_lesson": ("hard_life_lesson", "exciting"),
+    "hard_life_lesson_only": ("hard_life_lesson",),
+    "happy": ("happy",),
     "moral_lesson": ("hard_life_lesson", "emotional_life_lesson"),
     "story": ("emotional", "normal"),
     "insight": ("hard_life_lesson", "normal"),
@@ -493,7 +517,10 @@ def _download_supabase_music_track(
         return None
 
     primary_prefixes = list(SUPABASE_MUSIC_PREFIXES.get(cat, ("normal",)))
-    fallback_prefixes = ["normal"] if "normal" not in primary_prefixes else []
+    if cat == "happy":
+        fallback_prefixes = ["funny", "normal"]
+    else:
+        fallback_prefixes = ["normal"] if "normal" not in primary_prefixes else []
 
     counts = used_music_counts if used_music_counts is not None else {}
     downloaded_candidates: List[Tuple[Path, float, int]] = []
@@ -645,7 +672,17 @@ def _pick_category_music_track(
                     seen_paths.add(key)
                     collected.append((single, 0))
 
-    # 3. Fallback to `normal/` folder or `default.mp3` if category folder had no tracks
+    # 3. Fallback to `funny/` (for happy when empty) or `normal/` / `default.mp3`
+    if not collected and cat == "happy":
+        for root in music_roots:
+            for p in _collect_tracks_in_dir(root / "funny"):
+                key = str(p.resolve())
+                if key not in seen_paths:
+                    seen_paths.add(key)
+                    collected.append((p, 1))
+            if collected:
+                break
+
     if not collected:
         for root in music_roots:
             for p in _collect_tracks_in_dir(root / "normal"):

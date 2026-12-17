@@ -181,38 +181,22 @@ def generate_montage_overlay_ass(
         )
 
     elif text_style == "kinetic_flash":
+        # Bold Impact style: shows the ENTIRE quote all at once with one crisp opening pop-in (no word-by-word)
         font_name = "Plus Jakarta Sans"
-        font_size = max(34, int(base_dim * (0.088 if is_wide else 0.092)))
-        outline = max(2.2, round(font_size * 0.065, 2))
-        shadow = max(2.0, round(font_size * 0.06, 2))
+        font_size = max(32, int(base_dim * (0.072 if is_wide else 0.076)))
+        outline = max(2.8, round(font_size * 0.085, 2))
+        shadow = max(2.2, round(font_size * 0.065, 2))
+        max_chars = 32 if is_wide else 22
+        formatted = _wrap_viral_quote(clean_quote, max_chars=max_chars)
         style_line = (
             f"Style: ViralQuote,{font_name},{font_size},&H00FFFFFF,&H00FFFFFF,"
-            f"&H20000000,&H80000000,1,0,0,0,100,100,0.5,0,1,{outline},{shadow},5,"
+            f"&H00000000,&H80000000,1,0,0,0,100,100,0.5,0,1,{outline},{shadow},5,"
             f"{margin_lr},{margin_lr},40,1"
         )
-        # Split quote into punchy 1-3 word bursts synced to montage cut boundaries
-        words = [w for w in clean_quote.replace("\n", " ").split() if w]
-        boundaries = list(shot_boundaries) if shot_boundaries else [(0.0, total_duration)]
-        n_slots = len(boundaries)
-        if words and n_slots > 0:
-            chunks: List[str] = []
-            words_per_slot = max(1, int(round(len(words) / float(min(n_slots, len(words))))))
-            cursor = 0
-            while cursor < len(words):
-                chunks.append(" ".join(words[cursor : cursor + words_per_slot]))
-                cursor += words_per_slot
-            # Map chunks across slots (showing the final impactful quote hold on the last shots)
-            for idx, (s_start, s_end) in enumerate(boundaries):
-                if idx < len(chunks):
-                    txt = _escape_ass_text(chunks[idx])
-                elif idx == len(boundaries) - 1:
-                    txt = _wrap_viral_quote(clean_quote, max_chars=30 if is_wide else 20)
-                else:
-                    txt = _escape_ass_text(chunks[idx % len(chunks)])
-                pop = r"{\fscx118\fscy118\t(0,115,\fscx100\fscy100)\fad(55,70)}"
-                events.append(
-                    f"Dialogue: 2,{_format_ass_ts(s_start)},{_format_ass_ts(s_end)},ViralQuote,,0,0,0,,{pop}{txt}"
-                )
+        pop_once = r"{\fscx108\fscy108\t(0,180,\fscx100\fscy100)\fad(160,280)}"
+        events.append(
+            f"Dialogue: 2,0:00:00.08,{end_ts},ViralQuote,,0,0,0,,{pop_once}{formatted}"
+        )
 
     else:
         # classic_viral (exact video01.mp4 / video02.mp4 clean bold centered look!)

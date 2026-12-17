@@ -24,10 +24,10 @@ from app.services.viral_montage.renderer import render_viral_montage_clip
 logger = logging.getLogger(__name__)
 
 VIBE_TO_MUSIC_CATEGORY: Dict[str, str] = {
-    "luxury_money": "exciting",
+    "luxury_money": "hard_life_lesson_only",
     "calm_environment": "emotional",
-    "happy_vibes": "funny",
-    "hustle_grind": "hard_life_lesson",
+    "happy_vibes": "happy",
+    "hustle_grind": "hard_life_lesson_only",
     "aesthetic_mix": "emotional_life_lesson",
 }
 

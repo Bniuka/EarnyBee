@@ -1135,7 +1135,7 @@ export function ViralMontageStudio() {
                     })}
                   </div>
 
-                  {/* Live Overlay Mockup Preview */}
+                  {/* Live Overlay Mockup Preview (full quote displayed all at once) */}
                   {textStyle !== "none" && (
                     <div className="mt-3 flex items-center justify-center rounded-xl border border-white/10 bg-gradient-to-br from-zinc-900 via-black to-zinc-900 px-6 py-8 text-center">
                       <p
@@ -1143,13 +1143,11 @@ export function ViralMontageStudio() {
                           textStyle === "editorial_bold"
                             ? "font-display text-lg font-extrabold uppercase tracking-wide drop-shadow-[0_3px_10px_rgba(0,0,0,0.95)]"
                             : textStyle === "kinetic_flash"
-                              ? "font-display text-2xl font-black tracking-tight drop-shadow-[0_4px_14px_rgba(124,58,237,0.6)]"
+                              ? "font-display text-xl font-black leading-snug tracking-tight [text-shadow:_0_3px_10px_rgba(0,0,0,0.95),_1px_1px_0_#000,_-1px_-1px_0_#000]"
                               : "text-base font-extrabold leading-snug [text-shadow:_0_2px_6px_rgba(0,0,0,0.95),_1px_1px_0_#000,_-1px_-1px_0_#000,_1px_-1px_0_#000,_-1px_1px_0_#000]"
                         }`}
                       >
-                        {textStyle === "kinetic_flash"
-                          ? previewQuote.split(" ").slice(0, 3).join(" ").toUpperCase()
-                          : previewQuote}
+                        {previewQuote}
                       </p>
                     </div>
                   )}
