@@ -133,6 +133,8 @@ class ViralMontageRendererUnitTests(unittest.TestCase):
             for s_idx in range(3):
                 for k in range(25):
                     st = 20.0 + k * 20.0
+                    rng = np.random.default_rng(idx * 313)
+                    tiny = rng.integers(25, 235, size=(16, 16), dtype=np.uint8)
                     candidates.append(
                         CandidateShot(
                             shot_id=f"S{idx:02d}",
@@ -157,7 +159,7 @@ class ViralMontageRendererUnitTests(unittest.TestCase):
                             face_area_ratio=0.0,
                             cv_vibe_score=90.0 - (k * 0.5),
                             thumb_bgr=np.full((168, 280, 3), (idx * 3) % 255, dtype=np.uint8),
-                            tiny_gray=np.full((16, 16), (idx * 3) % 255, dtype=np.uint8),
+                            tiny_gray=tiny,
                         )
                     )
                     idx += 1
@@ -184,6 +186,91 @@ class ViralMontageRendererUnitTests(unittest.TestCase):
                 all_used_ids.extend(ids)
             # Zero overlap across all 5 clips since 75 candidates > 5 * 13 = 65 shots!
             self.assertEqual(len(all_used_ids), len(set(all_used_ids)), "Shots were recycled across clips!")
+
+    def test_long_video_timestamps_never_teleport_to_end_screen(self):
+        # Regression test for IEEE-754 `(st + desired) - st < desired` bug on 34-39 min videos
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            durations = [2365.0, 2026.0, 2043.0]
+            sources = [
+                SourceVideoInput(
+                    source_index=i,
+                    path=tmp_dir / f"long_{i}.mp4",
+                    filename=f"long_{i}.mp4",
+                    duration_seconds=durations[i],
+                    width=1280,
+                    height=720,
+                )
+                for i in range(3)
+            ]
+            candidates = []
+            idx = 1
+            for s_idx, dur in enumerate(durations):
+                for k in range(50):
+                    st = 30.0 + k * 36.0
+                    # Use distinct 16x16 patterns so visual dedup treats them as distinct scenes
+                    rng = np.random.default_rng(idx * 997)
+                    tiny = rng.integers(30, 230, size=(16, 16), dtype=np.uint8)
+                    candidates.append(
+                        CandidateShot(
+                            shot_id=f"S{idx:03d}",
+                            source_index=s_idx,
+                            source_path=sources[s_idx].path,
+                            source_filename=sources[s_idx].filename,
+                            start_time=st,
+                            end_time=st + 1.55,
+                            mid_time=st + 0.775,
+                            width=1280,
+                            height=720,
+                            fps=30.0,
+                            focus_x=0.5,
+                            focus_y=0.5,
+                            sharpness=250.0,
+                            brightness=120.0,
+                            saturation=90.0,
+                            contrast=55.0,
+                            motion=15.0,
+                            warmth=10.0,
+                            has_face=False,
+                            face_area_ratio=0.0,
+                            cv_vibe_score=90.0 - (k * 0.2),
+                            thumb_bgr=np.full((144, 240, 3), 120, dtype=np.uint8),
+                            tiny_gray=tiny,
+                        )
+                    )
+                    idx += 1
+
+            plans = plan_viral_montages(
+                sources=sources,
+                candidates=candidates,
+                vibe="luxury_money",
+                custom_prompt="",
+                num_clips=10,
+                target_duration=20.0,
+                pacing="fast",
+                custom_quotes=[],
+                work_dir=tmp_dir,
+                settings=Settings(gemini_api_key=""),
+            )
+
+            self.assertEqual(len(plans), 10)
+            all_keys = []
+            for p in plans:
+                clip_keys = []
+                for sh in p.shots:
+                    src_dur = durations[sh.source_index]
+                    # Must NEVER teleport into the final 12s outro/black screen!
+                    self.assertLessEqual(
+                        sh.end_time,
+                        src_dur - 12.0 + 0.01,
+                        f"Shot teleported into outro: src={sh.source_index} {sh.start_time}->{sh.end_time} (dur={src_dur})",
+                    )
+                    k = (sh.source_index, round(sh.start_time, 1))
+                    clip_keys.append(k)
+                    all_keys.append(k)
+                self.assertEqual(len(clip_keys), len(set(clip_keys)), f"Duplicate shot inside clip {p.clip_index}: {clip_keys}")
+            # Across all 10 clips (130 shots) from 150 candidates -> 100% unique!
+            self.assertEqual(len(all_keys), len(set(all_keys)), "Shots were repeated across the 10 clips!")
 
 
 if __name__ == "__main__":

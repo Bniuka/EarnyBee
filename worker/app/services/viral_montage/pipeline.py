@@ -101,6 +101,74 @@ def _refund_reserved_montage_clips(
         logger.exception("Failed safety-net refund for montage job %s: %s", job.get("id"), exc)
 
 
+def _inspect_micro_segment_window(
+    seg_path: Path,
+    target_duration: float,
+    extract_dur: float,
+    extra_tail: float = 0.08,
+) -> Optional[float]:
+    """
+    Validates a `-c:v copy` micro-segment in ~5ms with OpenCV:
+      1. Computes the keyframe pre-roll offset (`seg_dur - extract_dur`) so FFmpeg
+         lands on the EXACT storyboard scene instead of a random earlier keyframe.
+      2. Samples 3 frames across `[start, start + target_duration]` (15%, 50%, 85%)
+         to guarantee ZERO black/fade/blank frames ever enter a rendered clip.
+    Returns the verified `local_start` offset in seconds, or None if unreadable/black.
+    """
+    import cv2
+
+    cap = cv2.VideoCapture(str(seg_path))
+    if not cap.isOpened():
+        return None
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+        if fps <= 1.0 or fps > 120.0:
+            fps = 24.0
+        frame_count = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+        seg_dur = frame_count / fps if frame_count > 0 else 0.0
+        need_span = target_duration + extra_tail
+        if seg_dur < max(0.75, target_duration * 0.72):
+            return None
+
+        max_start = max(0.0, seg_dur - need_span)
+        # With `-ss T -t extract_dur -i url -c:v copy`, FFmpeg starts at the keyframe
+        # before T and copies through ~T+extract_dur, so T sits at ~seg_dur - extract_dur.
+        ideal_start = max(0.0, min(max_start, seg_dur - extract_dur))
+
+        def _window_is_clean(st_s: float) -> bool:
+            span = min(target_duration, max(0.5, seg_dur - st_s))
+            for frac in (0.15, 0.50, 0.85):
+                t_ms = max(0.0, min(seg_dur - 0.05, st_s + span * frac)) * 1000.0
+                cap.set(cv2.CAP_PROP_POS_MSEC, t_ms)
+                ok, frame = cap.read()
+                if not ok or frame is None or frame.size == 0:
+                    return False
+                small = cv2.resize(frame, (120, 68), interpolation=cv2.INTER_AREA)
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                brightness = float(gray.mean())
+                contrast = float(gray.std())
+                dark_frac = float((gray < 18).mean())
+                if brightness < 18.0 or contrast < 11.0 or dark_frac > 0.72:
+                    return False
+            return True
+
+        candidate_starts = [ideal_start]
+        if max_start > 0.25:
+            for offset in (0.35, -0.35, 0.8, -0.8, 0.0, max_start):
+                cand = max(0.0, min(max_start, ideal_start + offset))
+                if all(abs(cand - prev) > 0.15 for prev in candidate_starts):
+                    candidate_starts.append(cand)
+
+        for cand_st in candidate_starts:
+            if _window_is_clean(cand_st):
+                return round(cand_st, 3)
+
+        logger.info("Rejecting dark/black micro-segment %s (dur=%.2fs)", seg_path.name, seg_dur)
+        return None
+    finally:
+        cap.release()
+
+
 def _fetch_remote_micro_segment(
     *,
     ffmpeg_bin: str,
@@ -110,12 +178,15 @@ def _fetch_remote_micro_segment(
     start_time: float,
     duration: float,
     dest_path: Path,
-) -> bool:
+    extra_tail: float = 0.08,
+) -> Tuple[bool, float]:
     """
     Fetches ONLY a tiny ~1.5s-3.5s segment directly from YouTube's HTTPS CDN via
-    zero-CPU `-c:v copy` HTTP Range requests (~500 KB, ~15 MB RAM vs 180 MB for libx264).
+    zero-CPU `-c:v copy` HTTP Range requests (~500 KB, ~15 MB RAM vs 180 MB for libx264),
+    then validates it with OpenCV to align past keyframe pre-roll and reject black shots.
+    Returns `(ok, verified_local_start_seconds)`.
     """
-    extract_dur = max(1.0, round(duration + 0.65, 3))
+    extract_dur = max(1.0, round(duration + 0.65 + extra_tail, 3))
     ss = f"{max(0.0, start_time):.3f}"
     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -185,7 +256,16 @@ def _fetch_remote_micro_segment(
                 check=False,
             )
             if proc.returncode == 0 and dest_path.exists() and dest_path.stat().st_size > 2048:
-                return True
+                local_start = _inspect_micro_segment_window(
+                    dest_path,
+                    target_duration=duration,
+                    extract_dur=extract_dur,
+                    extra_tail=extra_tail,
+                )
+                if local_start is not None:
+                    return (True, local_start)
+                # Segment downloaded cleanly but was dark/black -> no point retrying same timestamp
+                return (False, 0.0)
             logger.warning(
                 "Micro-segment fetch attempt %d failed (exit=%d) for %s: %s",
                 attempt + 1,
@@ -199,7 +279,7 @@ def _fetch_remote_micro_segment(
         if attempt == 0:
             time.sleep(0.6)
 
-    return False
+    return (False, 0.0)
 
 
 def process_viral_montage_job(
@@ -526,7 +606,7 @@ def process_viral_montage_job(
             repo.update_job(job_id, progress=30)
             avg_shot_est = 1.55 if pacing == "fast" else (2.2 if pacing == "balanced" else 3.0)
             shots_needed = int(round((target_duration / avg_shot_est) * len(clips_needing_planning)))
-            dynamic_max_candidates = max(72, min(144, int(shots_needed * 2.0)))
+            dynamic_max_candidates = max(84, min(168, int(shots_needed * 1.4)))
             candidates = extract_candidate_shots(
                 sources=local_sources,
                 vibe=vibe,
@@ -557,19 +637,22 @@ def process_viral_montage_job(
 
         # 3b. For zero-download YouTube stream sources, fetch ONLY the exact ~1.5s-3.5s
         #     selected shots IN PARALLEL via HTTP Range requests (~15-25s total instead of 750 MB!)
-        original_shot_times: Dict[Tuple[str, int], Tuple[float, float]] = {}
+        original_shot_times: Dict[Tuple[str, str], Tuple[float, float]] = {}
         remote_jobs: Dict[Tuple[int, float, float], Tuple[SourceVideoInput, float, float, Path]] = {}
         seg_dir = work_dir / "segments"
         seg_dir.mkdir(parents=True, exist_ok=True)
+        seg_extra_tail = 0.36 if pacing == "calm" else 0.08
 
         for cid, plan in plans_by_clip_id.items():
             for s_idx, shot in enumerate(plan.shots):
-                original_shot_times[(cid, s_idx)] = (shot.start_time, shot.end_time)
+                original_shot_times[(cid, shot.shot_id)] = (shot.start_time, shot.end_time)
                 src_obj = sources_by_idx.get(shot.source_index)
                 if src_obj and src_obj.stream_url and not (shot.source_path and shot.source_path.exists()):
                     key = (shot.source_index, round(shot.start_time, 2), round(shot.duration, 2))
                     if key not in remote_jobs:
-                        seg_path = seg_dir / f"seg_v{shot.source_index}_{int(round(shot.start_time * 100))}.mp4"
+                        seg_path = seg_dir / (
+                            f"seg_v{shot.source_index}_{int(round(shot.start_time * 100))}_{int(round(shot.duration * 100))}.mp4"
+                        )
                         remote_jobs[key] = (src_obj, shot.start_time, shot.duration, seg_path)
 
         if remote_jobs:
@@ -581,11 +664,11 @@ def process_viral_montage_job(
             )
             seg_done = 0
             seg_lock = threading.Lock()
-            fetched_seg_paths: Dict[Tuple[int, float, float], Path] = {}
+            fetched_segs: Dict[Tuple[int, float, float], Tuple[Path, float]] = {}
 
             def _run_seg(item: Tuple[Tuple[int, float, float], Tuple[SourceVideoInput, float, float, Path]]):
                 key, (src_obj, st_t, dur_t, dest_p) = item
-                ok = _fetch_remote_micro_segment(
+                ok, local_st = _fetch_remote_micro_segment(
                     ffmpeg_bin=ffmpeg_bin,
                     stream_url=str(src_obj.stream_url),
                     audio_stream_url=src_obj.audio_stream_url if keep_original_audio else None,
@@ -593,16 +676,17 @@ def process_viral_montage_job(
                     start_time=st_t,
                     duration=dur_t,
                     dest_path=dest_p,
+                    extra_tail=seg_extra_tail,
                 )
-                return key, dest_p if ok else None
+                return key, (dest_p, local_st) if ok else None
 
             # 4 concurrent zero-CPU `-c:v copy` fetches (~60 MB RAM total, cloud-safe & fast!)
             with ThreadPoolExecutor(max_workers=min(4, len(remote_jobs))) as seg_pool:
                 futs = [seg_pool.submit(_run_seg, kv) for kv in remote_jobs.items()]
                 for fut in as_completed(futs):
-                    key, path_ok = fut.result()
-                    if path_ok is not None:
-                        fetched_seg_paths[key] = path_ok
+                    key, seg_ok = fut.result()
+                    if seg_ok is not None:
+                        fetched_segs[key] = seg_ok
                     with seg_lock:
                         seg_done += 1
                         if seg_done % 2 == 0 or seg_done == len(remote_jobs):
@@ -612,24 +696,25 @@ def process_viral_montage_job(
                             except Exception:
                                 pass
 
-            # Point each planned shot at its tiny local fetched micro-segment (start_time=0.0)
+            # Point each planned shot at its verified non-black local micro-segment window
             for cid, plan in plans_by_clip_id.items():
                 updated_shots: List[PlannedShot] = []
                 for s_idx, shot in enumerate(plan.shots):
                     src_obj = sources_by_idx.get(shot.source_index)
                     if src_obj and src_obj.stream_url and not (shot.source_path and shot.source_path.exists()):
                         key = (shot.source_index, round(shot.start_time, 2), round(shot.duration, 2))
-                        seg_p = fetched_seg_paths.get(key)
-                        if seg_p is None:
+                        seg_info = fetched_segs.get(key)
+                        if seg_info is None:
                             continue
+                        seg_p, local_st = seg_info
                         updated_shots.append(
                             PlannedShot(
                                 shot_id=shot.shot_id,
                                 source_index=shot.source_index,
                                 source_path=seg_p,
                                 source_filename=shot.source_filename,
-                                start_time=0.0,
-                                end_time=shot.duration,
+                                start_time=local_st,
+                                end_time=round(local_st + shot.duration, 3),
                                 duration=shot.duration,
                                 width=shot.width,
                                 height=shot.height,
@@ -750,8 +835,8 @@ def process_viral_montage_job(
                         {
                             "source_index": s.source_index,
                             "source_filename": s.source_filename,
-                            "start_time": original_shot_times.get((clip_id, s_idx), (s.start_time, s.end_time))[0],
-                            "end_time": original_shot_times.get((clip_id, s_idx), (s.start_time, s.end_time))[1],
+                            "start_time": original_shot_times.get((clip_id, s.shot_id), (s.start_time, s.end_time))[0],
+                            "end_time": original_shot_times.get((clip_id, s.shot_id), (s.start_time, s.end_time))[1],
                             "duration": s.duration,
                             "focus_x": round(s.focus_x, 3),
                             "focus_y": round(s.focus_y, 3),

@@ -329,10 +329,10 @@ def _score_candidate_for_vibe(
 
     # Reject near-black, blown-out, static graphic/title cards, or frozen end-screens
     if (
-        brightness < 18.0
+        brightness < 22.0
         or brightness > 238.0
-        or contrast < 12.0
-        or dark_frac > 0.65
+        or contrast < 14.0
+        or dark_frac > 0.55
         or bright_frac > 0.65
     ):
         return 3.0
@@ -407,7 +407,7 @@ def _score_candidate_for_vibe(
     return round(max(1.0, min(99.0, score)), 2)
 
 
-def _is_visually_similar(a: np.ndarray, b: np.ndarray, threshold: float = 9.5) -> bool:
+def _is_visually_similar(a: np.ndarray, b: np.ndarray, threshold: float = 11.5) -> bool:
     """Returns True if two 16x16 grayscale thumbnails represent the same static shot/room."""
     return float(cv2.absdiff(a, b).mean()) < threshold
 
@@ -430,9 +430,9 @@ def extract_candidate_shots(
     min_shot, max_shot = PACING_SHOT_DURATION.get(pacing, (1.6, 2.3))
     nominal_shot = round((min_shot + max_shot) * 0.5, 2)
 
-    # Smart per-video probe budget (rich enough for 96 unique scenes, fast enough to finish in <5s)
-    per_video_budget = max(16, int(math.ceil(max_candidates * 1.35 / max(1, len(sources)))))
-    per_video_budget = min(48, per_video_budget)
+    # Smart per-video probe budget (rich enough for 168 unique scenes across 10 clips!)
+    per_video_budget = max(18, int(math.ceil(max_candidates * 1.35 / max(1, len(sources)))))
+    per_video_budget = min(64, per_video_budget)
 
     def _scan_from_storyboard(src: SourceVideoInput) -> List[CandidateShot]:
         """
@@ -487,14 +487,24 @@ def extract_candidate_shots(
         if not usable_frags:
             usable_frags = frag_windows
 
-        # Pick up to 8 evenly spaced sprite sheets (~350 KB total -> 72+ crisp frames!)
-        max_sheets = min(len(usable_frags), max(4, int(math.ceil(per_video_budget / float(max(1, cells_per_frag)))) + 2))
-        max_sheets = min(max_sheets, 9)
+        # Pick up to 12 evenly spaced sprite sheets (~500 KB total -> 100+ crisp frames!)
+        max_sheets = min(len(usable_frags), max(5, int(math.ceil(per_video_budget / float(max(1, cells_per_frag)))) + 2))
+        max_sheets = min(max_sheets, 12)
         if len(usable_frags) > max_sheets:
             indices = [int(round(x)) for x in np.linspace(0, len(usable_frags) - 1, num=max_sheets)]
             chosen_frags = [usable_frags[i] for i in dict.fromkeys(indices)]
         else:
             chosen_frags = usable_frags
+
+        # Determine true per-cell step from full-sized fragments so partial final
+        # sprite sheets (which pad unused trailing cells with solid black!) never get scanned.
+        full_frag_durs = sorted(
+            [fw[3] - fw[2] for fw in frag_windows[:-1] if (fw[3] - fw[2]) > 0.5]
+        )
+        if full_frag_durs:
+            nominal_cell_step = full_frag_durs[len(full_frag_durs) // 2] / float(cells_per_frag)
+        else:
+            nominal_cell_step = max(0.5, duration / float(max(1, len(frag_windows) * cells_per_frag)))
 
         def _fetch_sprite(fw: Tuple[int, str, float, float]) -> Tuple[Tuple[int, str, float, float], Optional[np.ndarray]]:
             try:
@@ -524,9 +534,10 @@ def extract_candidate_shots(
             if cell_h < 30 or cell_w < 40:
                 continue
             f_span = max(0.5, f_end - f_start)
-            cell_step = f_span / float(cells_per_frag)
+            valid_cells = min(cells_per_frag, max(1, int(round(f_span / max(0.1, nominal_cell_step)))))
+            cell_step = f_span / float(valid_cells)
 
-            for cell_i in range(cells_per_frag):
+            for cell_i in range(valid_cells):
                 mid = f_start + (cell_i + 0.5) * cell_step
                 if mid < start_margin or mid > usable_end:
                     continue
@@ -578,11 +589,11 @@ def extract_candidate_shots(
 
         video_candidates.sort(key=lambda c: c.cv_vibe_score, reverse=True)
         deduped: List[CandidateShot] = []
-        min_gap = max(4.5, shot_len * 2.4) if duration >= 120.0 else max(2.2, shot_len * 1.4)
+        min_gap = max(6.0, shot_len * 3.2) if duration >= 120.0 else max(2.2, shot_len * 1.4)
         for cand in video_candidates:
             if any(abs(cand.mid_time - kept.mid_time) < min_gap for kept in deduped):
                 continue
-            if any(_is_visually_similar(cand.tiny_gray, kept.tiny_gray, threshold=9.0) for kept in deduped):
+            if any(_is_visually_similar(cand.tiny_gray, kept.tiny_gray, threshold=11.5) for kept in deduped):
                 continue
             deduped.append(cand)
             if len(deduped) >= per_video_budget:
@@ -994,7 +1005,7 @@ Return STRICT JSON ONLY:
             f"{model_name}:generateContent?key={api_key}"
         )
         try:
-            with httpx.Client(timeout=28.0) as client:
+            with httpx.Client(timeout=45.0) as client:
                 res = client.post(url, json=payload)
             if res.status_code != 200:
                 logger.warning(
@@ -1048,12 +1059,16 @@ def _normalize_shot_durations(
         src = sources_by_idx.get(shot.source_index)
         src_dur = src.duration_seconds if src and src.duration_seconds > 0 else (shot.end_time + 2.0)
         desired = max(0.90, min(4.5, round(shot.duration * scale, 3)))
+        # Keep shots safely away from YouTube outro/black fade-out end-screens
+        safe_end = max(desired, src_dur - (12.0 if src_dur >= 60.0 else 0.5))
         mid = (shot.start_time + shot.end_time) * 0.5
         st = max(0.0, mid - desired * 0.5)
-        ed = min(src_dur, st + desired)
-        if ed - st < desired and src_dur >= desired:
-            st = max(0.0, src_dur - desired)
-            ed = src_dur
+        # IMPORTANT: compare `st + desired > safe_end` directly (NEVER `ed - st < desired`,
+        # which misfires on IEEE-754 float64 rounding errors for large timestamps and
+        # would teleport interior shots onto the end-of-video black screen!).
+        if st + desired > safe_end:
+            st = max(0.0, safe_end - desired)
+        ed = min(safe_end, st + desired)
         actual_dur = max(0.6, round(ed - st, 3))
         adjusted.append(
             PlannedShot(
@@ -1178,12 +1193,19 @@ def plan_viral_montages(
     def _too_close_in_clip(
         cand: CandidateShot,
         chosen: Sequence[PlannedShot],
-        min_time_sep: float = 4.5,
+        min_time_sep: float = 8.0,
     ) -> bool:
         for existing in chosen:
             if existing.source_index == cand.source_index:
                 existing_mid = (existing.start_time + existing.end_time) * 0.5
-                if abs(existing_mid - cand.mid_time) < min_time_sep:
+                src_obj = sources_by_idx.get(cand.source_index)
+                sep = min_time_sep if (src_obj and src_obj.duration_seconds >= 60.0) else 3.5
+                if abs(existing_mid - cand.mid_time) < sep:
+                    return True
+                existing_cand = cand_map.get(existing.shot_id.upper())
+                if existing_cand is not None and _is_visually_similar(
+                    cand.tiny_gray, existing_cand.tiny_gray, threshold=9.5
+                ):
                     return True
         return False
 
@@ -1206,7 +1228,7 @@ def plan_viral_montages(
             sid = cand.shot_id.upper()
             if sid in used_in_clip:
                 continue
-            if _too_close_in_clip(cand, chosen, min_time_sep=4.5):
+            if _too_close_in_clip(cand, chosen, min_time_sep=8.0):
                 continue
 
             use_cnt = global_shot_usage.get(sid, 0)
@@ -1257,8 +1279,8 @@ def plan_viral_montages(
                 cand = cand_map.get(sid)
                 if not cand:
                     continue
-                # Hard rule 1: NEVER allow duplicate shot_id or overlapping window inside the same clip
-                if sid in used_in_clip or _too_close_in_clip(cand, chosen_shots, min_time_sep=4.5):
+                # Hard rule 1: NEVER allow duplicate shot_id, overlapping window, or visually identical shot inside the same clip
+                if sid in used_in_clip or _too_close_in_clip(cand, chosen_shots, min_time_sep=8.0):
                     continue
                 # Hard rule 2: If AI reused a shot from an earlier clip while unused theme-matched
                 # shots still exist, swap it cleanly for a fresh unused theme-matched shot!
