@@ -617,7 +617,9 @@ def process_viral_montage_job(
                 raise RuntimeError("No valid visual frames could be extracted from the uploaded videos.")
 
             # 3. AI Vision + smart CV planning of N distinct ~20s viral montages
+            #    Load user's past montage quotes so new clips NEVER recycle old captions!
             repo.update_job(job_id, progress=42)
+            past_user_quotes = repo.get_recent_user_montage_quotes(user_id, limit=120)
             fresh_plans = plan_viral_montages(
                 sources=local_sources,
                 candidates=candidates,
@@ -629,6 +631,7 @@ def process_viral_montage_job(
                 custom_quotes=custom_quotes,
                 work_dir=work_dir,
                 settings=settings,
+                avoid_quotes=past_user_quotes,
             )
             for idx, c_row in enumerate(clips_needing_planning):
                 plans_by_clip_id[str(c_row["id"])] = (

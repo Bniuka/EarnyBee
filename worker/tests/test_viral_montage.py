@@ -272,6 +272,81 @@ class ViralMontageRendererUnitTests(unittest.TestCase):
             # Across all 10 clips (130 shots) from 150 candidates -> 100% unique!
             self.assertEqual(len(all_keys), len(set(all_keys)), "Shots were repeated across the 10 clips!")
 
+    def test_quotes_never_repeat_within_batch_or_from_past_clips(self):
+        from app.services.viral_montage.analyzer import (
+            FALLBACK_VIRAL_QUOTES,
+            _normalize_quote_key,
+        )
+
+        # Simulate a user who already used EVERY single curated luxury_money quote in past projects!
+        past_quotes = list(FALLBACK_VIRAL_QUOTES["luxury_money"])
+        past_keys = {_normalize_quote_key(q) for q in past_quotes}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            sources = [
+                SourceVideoInput(
+                    source_index=0,
+                    path=tmp_dir / "v0.mp4",
+                    filename="v0.mp4",
+                    duration_seconds=600.0,
+                    width=1280,
+                    height=720,
+                )
+            ]
+            candidates = []
+            for k in range(40):
+                rng = np.random.default_rng((k + 1) * 773)
+                candidates.append(
+                    CandidateShot(
+                        shot_id=f"S{k + 1:02d}",
+                        source_index=0,
+                        source_path=sources[0].path,
+                        source_filename="v0.mp4",
+                        start_time=20.0 + k * 12.0,
+                        end_time=21.6 + k * 12.0,
+                        mid_time=20.8 + k * 12.0,
+                        width=1280,
+                        height=720,
+                        fps=30.0,
+                        focus_x=0.5,
+                        focus_y=0.5,
+                        sharpness=220.0,
+                        brightness=120.0,
+                        saturation=90.0,
+                        contrast=55.0,
+                        motion=14.0,
+                        warmth=8.0,
+                        has_face=False,
+                        face_area_ratio=0.0,
+                        cv_vibe_score=88.0 - k * 0.2,
+                        thumb_bgr=np.full((144, 240, 3), 120, dtype=np.uint8),
+                        tiny_gray=rng.integers(25, 235, size=(16, 16), dtype=np.uint8),
+                    )
+                )
+
+            plans = plan_viral_montages(
+                sources=sources,
+                candidates=candidates,
+                vibe="luxury_money",
+                custom_prompt="",
+                num_clips=12,
+                target_duration=15.0,
+                pacing="fast",
+                custom_quotes=[],
+                work_dir=tmp_dir,
+                settings=Settings(gemini_api_key=""),
+                avoid_quotes=past_quotes,
+            )
+
+            new_quotes = [p.overlay_quote for p in plans]
+            new_keys = [_normalize_quote_key(q) for q in new_quotes]
+            # 12 brand-new unique quotes inside the batch
+            self.assertEqual(len(new_keys), len(set(new_keys)), f"Duplicate quote inside batch: {new_quotes}")
+            # ZERO overlap with ANY past clip quote!
+            overlap = set(new_keys) & past_keys
+            self.assertEqual(len(overlap), 0, f"Reused past clip quote(s): {overlap}")
+
 
 if __name__ == "__main__":
     unittest.main()

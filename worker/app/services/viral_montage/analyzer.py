@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import math
+import random
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,31 @@ FALLBACK_VIRAL_QUOTES: Dict[str, List[str]] = {
         "Build in private until the results speak for themselves.",
         "Not luck. Just obsession with the standard.",
         "Level up so quietly they think it happened overnight.",
+        "Disappear for six months and rewrite the whole story.",
+        "Nobody claps while you build. Everybody stares when it lands.",
+        "I didn't come this far just to settle for average.",
+        "Make the life they call unrealistic your daily routine.",
+        "Pressure doesn't break the ones who chose the climb.",
+        "Every sacrifice has a receipt. Keep stacking.",
+        "Turn the disrespect into fuel and never look back.",
+        "The goal isn't to look rich. It's to own your time.",
+        "Same 24 hours. Completely different hunger.",
+        "When the habits change, the rooms change with them.",
+        "Let the bank account answer every question they asked.",
+        "Stay patient. Big moves take quiet seasons.",
+        "You don't owe anyone an explanation for outgrowing them.",
+        "Stop announcing the plan. Start showing the proof.",
+        "Work until the things you prayed for become normal.",
+        "They only see the keys, never the nights it took to earn them.",
+        "High standards cost you comfort and pay you freedom.",
+        "Never lower the vision to fit someone else's ceiling.",
+        "One focused year can put you ten years ahead.",
+        "Keep your circle tight and your ambition louder than your doubts.",
+        "Don't chase validation. Chase the life that doesn't need it.",
+        "Every doubt they planted just made the win sweeter.",
+        "Comfort is expensive when it costs you your potential.",
+        "Master the boring days and you'll own the dream ones.",
+        "Nothing hits harder than keeping a promise you made to yourself.",
     ],
     "calm_environment": [
         "Peace hits different when you stop rushing.",
@@ -43,6 +69,31 @@ FALLBACK_VIRAL_QUOTES: Dict[str, List[str]] = {
         "Distance yourself from noise until you hear yourself again.",
         "Let nature remind you how effortless beauty really is.",
         "Calm is a superpower in a loud world.",
+        "Nothing is urgent when your soul is finally at rest.",
+        "You are allowed to outgrow chaos and choose stillness.",
+        "Watch how gently life unfolds when you stop forcing it.",
+        "Quiet places heal the parts noise broke.",
+        "Take a deep breath. You're doing better than you think.",
+        "Peace begins the second you stop chasing what drains you.",
+        "Let the breeze carry everything you don't need to hold.",
+        "Some chapters are meant for healing, not hurrying.",
+        "Still water reflects the sky clearest.",
+        "Give yourself permission to simply exist today.",
+        "The best view in the world is a quiet mind.",
+        "Not lost. Just taking the scenic route home.",
+        "Trade urgency for presence and watch time slow down.",
+        "Golden light, quiet thoughts, zero rush.",
+        "Where your peace lives is where you belong.",
+        "Softness is strength when the whole world is rushing.",
+        "Listen closely. Silence always knows what you need.",
+        "You don't have to fix everything before tonight.",
+        "Slow days build the clearest minds.",
+        "Leave the noise behind and meet yourself in the quiet.",
+        "Happiness gets quieter as it gets deeper.",
+        "Every sunset is proof that endings can be peaceful too.",
+        "Let today move at the speed of your breath.",
+        "Unplug from the rush. Reconnect with what feels real.",
+        "A calm nervous system is the greatest wealth.",
     ],
     "happy_vibes": [
         "Collect moments that feel like sunlight.",
@@ -55,6 +106,31 @@ FALLBACK_VIRAL_QUOTES: Dict[str, List[str]] = {
         "Pure joy needs no permission.",
         "Surround yourself with warmth and watch everything bloom.",
         "Romanticize every single chapter.",
+        "Core memories loading. Don't blink.",
+        "Good music, warm skies, zero regrets.",
+        "May your days stay bright and your circle stay real.",
+        "Smile like you already know how good this turns out.",
+        "We're going to miss these days one day. Soak it in.",
+        "Chasing sunsets and unforgettable laughs.",
+        "Vibe so high the bad days can't reach it.",
+        "Everything feels lighter when you're with the right people.",
+        "More laughter, more flights, less overthinking.",
+        "Proof that the best days really do show up out of nowhere.",
+        "Golden hour hits better when your heart is full.",
+        "Do more of whatever makes you forget to check your phone.",
+        "Joy is contagious. Pass it everywhere you go.",
+        "This is what choosing happiness actually looks like.",
+        "Stay close to people who feel like sunshine.",
+        "Life is too short not to celebrate the small wins.",
+        "Here for good times, real smiles, and open roads.",
+        "Let yourself be ridiculously happy about where you are.",
+        "Sunlight on your face changes everything.",
+        "Every great memory starts with saying yes to the moment.",
+        "Grateful for the laughs that made my cheeks hurt.",
+        "Keep your heart light and your plans spontaneous.",
+        "Good vibes aren't luck. They're a daily choice.",
+        "Make today a story you'll love telling later.",
+        "Living in the moments I used to wish for.",
     ],
     "hustle_grind": [
         "Man to man.\nLet them party, we have our own path.",
@@ -67,6 +143,31 @@ FALLBACK_VIRAL_QUOTES: Dict[str, List[str]] = {
         "Stay locked in. The payoff is closer than you think.",
         "Be the version of yourself you'd actually respect.",
         "Every day you show up, you separate from the crowd.",
+        "Mood doesn't decide the work. The standard does.",
+        "Pain is temporary. Regret lasts forever.",
+        "Train your mind to stay calm when everything gets heavy.",
+        "Nobody is coming to save you. Good. Build it yourself.",
+        "While they sleep on the dream, put in the shift.",
+        "You don't rise to your goals. You fall to your discipline.",
+        "Sweat in silence. Shine without saying a word.",
+        "Hard days are just filters keeping the quitters out.",
+        "Earn your rest before you ever ask for it.",
+        "Consistency beats talent every time talent gets comfortable.",
+        "Show up tired. Show up sore. Just show up.",
+        "The person who never quits is impossible to beat.",
+        "Lock in for one season and watch your whole bloodline shift.",
+        "Sacrifice the weekend to own the decade.",
+        "Don't talk about the grind. Let the scars and results speak.",
+        "Pressure is a privilege reserved for people who refuse to fold.",
+        "Keep pushing past the moment everyone else stops.",
+        "Small daily reps turn into unbeatable momentum.",
+        "Your excuses won't build the future you keep picturing.",
+        "Respect is rented every morning and paid in effort.",
+        "Stay hungry even after the first win.",
+        "Fall seven times, adjust the form, stand up stronger.",
+        "Built from discipline, not motivation.",
+        "Do what hurts today so tomorrow feels effortless.",
+        "Zero handouts. Every inch earned.",
     ],
     "aesthetic_mix": [
         "One day you'll realize every small step mattered.",
@@ -79,8 +180,285 @@ FALLBACK_VIRAL_QUOTES: Dict[str, List[str]] = {
         "Craft the life you used to daydream about.",
         "Unmatched focus. Unbothered energy.",
         "Proof that consistency always wins.",
+        "New season. Sharper vision. Same quiet fire.",
+        "Don't just exist in the frame. Direct the whole movie.",
+        "Art is how you live when nobody is keeping score.",
+        "Stay rare in a world obsessed with copying.",
+        "Your taste changes the second you realize your worth.",
+        "Quiet confidence enters the room before you do.",
+        "Keep moving forward until the past looks unrecognizable.",
+        "Live a story worth replaying.",
+        "Every detour taught me where I actually belong.",
+        "Elegance is discipline made visible.",
+        "Less noise. More intention. Better results.",
+        "Become the energy you keep waiting to meet.",
+        "Time moves fast. Make every frame count.",
+        "Not chasing trends. Building something timeless.",
+        "Curate your days like they matter, because they do.",
+        "The glow hits different when you're finally aligned.",
+        "Keep your vision clear and your pace unhurried.",
+        "Turn ordinary hours into unforgettable scenes.",
+        "Growth looks quiet until the contrast becomes obvious.",
+        "Some people wait for luck. Others design the moment.",
+        "Hold the standard even when nobody is looking.",
+        "This chapter is all about depth, clarity, and motion.",
+        "Elevate your habits and your whole world edits itself.",
+        "Stay grounded. Think bigger. Move cleanly.",
+        "A better life starts with one bolder decision.",
     ],
 }
+
+# Compositional parts used ONLY if a user exhausts all 35+ curated quotes without Gemini API
+_DYNAMIC_QUOTE_PARTS: Dict[str, Tuple[List[str], List[str]]] = {
+    "luxury_money": (
+        [
+            "Stay quiet now.",
+            "Keep stacking in silence.",
+            "No shortcuts taken.",
+            "Outgrow the old room.",
+            "Protect the blueprint.",
+            "Bet on your discipline.",
+            "Earn every mile.",
+            "Focus on the empire.",
+            "Respect the process.",
+            "Never rush the craft.",
+        ],
+        [
+            "Let the lifestyle speak later.",
+            "The results will introduce you.",
+            "Freedom is worth every quiet night.",
+            "Watch what one locked-in year builds.",
+            "Average was never on the menu.",
+            "Your future self is counting on it.",
+            "Everything you prayed for is on the other side.",
+            "The proof will outlast every doubt.",
+            "New rooms require new habits.",
+            "Make the vision undeniable.",
+        ],
+    ),
+    "calm_environment": (
+        [
+            "Breathe deeper today.",
+            "Step away from the noise.",
+            "Choose stillness first.",
+            "Slow the pace down.",
+            "Let the moment settle.",
+            "Unclench your mind.",
+            "Follow the quiet light.",
+            "Give your soul space.",
+        ],
+        [
+            "Peace is already right in front of you.",
+            "Nothing real needs to be rushed.",
+            "Let nature reset your rhythm.",
+            "Clarity always arrives in silence.",
+            "Presence turns ordinary days into gold.",
+            "Your calm is worth protecting.",
+            "Soft hours heal what hurry breaks.",
+            "Everything blooms in its own season.",
+        ],
+    ),
+    "happy_vibes": (
+        [
+            "Soak up the sunlight.",
+            "Keep laughing louder.",
+            "Say yes to the detour.",
+            "Stay close to good hearts.",
+            "Dance through the ordinary.",
+            "Chase warm horizons.",
+            "Celebrate right where you are.",
+            "Hold onto this feeling.",
+        ],
+        [
+            "These are the days we'll talk about forever.",
+            "Good energy always finds its way back.",
+            "Joy grows wherever you choose to notice it.",
+            "Life shines brighter when you stay present.",
+            "Every smile rewrites the whole day.",
+            "More memories, zero overthinking.",
+            "Pure warmth needs no filter.",
+            "Keep collecting moments that feel alive.",
+        ],
+    ),
+    "hustle_grind": (
+        [
+            "Show up before sunrise.",
+            "Keep your head down.",
+            "Ignore the easy route.",
+            "Respect the daily reps.",
+            "Turn pressure into power.",
+            "Stay steady under weight.",
+            "Outlast every excuse.",
+            "Earn the standard daily.",
+        ],
+        [
+            "Discipline always collects its reward.",
+            "Nobody can outwork relentless consistency.",
+            "The tough season builds the unbreakable version.",
+            "Quiet effort creates loud separation.",
+            "Every rep moves the needle.",
+            "Comfort never built anything iconic.",
+            "Keep going until doubt goes silent.",
+            "Your future depends on today's work.",
+        ],
+    ),
+    "aesthetic_mix": (
+        [
+            "Move with intention.",
+            "Keep the vision sharp.",
+            "Choose timeless over loud.",
+            "Elevate the daily standard.",
+            "Stay true to the craft.",
+            "Design the life you picture.",
+            "Trust the quiet evolution.",
+            "Own every single frame.",
+        ],
+        [
+            "Watch the whole story shift.",
+            "Clarity changes everything you attract.",
+            "Greatness hides inside consistent details.",
+            "Make this season unforgettable.",
+            "Alignment feels effortless once you commit.",
+            "Let your energy do the talking.",
+            "Ordinary days become art when you care.",
+            "Keep building something worth remembering.",
+        ],
+    ),
+}
+
+
+def _normalize_quote_key(text: str) -> str:
+    """Canonical key for deduplicating quotes across past projects and current batch."""
+    cleaned = re.sub(r"[^a-z0-9\s]+", "", (text or "").lower())
+    return " ".join(cleaned.split())
+
+
+def _generate_fresh_viral_quotes_via_gemini(
+    *,
+    vibe: str,
+    custom_prompt: str,
+    count: int,
+    avoid_quotes: Sequence[str],
+    shot_labels: Sequence[str],
+    settings: Settings,
+) -> List[str]:
+    """
+    Lightweight (~1.5s) text-only Gemini helper to write 100% original viral quotes
+    whenever Vision didn't return enough non-repeating quotes.
+    """
+    api_key = settings.gemini_api_key.strip()
+    if not api_key or count <= 0:
+        return []
+
+    avoid_sample = [q.strip() for q in avoid_quotes if q and q.strip()][:50]
+    avoid_block = (
+        "\nNEVER REPEAT OR PARAPHRASE ANY OF THESE ALREADY-USED QUOTES:\n"
+        + "\n".join(f"- {q}" for q in avoid_sample)
+        if avoid_sample
+        else ""
+    )
+    scenes_hint = (
+        f"\nSCENES IN THESE CLIPS: {', '.join(list(dict.fromkeys(shot_labels))[:18])}"
+        if shot_labels
+        else ""
+    )
+    focus_hint = f"\nUSER CUSTOM FOCUS: {custom_prompt}" if custom_prompt.strip() else ""
+
+    prompt = f"""Write {count} COMPLETELY BRAND-NEW, ORIGINAL, punchy short-form viral video overlay quotes (5 to 13 words each) for the theme "{vibe}".{focus_hint}{scenes_hint}{avoid_block}
+
+Rules:
+- Every quote must be 100% unique, fresh, memorable, and scroll-stopping (TikTok / Instagram Reels style).
+- Do NOT reuse clichés or anything similar to the already-used quotes list.
+- Return STRICT JSON ONLY: {{"quotes": ["quote 1", "quote 2", ...]}}"""
+
+    models_to_try: List[str] = []
+    for m in (
+        settings.gemini_model,
+        settings.gemini_fallback_model,
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-flash-lite-latest",
+    ):
+        clean = (m or "").strip()
+        if clean and clean not in models_to_try:
+            models_to_try.append(clean)
+
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": 0.92,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    for model_name in models_to_try:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model_name}:generateContent?key={api_key}"
+        )
+        try:
+            with httpx.Client(timeout=18.0) as client:
+                res = client.post(url, json=payload)
+            if res.status_code != 200:
+                continue
+            body = res.json()
+            text = (
+                body.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+            )
+            parsed = _parse_json_from_text(text)
+            if parsed and isinstance(parsed.get("quotes"), list):
+                out = [str(q).strip() for q in parsed["quotes"] if str(q).strip()]
+                if out:
+                    return out
+        except Exception as exc:
+            logger.warning("Gemini fresh quote generator (%s) failed: %s", model_name, exc)
+
+    return []
+
+
+def _build_fresh_fallback_quote_pool(
+    vibe: str,
+    avoid_keys: Set[str],
+    needed: int,
+) -> List[str]:
+    """
+    Returns a freshly shuffled pool of guaranteed unused quotes for `vibe`.
+    If all 35+ curated quotes have already been used in past projects, seamlessly
+    generates unique natural two-sentence combinations so quotes never repeat.
+    """
+    rng = random.SystemRandom()
+    curated = list(FALLBACK_VIRAL_QUOTES.get(vibe, FALLBACK_VIRAL_QUOTES["aesthetic_mix"]))
+    rng.shuffle(curated)
+
+    pool: List[str] = []
+    local_seen = set(avoid_keys)
+    for q in curated:
+        k = _normalize_quote_key(q)
+        if k and k not in local_seen:
+            pool.append(q)
+            local_seen.add(k)
+
+    if len(pool) < needed:
+        openers, closers = _DYNAMIC_QUOTE_PARTS.get(vibe, _DYNAMIC_QUOTE_PARTS["aesthetic_mix"])
+        combos = [f"{op} {cl}" for op in openers for cl in closers]
+        rng.shuffle(combos)
+        for q in combos:
+            k = _normalize_quote_key(q)
+            if k and k not in local_seen:
+                pool.append(q)
+                local_seen.add(k)
+                if len(pool) >= needed + 10:
+                    break
+
+    # Final safety fallback only if 200+ unique quotes were all used
+    if len(pool) < needed:
+        rng.shuffle(curated)
+        pool.extend(curated)
+
+    return pool
 
 VIBE_VISION_DESCRIPTIONS: Dict[str, str] = {
     "luxury_money": (
@@ -899,6 +1277,7 @@ def _call_gemini_vision_planner(
     pacing: str,
     custom_quotes: Sequence[str],
     settings: Settings,
+    avoid_quotes: Sequence[str] = (),
 ) -> Optional[Dict[str, Any]]:
     """
     Calls Gemini Vision REST API with ALL candidate contact sheets so Gemini
@@ -931,6 +1310,14 @@ def _call_gemini_vision_planner(
         f"\nUSER EXTRA VISUAL FOCUS: {custom_prompt}" if custom_prompt.strip() else ""
     )
 
+    avoid_list = [q.strip() for q in avoid_quotes if q and q.strip()][:40]
+    avoid_quotes_note = (
+        "\nPREVIOUSLY USED QUOTES (STRICTLY DO NOT REUSE OR PARAPHRASE ANY OF THESE):\n"
+        + "\n".join(f"- {q}" for q in avoid_list)
+        if avoid_list
+        else ""
+    )
+
     first_id = candidates[0].shot_id
     last_id = candidates[-1].shot_id
 
@@ -938,7 +1325,7 @@ def _call_gemini_vision_planner(
 {video_list_str}
 
 TARGET THEME / VIBE: {vibe}
-VISUAL CRITERIA: {vibe_desc}{custom_focus_note}{user_quotes_note}
+VISUAL CRITERIA: {vibe_desc}{custom_focus_note}{user_quotes_note}{avoid_quotes_note}
 
 CRITICAL RULES (MUST FOLLOW 100%):
 1. LOOK AT EVERY TILE IMAGE CAREFULLY. Identify ALL tiles that genuinely match the theme "{vibe}".
@@ -947,7 +1334,7 @@ CRITICAL RULES (MUST FOLLOW 100%):
 2. Build EXACTLY {num_clips} completely UNIQUE montage plans of ~{int(target_duration)}s ({shots_per_clip} shots each).
 3. ZERO DUPLICATES INSIDE A CLIP: NEVER use the same `shot_id` more than once inside a single montage!
 4. ZERO RECYCLED CLIPS ACROSS THE BATCH: Give each of the {num_clips} montages a DIFFERENT set of `shot_id`s from the other montages whenever enough matching shots exist! Mix shots from different videos (V1, V2, V3...) inside every montage.
-5. Write a punchy viral overlay quote (5 to 14 words) for each montage matching the theme.
+5. Write a BRAND-NEW, 100% ORIGINAL punchy viral overlay quote (5 to 14 words) for EACH montage matching the theme. Every clip MUST have a distinct fresh quote that has NEVER been used in past clips!
 
 Return STRICT JSON ONLY:
 {{
@@ -994,7 +1381,7 @@ Return STRICT JSON ONLY:
     payload = {
         "contents": [{"parts": parts}],
         "generationConfig": {
-            "temperature": 0.45,
+            "temperature": 0.68,
             "responseMimeType": "application/json",
         },
     }
@@ -1101,6 +1488,7 @@ def plan_viral_montages(
     custom_quotes: Sequence[str],
     work_dir: Path,
     settings: Settings,
+    avoid_quotes: Sequence[str] = (),
 ) -> List[MontagePlan]:
     """
     Produces `num_clips` completely distinct ~`target_duration`-second MontagePlan
@@ -1132,6 +1520,7 @@ def plan_viral_montages(
             pacing=pacing,
             custom_quotes=custom_quotes,
             settings=settings,
+            avoid_quotes=avoid_quotes,
         )
     except Exception as exc:
         logger.warning("Contact sheet / Gemini Vision planning failed, using CV fallback: %s", exc)
@@ -1187,7 +1576,42 @@ def plan_viral_montages(
 
     # Track batch-wide shot usage so every clip gets fresh, unique shots!
     global_shot_usage: Dict[str, int] = {c.shot_id.upper(): 0 for c in candidates}
-    quote_bank = FALLBACK_VIRAL_QUOTES.get(vibe, FALLBACK_VIRAL_QUOTES["aesthetic_mix"])
+    used_quote_keys: Set[str] = {
+        _normalize_quote_key(q) for q in avoid_quotes if _normalize_quote_key(q)
+    }
+    # Pre-check how many clips still need fresh non-repeating quotes
+    extra_ai_quotes: List[str] = []
+    if settings.gemini_api_key.strip():
+        missing_q_count = 0
+        temp_seen = set(used_quote_keys)
+        for ci in range(num_clips):
+            cq = custom_quotes[ci].strip() if ci < len(custom_quotes) and custom_quotes[ci].strip() else ""
+            if cq:
+                continue
+            ae = ai_montages[ci] if ci < len(ai_montages) else None
+            aq = str(ae.get("overlay_quote") or "").strip() if ae else ""
+            ak = _normalize_quote_key(aq)
+            if aq and ak and ak not in temp_seen:
+                temp_seen.add(ak)
+            else:
+                missing_q_count += 1
+        if missing_q_count > 0:
+            extra_ai_quotes = _generate_fresh_viral_quotes_via_gemini(
+                vibe=vibe,
+                custom_prompt=custom_prompt,
+                count=missing_q_count + 3,
+                avoid_quotes=list(avoid_quotes) + [str(m.get("overlay_quote") or "") for m in ai_montages],
+                shot_labels=list(ai_labels.values()),
+                settings=settings,
+            )
+
+    fallback_quote_pool = _build_fresh_fallback_quote_pool(
+        vibe=vibe,
+        avoid_keys=used_quote_keys,
+        needed=num_clips + 6,
+    )
+    extra_ai_cursor = 0
+    fallback_cursor = 0
     plans: List[MontagePlan] = []
 
     def _too_close_in_clip(
@@ -1377,8 +1801,39 @@ def plan_viral_montages(
             if clip_idx < len(custom_quotes) and custom_quotes[clip_idx].strip()
             else ""
         )
-        ai_q = str(ai_entry.get("overlay_quote") or "").strip() if ai_entry else ""
-        overlay_quote = custom_q or ai_q or quote_bank[clip_idx % len(quote_bank)]
+        overlay_quote = ""
+        if custom_q:
+            overlay_quote = custom_q
+        else:
+            # 1. Use Gemini Vision's quote ONLY if it has never been used in past clips or this batch
+            ai_q = str(ai_entry.get("overlay_quote") or "").strip() if ai_entry else ""
+            ai_k = _normalize_quote_key(ai_q)
+            if ai_q and ai_k and ai_k not in used_quote_keys:
+                overlay_quote = ai_q
+            # 2. Otherwise pull from fresh text-only Gemini quotes (never repeating past clips!)
+            if not overlay_quote:
+                while extra_ai_cursor < len(extra_ai_quotes):
+                    cand_q = extra_ai_quotes[extra_ai_cursor]
+                    extra_ai_cursor += 1
+                    cand_k = _normalize_quote_key(cand_q)
+                    if cand_q and cand_k and cand_k not in used_quote_keys:
+                        overlay_quote = cand_q
+                        break
+            # 3. Otherwise pull from freshly shuffled non-repeating fallback / compositional pool
+            if not overlay_quote:
+                while fallback_cursor < len(fallback_quote_pool):
+                    cand_q = fallback_quote_pool[fallback_cursor]
+                    fallback_cursor += 1
+                    cand_k = _normalize_quote_key(cand_q)
+                    if cand_q and cand_k and cand_k not in used_quote_keys:
+                        overlay_quote = cand_q
+                        break
+            if not overlay_quote:
+                overlay_quote = fallback_quote_pool[clip_idx % len(fallback_quote_pool)]
+
+        norm_chosen = _normalize_quote_key(overlay_quote)
+        if norm_chosen:
+            used_quote_keys.add(norm_chosen)
 
         distinct_sources = len({s.source_index for s in normalized_shots})
         ai_reason = str(ai_entry.get("reason") or "").strip() if ai_entry else ""

@@ -151,6 +151,44 @@ class WorkerRepository:
         )
         return res.data or []
 
+    def get_recent_user_montage_quotes(
+        self,
+        user_id: str,
+        limit: int = 120,
+    ) -> List[str]:
+        """
+        Fetches recently used viral montage overlay quotes for this user across all
+        past projects/jobs so newly generated clips never repeat old quotes/captions.
+        """
+        if not user_id:
+            return []
+        try:
+            res = (
+                self.client.table("clips")
+                .select("hook_line, hook_title, montage_plan")
+                .eq("user_id", user_id)
+                .order("created_at", desc=True)
+                .limit(limit)
+                .execute()
+            )
+            seen: set[str] = set()
+            quotes: List[str] = []
+            for row in res.data or []:
+                mp = row.get("montage_plan")
+                mp_quote = mp.get("overlay_quote") if isinstance(mp, dict) else None
+                for raw in (mp_quote, row.get("hook_line"), row.get("hook_title")):
+                    txt = str(raw or "").strip()
+                    if not txt or len(txt) < 4:
+                        continue
+                    key = txt.lower()
+                    if key not in seen:
+                        seen.add(key)
+                        quotes.append(txt)
+            return quotes
+        except Exception as exc:
+            logger.warning("Could not load past montage quotes for user %s: %s", user_id, exc)
+            return []
+
     def update_clip(
         self,
         clip_id: str,
