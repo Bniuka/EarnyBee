@@ -65,6 +65,9 @@ export default function AuthPage() {
       setNotice(
         "Email verified! Sign in now to access your 400 free monthly credits."
       );
+    } else if (params.get("reset") === "1") {
+      setMode("signin");
+      setNotice("Password updated! Sign in now with your new password.");
     }
   }, []);
   const [loading, setLoading] = useState(false);
@@ -701,12 +704,26 @@ export default function AuthPage() {
                   </div>
 
                   <div>
-                    <label
-                      htmlFor="auth-password"
-                      className="mb-1.5 block text-xs font-medium text-zinc-300"
-                    >
-                      Password
-                    </label>
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="auth-password"
+                        className="block text-xs font-medium text-zinc-300"
+                      >
+                        Password
+                      </label>
+                      {mode === "signin" && (
+                        <Link
+                          href={
+                            email.trim()
+                              ? `/forgot-password?email=${encodeURIComponent(email.trim().toLowerCase())}&next=${encodeURIComponent(nextPath)}`
+                              : `/forgot-password?next=${encodeURIComponent(nextPath)}`
+                          }
+                          className="text-xs font-medium text-cyan-300 underline-offset-4 transition hover:text-cyan-200 hover:underline"
+                        >
+                          Forgot password?
+                        </Link>
+                      )}
+                    </div>
                     <div className="relative">
                       <Lock className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-500" />
                       <Input

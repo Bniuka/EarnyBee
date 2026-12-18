@@ -1,10 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildVerificationCodeEmailContent } from "../../email/resend";
+import {
+  buildPasswordResetEmailContent,
+  buildVerificationCodeEmailContent,
+} from "../../email/resend";
 import {
   generateFourDigitCode,
+  hashPasswordResetCode,
   hashVerificationCode,
   normalizeEmail,
+  passwordResetStorageKey,
   verifyCodeHashEqual,
 } from "../verification-code";
 
@@ -49,5 +54,42 @@ describe("4-digit email verification code utilities", () => {
     assert.doesNotMatch(email.text, /supabase\.co/i);
     assert.match(email.html, /Quick copy:.*4829/);
     assert.match(email.text, /4829/);
+  });
+
+  it("domain-separates password reset storage keys and hashes from signup verification codes", () => {
+    assert.equal(
+      passwordResetStorageKey("  Creator@EarnyBee.COM "),
+      "pwdreset:creator@earnybee.com"
+    );
+
+    const signupHash = hashVerificationCode("user-1", "test@earnybee.com", "4829");
+    const resetHash1 = hashPasswordResetCode("user-1", "Test@EarnyBee.com", "4829");
+    const resetHash2 = hashPasswordResetCode("user-1", "test@earnybee.com ", "4829");
+    const wrongCode = hashPasswordResetCode("user-1", "test@earnybee.com", "4828");
+
+    assert.equal(resetHash1, resetHash2);
+    assert.notEqual(signupHash, resetHash1);
+    assert.equal(verifyCodeHashEqual(resetHash1, resetHash2), true);
+    assert.equal(verifyCodeHashEqual(resetHash1, signupHash), false);
+    assert.equal(verifyCodeHashEqual(resetHash1, wrongCode), false);
+  });
+
+  it("renders password reset HTML email with 4-digit code, escaped name, and zero supabase.co links", () => {
+    const email = buildPasswordResetEmailContent({
+      to: "creator@example.com",
+      code: "7391",
+      firstName: "Sam <b>",
+      expiresInMinutes: 10,
+    });
+
+    assert.equal(email.subject, "7391 is your EarnyBee password reset code");
+    assert.match(email.html, /PASSWORD RESET CODE/);
+    assert.match(email.html, /https:\/\/www\.earnybee\.com\/email\/earnybee-verify-hero\.gif/);
+    assert.match(email.html, /Sam &lt;b&gt;/);
+    assert.doesNotMatch(email.html, /<b>/i);
+    assert.doesNotMatch(email.html, /supabase\.co/i);
+    assert.doesNotMatch(email.text, /supabase\.co/i);
+    assert.match(email.html, /Quick copy:.*7391/);
+    assert.match(email.text, /7391/);
   });
 });

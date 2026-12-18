@@ -9,6 +9,7 @@ const STANDALONE_ROUTES = new Set([
   "/",
   "/auth",
   "/verify-email",
+  "/forgot-password",
   "/terms",
   "/privacy",
   "/refund-policy",

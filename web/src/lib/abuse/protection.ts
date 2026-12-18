@@ -77,6 +77,12 @@ export function checkSignupRateLimit(ip: string, nowMs?: number): RateLimitResul
   return globalRateLimiter.check(`signup:${ip}`, limit, 60 * 60 * 1000, nowMs);
 }
 
+export function checkPasswordResetRateLimit(ip: string, nowMs?: number): RateLimitResult {
+  const limit =
+    Number.parseInt(process.env.RATE_LIMIT_PASSWORD_RESETS_PER_HOUR ?? "10", 10) || 10;
+  return globalRateLimiter.check(`pwd_reset:${ip}`, limit, 60 * 60 * 1000, nowMs);
+}
+
 /**
  * Checks whether a source video exceeds `MAX_SOURCE_VIDEO_MINUTES` (env, default 360).
  */
