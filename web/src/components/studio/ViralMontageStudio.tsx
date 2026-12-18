@@ -435,9 +435,9 @@ export function ViralMontageStudio() {
 
   const processingStageIndex = useMemo(() => {
     if (jobProgress >= 99 || jobStatus === "done") return 4;
-    if (jobProgress >= 48) return 3;
-    if (jobProgress >= 30) return 2;
-    if (jobProgress >= 12) return 1;
+    if (jobProgress >= 46) return 3;
+    if (jobProgress >= 36) return 2;
+    if (jobProgress >= 25) return 1;
     return 0;
   }, [jobProgress, jobStatus]);
 

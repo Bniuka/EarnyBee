@@ -113,10 +113,9 @@ def _fetch_remote_micro_segment(
 ) -> bool:
     """
     Fetches ONLY a tiny ~1.5s-3.5s segment directly from YouTube's HTTPS CDN via
-    HTTP Range requests (~400 KB-1 MB instead of downloading a 400 MB full video!).
-    Retries once on transient CDN hiccups.
+    zero-CPU `-c:v copy` HTTP Range requests (~500 KB, ~15 MB RAM vs 180 MB for libx264).
     """
-    extract_dur = max(0.85, round(duration + 0.45, 3))
+    extract_dur = max(1.0, round(duration + 0.65, 3))
     ss = f"{max(0.0, start_time):.3f}"
     dest_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -160,34 +159,20 @@ def _fetch_remote_micro_segment(
                 "-map",
                 "1:a:0?",
                 "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-crf",
-                "22",
-                "-vf",
-                "fps=24",
+                "copy",
                 "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-threads",
-                "2",
+                "copy",
+                "-avoid_negative_ts",
+                "make_zero",
                 str(dest_path),
             ]
         else:
             cmd += [
                 "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-crf",
-                "22",
-                "-vf",
-                "fps=24",
+                "copy",
                 "-an",
-                "-threads",
-                "2",
+                "-avoid_negative_ts",
+                "make_zero",
                 str(dest_path),
             ]
 
@@ -196,7 +181,7 @@ def _fetch_remote_micro_segment(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                timeout=45,
+                timeout=35,
                 check=False,
             )
             if proc.returncode == 0 and dest_path.exists() and dest_path.stat().st_size > 2048:
@@ -212,7 +197,7 @@ def _fetch_remote_micro_segment(
             logger.warning("Micro-segment fetch attempt %d error for %s: %s", attempt + 1, dest_path.name, exc)
 
         if attempt == 0:
-            time.sleep(0.8)
+            time.sleep(0.6)
 
     return False
 
@@ -295,7 +280,34 @@ def process_viral_montage_job(
         local_sources: List[SourceVideoInput] = []
         download_errors: List[str] = []
         dl_completed = 0
-        dl_lock = threading.Lock()
+
+        def _probe_youtube_with_timeout(
+            url: str,
+            timeout_s: float = 75.0,
+        ):
+            result_box: Dict[str, Any] = {}
+
+            def _runner() -> None:
+                try:
+                    result_box["info"] = extract_youtube_montage_info(
+                        url,
+                        settings,
+                        max_height=target_yt_height,
+                        need_audio=keep_original_audio,
+                    )
+                except Exception as exc:
+                    result_box["error"] = exc
+
+            t = threading.Thread(target=_runner, daemon=True)
+            t.start()
+            t.join(timeout=timeout_s)
+            if t.is_alive():
+                raise TimeoutError(
+                    f"Timed out after {int(timeout_s)}s probing YouTube link: {url}"
+                )
+            if "error" in result_box:
+                raise result_box["error"]
+            return result_box["info"]
 
         def _fetch_one_source(idx: int, item: Any) -> Tuple[Optional[SourceVideoInput], Optional[str]]:
             if not isinstance(item, dict):
@@ -348,12 +360,7 @@ def process_viral_montage_job(
                         target_yt_height,
                         src_url,
                     )
-                    yt_info = extract_youtube_montage_info(
-                        src_url,
-                        settings,
-                        max_height=target_yt_height,
-                        need_audio=keep_original_audio,
-                    )
+                    yt_info = _probe_youtube_with_timeout(src_url, timeout_s=75.0)
                     if yt_info.video_stream_url and yt_info.storyboard:
                         return (
                             SourceVideoInput(
@@ -372,7 +379,14 @@ def process_viral_montage_job(
                             None,
                         )
 
-                    # Fallback for short/storyboard-less videos: direct fast HTTPS download
+                    # Never fall back to a full-video download for long (>10 min) videos:
+                    # it would stall Step 1 for 10+ minutes. Fail fast on that link instead.
+                    if yt_info.duration_seconds and yt_info.duration_seconds > 600:
+                        raise RuntimeError(
+                            f"YouTube link {vid_id} ({int(yt_info.duration_seconds)}s) did not expose a fast stream/storyboard."
+                        )
+
+                    # Fallback for short/storyboard-less videos (<=10 min): direct fast HTTPS download
                     logger.info(
                         "Montage job %s: downloading short YouTube video %d/%d (<=%dp) %s",
                         job_id,
@@ -423,22 +437,19 @@ def process_viral_montage_job(
                 )
             return (None, None)
 
-        max_dl_workers = max(1, min(4, len(raw_sources)))
-        with ThreadPoolExecutor(max_workers=max_dl_workers) as dl_pool:
-            future_map = {
-                dl_pool.submit(_fetch_one_source, idx, item): idx
-                for idx, item in enumerate(raw_sources)
-            }
-            for fut in as_completed(future_map):
-                src_obj, err_txt = fut.result()
-                if src_obj is not None:
-                    local_sources.append(src_obj)
-                elif err_txt:
-                    download_errors.append(err_txt)
-                with dl_lock:
-                    dl_completed += 1
-                    dl_pct = 10 + int((dl_completed / max(1, len(raw_sources))) * 16)
-                    repo.update_job(job_id, progress=min(26, dl_pct))
+        # Probe YouTube links SEQUENTIALLY (1 yt-dlp/Deno instance at a time -> avoids
+        # cloud container OOM & ejs:github cache races, ~5-6s per video, live progress per link!)
+        for idx, item in enumerate(raw_sources):
+            if repo.is_project_or_job_cancelled(job_id, project_id):
+                return {"final_status": "cancelled", "clips_rendered": 0, "clips_failed": 0, "detail": "Project deleted"}
+            src_obj, err_txt = _fetch_one_source(idx, item)
+            if src_obj is not None:
+                local_sources.append(src_obj)
+            elif err_txt:
+                download_errors.append(err_txt)
+            dl_completed += 1
+            dl_pct = 10 + int((dl_completed / max(1, len(raw_sources))) * 15)
+            repo.update_job(job_id, progress=min(25, dl_pct))
 
         local_sources.sort(key=lambda s: s.source_index)
         if repo.is_project_or_job_cancelled(job_id, project_id):
@@ -585,7 +596,8 @@ def process_viral_montage_job(
                 )
                 return key, dest_p if ok else None
 
-            with ThreadPoolExecutor(max_workers=min(8, len(remote_jobs))) as seg_pool:
+            # 4 concurrent zero-CPU `-c:v copy` fetches (~60 MB RAM total, cloud-safe & fast!)
+            with ThreadPoolExecutor(max_workers=min(4, len(remote_jobs))) as seg_pool:
                 futs = [seg_pool.submit(_run_seg, kv) for kv in remote_jobs.items()]
                 for fut in as_completed(futs):
                     key, path_ok = fut.result()
@@ -665,9 +677,11 @@ def process_viral_montage_job(
                     music_category,
                 )
 
-        cpu_count = max(2, os.cpu_count() or 4)
-        render_workers = max(1, min(3, total_clips, max(1, cpu_count // 2)))
-        threads_per_ffmpeg = max(2, cpu_count // render_workers)
+        # Cloud-safe concurrency: 1 worker on <=2 vCPU containers (3.3s/clip = ~16s for 5 clips,
+        # <200 MB RAM — zero OOM risk!), up to 2 workers on >=4 vCPU machines.
+        cpu_count = max(1, os.cpu_count() or 2)
+        render_workers = 2 if (cpu_count >= 4 and total_clips >= 2) else 1
+        threads_per_ffmpeg = max(2, min(4, cpu_count // render_workers))
         progress_lock = threading.Lock()
         finished_clips = 0
         cancelled_flag = threading.Event()

@@ -142,8 +142,8 @@ def extract_youtube_montage_info(
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "socket_timeout": 20,
-        "retries": 2,
+        "socket_timeout": 15,
+        "retries": 1,
         "js_runtimes": {"deno": {}, "node": {}},
         "remote_components": ["ejs:github"],
         "ffmpeg_location": ffmpeg_loc,
@@ -185,6 +185,24 @@ def extract_youtube_montage_info(
         if p2:
             p2.sort(key=lambda f: int(f.get("height") or 0), reverse=True)
             return p2[0]
+        # Priority 3: HLS (m3u8_native/m3u8) video stream <= h_cap (FFmpeg -ss/-t
+        # still jumps straight to the target 2s HLS segment without full download!)
+        p3 = [
+            f for f in fmts
+            if f.get("url")
+            and f.get("protocol") in ("m3u8_native", "m3u8")
+            and f.get("vcodec") not in (None, "none")
+            and 0 < int(f.get("height") or 0) <= h_cap
+        ]
+        if p3:
+            p3.sort(
+                key=lambda f: (
+                    str(f.get("vcodec") or "").startswith("avc1"),
+                    int(f.get("height") or 0),
+                ),
+                reverse=True,
+            )
+            return p3[0]
         return None
 
     best_v = _pick_video_stream()
@@ -193,12 +211,19 @@ def extract_youtube_montage_info(
         a_cands = [
             f for f in fmts
             if f.get("url")
-            and f.get("protocol") == "https"
+            and f.get("protocol") in ("https", "m3u8_native", "m3u8")
             and f.get("acodec") not in (None, "none")
             and f.get("vcodec") in (None, "none")
         ]
         if a_cands:
-            a_cands.sort(key=lambda f: (f.get("ext") == "m4a", float(f.get("abr") or 0.0)), reverse=True)
+            a_cands.sort(
+                key=lambda f: (
+                    f.get("protocol") == "https",
+                    f.get("ext") == "m4a",
+                    float(f.get("abr") or 0.0),
+                ),
+                reverse=True,
+            )
             best_a = a_cands[0]
 
     # Pick highest-resolution storyboard sprite sheet (usually sb0 = 320x180 or sb1 = 160x90)
