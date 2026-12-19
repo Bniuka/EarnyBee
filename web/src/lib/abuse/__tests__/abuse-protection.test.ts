@@ -75,14 +75,16 @@ describe("Abuse protection — concurrent free jobs, max source length & preview
     assert.equal(paidAllowed.allowed, true);
   });
 
-  it("enforces MAX_SOURCE_VIDEO_MINUTES from env", () => {
+  it("allows source videos of any duration without enforcing a 360-minute cap", () => {
     const prev = process.env.MAX_SOURCE_VIDEO_MINUTES;
     try {
       process.env.MAX_SOURCE_VIDEO_MINUTES = "90";
       assert.equal(validateMaxSourceDuration(90 * 60).allowed, true);
-      const tooLong = validateMaxSourceDuration(91 * 60);
-      assert.equal(tooLong.allowed, false);
-      assert.equal(tooLong.maxMinutes, 90);
+      const longVideo = validateMaxSourceDuration(600 * 60);
+      assert.equal(longVideo.allowed, true);
+      assert.equal(longVideo.maxMinutes, null);
+      assert.equal(longVideo.durationMinutes, 600);
+      assert.equal(longVideo.message, null);
     } finally {
       if (prev === undefined) delete process.env.MAX_SOURCE_VIDEO_MINUTES;
       else process.env.MAX_SOURCE_VIDEO_MINUTES = prev;

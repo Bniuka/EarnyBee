@@ -106,7 +106,7 @@ export async function POST(
   if (parsed.data.action === "consume") {
     const res = await consumeCredits(adminSupabase, {
       reservationId: job.export_reservation_id,
-      idempotencyKey: `clip_consume:${clipId}`,
+      idempotencyKey: `clip_consume:${job.export_reservation_id}:${clipId}`,
       amount,
       clipId,
       note: parsed.data.note ?? `Clip ${clipId} exported successfully`,
@@ -130,7 +130,7 @@ export async function POST(
 
   const res = await refundCredits(adminSupabase, {
     reservationId: job.export_reservation_id,
-    idempotencyKey: `clip_refund:${clipId}`,
+    idempotencyKey: `clip_refund:${job.export_reservation_id}:${clipId}`,
     amount,
     clipId,
     note: parsed.data.note ?? `Automatic refund: clip ${clipId} failed to render`,

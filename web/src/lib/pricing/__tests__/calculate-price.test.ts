@@ -417,7 +417,7 @@ describe("buildPricingConfigFromRules & dynamic DB pricing overrides", () => {
     assert.equal(defaults.freeMonthlyCredits, 400);
     assert.equal(defaults.analysisFreeMinutes, 30);
     assert.equal(defaults.analysisCreditsPer10Min, 1);
-    assert.equal(defaults.maxSourceVideoMinutes, 360);
+    assert.equal(defaults.maxSourceVideoMinutes, null);
     assert.equal(defaults.maxPreviewsPerJob, 5);
     assert.equal(defaults.maxConcurrentFreeJobs, 1);
 
@@ -432,7 +432,7 @@ describe("buildPricingConfigFromRules & dynamic DB pricing overrides", () => {
     assert.equal(custom.freeMonthlyCredits, 150);
     assert.equal(custom.analysisFreeMinutes, 45);
     assert.equal(custom.analysisCreditsPer10Min, 1.5);
-    assert.equal(custom.maxSourceVideoMinutes, 240);
+    assert.equal(custom.maxSourceVideoMinutes, null);
     assert.equal(custom.maxPreviewsPerJob, 8);
     assert.equal(custom.maxConcurrentFreeJobs, 2);
   });

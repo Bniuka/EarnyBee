@@ -269,7 +269,7 @@ class WorkerRepository:
             "consume_credits",
             {
                 "p_reservation_id": reservation_id,
-                "p_idempotency_key": f"clip_consume:{clip_id}",
+                "p_idempotency_key": f"clip_consume:{reservation_id}:{clip_id}",
                 "p_amount": round(float(amount), 2),
                 "p_clip_id": clip_id,
                 "p_note": note or f"Clip {clip_id} exported successfully",
@@ -290,7 +290,7 @@ class WorkerRepository:
             "refund_credits",
             {
                 "p_reservation_id": reservation_id,
-                "p_idempotency_key": f"clip_refund:{clip_id}",
+                "p_idempotency_key": f"clip_refund:{reservation_id}:{clip_id}",
                 "p_amount": round(float(amount), 2),
                 "p_clip_id": clip_id,
                 "p_note": note or f"Automatic refund: clip {clip_id} failed to render",

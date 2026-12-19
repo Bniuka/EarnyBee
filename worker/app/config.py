@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     temp_work_dir: Optional[str] = None
 
     # Phase 6 preview & abuse-protection compute controls
-    max_source_video_minutes: int = 360
+    max_source_video_minutes: Optional[int] = None
     max_previews_per_job: int = 5
     preview_width: int = 540
     preview_height: int = 960

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import {
+  AlertCircle,
   ArrowRight,
   Clapperboard,
   Clock,
@@ -12,6 +13,7 @@ import {
   FolderOpen,
   Loader2,
   Plus,
+  RotateCcw,
   Scissors,
   Sparkles,
   Trash2,
@@ -65,7 +67,7 @@ function statusBadge(status: string): {
 }
 
 export default function DashboardPage() {
-  const { balance, authenticated, openBuyCreditsModal } = useStudio();
+  const { balance, authenticated, openBuyCreditsModal, refreshBalance } = useStudio();
   const [projects, setProjects] = useState<DashboardProjectItem[]>([]);
   const [stats, setStats] = useState({
     totalClipsMade: 38,
@@ -75,7 +77,86 @@ export default function DashboardPage() {
   const [isDemoData, setIsDemoData] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [deleteBanner, setDeleteBanner] = useState<string | null>(null);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [deleteBanner, setDeleteBanner] = useState<{
+    tone: "emerald" | "rose";
+    text: string;
+  } | null>(null);
+
+  const handleRetryProject = async (project: DashboardProjectItem) => {
+    setRetryingId(project.id);
+    setDeleteBanner(null);
+
+    try {
+      if (isDemoData) {
+        setProjects((prev) =>
+          prev.map((p) =>
+            p.id === project.id && p.latestJob
+              ? {
+                  ...p,
+                  latestJob: {
+                    ...p.latestJob,
+                    status: "exporting",
+                    progress: 10,
+                    error_message: null,
+                  },
+                }
+              : p
+          )
+        );
+        setDeleteBanner({
+          tone: "emerald",
+          text: `Retrying rendering for demo project "${project.title}".`,
+        });
+        return;
+      }
+
+      const res = await fetch(`/api/projects/${project.id}/retry`, {
+        method: "POST",
+      });
+      const data = await res.json();
+
+      if (res.status === 402) {
+        openBuyCreditsModal({
+          shortfall: Number(data.shortfall ?? 0),
+          reason: data.message,
+        });
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error(data.message ?? "Failed to retry rendering.");
+      }
+
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === project.id && p.latestJob
+            ? {
+                ...p,
+                latestJob: {
+                  ...p.latestJob,
+                  status: String(data.status ?? "exporting"),
+                  progress: Number(data.progress ?? 10),
+                  error_message: null,
+                },
+              }
+            : p
+        )
+      );
+      setDeleteBanner({
+        tone: "emerald",
+        text: data.message ?? `Retrying rendering for "${project.title}".`,
+      });
+      void refreshBalance();
+    } catch (err) {
+      setDeleteBanner({
+        tone: "rose",
+        text: err instanceof Error ? err.message : "Could not retry rendering.",
+      });
+    } finally {
+      setRetryingId(null);
+    }
+  };
 
   const handleDeleteProject = async (project: DashboardProjectItem) => {
     setDeletingId(project.id);
@@ -91,13 +172,18 @@ export default function DashboardPage() {
           throw new Error(data.message ?? "Failed to delete project.");
         }
         const removedCount = Number(data.storageFilesRemoved ?? 0);
-        setDeleteBanner(
-          removedCount > 0
-            ? `Deleted "${project.title}" and freed ${removedCount} storage file${removedCount === 1 ? "" : "s"}.`
-            : `Deleted "${project.title}" from your studio database.`
-        );
+        setDeleteBanner({
+          tone: "emerald",
+          text:
+            removedCount > 0
+              ? `Deleted "${project.title}" and freed ${removedCount} storage file${removedCount === 1 ? "" : "s"}.`
+              : `Deleted "${project.title}" from your studio database.`,
+        });
       } else {
-        setDeleteBanner(`Removed demo project "${project.title}".`);
+        setDeleteBanner({
+          tone: "emerald",
+          text: `Removed demo project "${project.title}".`,
+        });
       }
 
       setProjects((prev) => prev.filter((p) => p.id !== project.id));
@@ -110,9 +196,10 @@ export default function DashboardPage() {
       }));
       setConfirmDeleteId(null);
     } catch (err) {
-      setDeleteBanner(
-        err instanceof Error ? err.message : "Could not delete project."
-      );
+      setDeleteBanner({
+        tone: "rose",
+        text: err instanceof Error ? err.message : "Could not delete project.",
+      });
     } finally {
       setDeletingId(null);
     }
@@ -276,12 +363,22 @@ export default function DashboardPage() {
           </div>
 
           {deleteBanner && (
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200">
-              <span>{deleteBanner}</span>
+            <div
+              className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs ${
+                deleteBanner.tone === "rose"
+                  ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
+                  : "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+              }`}
+            >
+              <span>{deleteBanner.text}</span>
               <button
                 type="button"
                 onClick={() => setDeleteBanner(null)}
-                className="text-emerald-300/80 hover:text-white"
+                className={
+                  deleteBanner.tone === "rose"
+                    ? "text-rose-300/80 hover:text-white"
+                    : "text-emerald-300/80 hover:text-white"
+                }
               >
                 Dismiss
               </button>
@@ -417,6 +514,16 @@ export default function DashboardPage() {
                             </span>
                           )}
                         </div>
+
+                        {project.latestJob?.status === "failed" && (
+                          <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                            <span className="line-clamp-2">
+                              {project.latestJob.error_message ||
+                                "Rendering failed. Click Retry to restart."}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -451,6 +558,34 @@ export default function DashboardPage() {
                               )}
                             </button>
                           </div>
+                        </div>
+                      ) : project.latestJob?.status === "failed" ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            disabled={retryingId === project.id}
+                            onClick={() => void handleRetryProject(project)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/50 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100 transition hover:border-rose-300/70 hover:bg-rose-500/35 disabled:opacity-50"
+                          >
+                            {retryingId === project.id ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Retrying...
+                              </>
+                            ) : (
+                              <>
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                Retry Rendering
+                              </>
+                            )}
+                          </button>
+                          <Link
+                            href={`/projects/${project.id}`}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-violet-300 transition hover:text-white"
+                          >
+                            <span>Open</span>
+                            <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" />
+                          </Link>
                         </div>
                       ) : (
                         <Link

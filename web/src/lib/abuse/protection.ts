@@ -84,37 +84,28 @@ export function checkPasswordResetRateLimit(ip: string, nowMs?: number): RateLim
 }
 
 /**
- * Checks whether a source video exceeds `MAX_SOURCE_VIDEO_MINUTES` (env, default 360).
+ * Computes source video duration in minutes without enforcing a maximum
+ * duration cap for YouTube / remote source videos.
  */
 export function validateMaxSourceDuration(durationSeconds: number | null | undefined): {
   allowed: boolean;
-  maxMinutes: number;
+  maxMinutes: number | null;
   durationMinutes: number;
   message: string | null;
 } {
-  const { maxSourceVideoMinutes } = getEnvPricingDefaults();
   if (durationSeconds === null || durationSeconds === undefined || durationSeconds <= 0) {
     return {
       allowed: true,
-      maxMinutes: maxSourceVideoMinutes,
+      maxMinutes: null,
       durationMinutes: 0,
       message: null,
     };
   }
 
   const durationMinutes = Number((durationSeconds / 60).toFixed(2));
-  if (durationMinutes > maxSourceVideoMinutes) {
-    return {
-      allowed: false,
-      maxMinutes: maxSourceVideoMinutes,
-      durationMinutes,
-      message: `Source video is ${durationMinutes.toFixed(1)} minutes, which exceeds the ${maxSourceVideoMinutes}-minute maximum per job.`,
-    };
-  }
-
   return {
     allowed: true,
-    maxMinutes: maxSourceVideoMinutes,
+    maxMinutes: null,
     durationMinutes,
     message: null,
   };

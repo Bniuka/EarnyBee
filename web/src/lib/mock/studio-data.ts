@@ -17,7 +17,8 @@ export interface DashboardProjectItem {
     progress: number;
     clips_requested: number;
     clip_style: "normal" | "premium";
-    resolution: "720p" | "1080p";
+    resolution: "480p" | "720p" | "1080p";
+    error_message?: string | null;
   };
 }
 

@@ -56,7 +56,7 @@ export async function GET(request: Request) {
     supabase
       .from("jobs")
       .select(
-        "id, project_id, status, progress, clips_requested, clip_style, resolution, created_at"
+        "id, project_id, status, progress, clips_requested, clip_style, resolution, error_message, created_at"
       )
       .eq("user_id", user.id)
       .order("created_at", { ascending: false }),

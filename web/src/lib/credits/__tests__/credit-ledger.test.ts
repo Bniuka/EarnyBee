@@ -1148,6 +1148,7 @@ describe("workflow & abuse-protection pure helpers", () => {
     assert.equal(rl.check("user1", 2, 1000, 2001).allowed, true);
 
     assert.equal(validateMaxSourceDuration(360 * 60).allowed, true);
-    assert.equal(validateMaxSourceDuration(361 * 60).allowed, false);
+    assert.equal(validateMaxSourceDuration(361 * 60).allowed, true);
+    assert.equal(validateMaxSourceDuration(720 * 60).allowed, true);
   });
 });

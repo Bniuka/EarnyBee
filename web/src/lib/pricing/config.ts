@@ -95,7 +95,7 @@ export interface PricingEnvDefaults {
   freeMonthlyCredits: number;
   analysisFreeMinutes: number;
   analysisCreditsPer10Min: number;
-  maxSourceVideoMinutes: number;
+  maxSourceVideoMinutes: number | null;
   maxPreviewsPerJob: number;
   maxConcurrentFreeJobs: number;
 }
@@ -337,7 +337,7 @@ export function getEnvPricingDefaults(
     freeMonthlyCredits: parsePositiveEnvNumber(env.FREE_MONTHLY_CREDITS, 400),
     analysisFreeMinutes: parsePositiveEnvNumber(env.ANALYSIS_FREE_MINUTES, 30),
     analysisCreditsPer10Min: parsePositiveEnvNumber(env.ANALYSIS_CREDITS_PER_10_MIN, 1),
-    maxSourceVideoMinutes: parsePositiveEnvInt(env.MAX_SOURCE_VIDEO_MINUTES, 360),
+    maxSourceVideoMinutes: null,
     maxPreviewsPerJob: parsePositiveEnvInt(env.MAX_PREVIEWS_PER_JOB, 5),
     maxConcurrentFreeJobs: parsePositiveEnvInt(env.MAX_CONCURRENT_FREE_JOBS, 1),
   };

@@ -330,18 +330,8 @@ export async function POST(request: Request) {
     projectId = ""; // created after credit check passes
   }
 
-  // 7. Enforce MAX_SOURCE_VIDEO_MINUTES (Section 7)
+  // 7. Compute source video duration in minutes (no YouTube max-duration cap)
   const durationCheck = validateMaxSourceDuration(durationSeconds);
-  if (!durationCheck.allowed) {
-    return NextResponse.json(
-      {
-        error: "SOURCE_DURATION_EXCEEDED",
-        message: durationCheck.message,
-        maxSourceMinutes: durationCheck.maxMinutes,
-      },
-      { status: 400 }
-    );
-  }
 
   // 8. Server-side price calculation (ONLY analysisFee is charged now!)
   const priceBreakdown = calculatePrice(
