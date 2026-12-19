@@ -6,6 +6,10 @@ import {
   validateMaxSourceDuration,
 } from "@/lib/abuse/protection";
 import { qualifyCreditReferralOnProjectCreated } from "@/lib/affiliate/service";
+import {
+  GeminiQuotaExceededError,
+  formatGeminiErrorMessage,
+} from "@/lib/ai/clip-selector";
 import { runClipSelectionForJob } from "@/lib/ai/run-clip-selection";
 import {
   ApifyActorError,
@@ -730,16 +734,18 @@ export async function POST(request: Request) {
     throw new Error("Transcript state could not be resolved.");
   } catch (err) {
     const message =
-      err instanceof ApifyBudgetExceededError ||
-      err instanceof YouTubeAccessError ||
-      err instanceof ApifyActorError ||
-      err instanceof Error
+      err instanceof GeminiQuotaExceededError
         ? err.message
-        : "Video analysis failed.";
+        : err instanceof ApifyBudgetExceededError ||
+            err instanceof YouTubeAccessError ||
+            err instanceof ApifyActorError
+          ? err.message
+          : formatGeminiErrorMessage(err);
 
     await refundAnalysisOnFailure(message);
 
     const status =
+      err instanceof GeminiQuotaExceededError ||
       err instanceof ApifyBudgetExceededError
         ? 429
         : err instanceof YouTubeAccessError
@@ -748,8 +754,15 @@ export async function POST(request: Request) {
 
     return NextResponse.json(
       {
-        error: "ANALYSIS_FAILED",
+        error:
+          err instanceof GeminiQuotaExceededError
+            ? "AI_RATE_LIMITED"
+            : "ANALYSIS_FAILED",
         message,
+        retryAfterSeconds:
+          err instanceof GeminiQuotaExceededError
+            ? err.retryAfterSeconds
+            : undefined,
         analysisFeeRefunded: Boolean(analysisReservationId),
       },
       { status }

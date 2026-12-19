@@ -8,7 +8,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "lint": "next lint",
-    "test": "tsx --test src/lib/pricing/__tests__/*.test.ts src/lib/credits/__tests__/*.test.ts src/lib/payments/__tests__/*.test.ts src/lib/abuse/__tests__/*.test.ts src/lib/social/__tests__/*.test.ts src/lib/editorial-mix/__tests__/*.test.ts src/lib/affiliate/__tests__/*.test.ts src/lib/auth/__tests__/*.test.ts src/lib/storage/__tests__/*.test.ts src/lib/viral-montage/__tests__/*.test.ts",
+    "test": "tsx --test src/lib/ai/__tests__/*.test.ts src/lib/pricing/__tests__/*.test.ts src/lib/credits/__tests__/*.test.ts src/lib/payments/__tests__/*.test.ts src/lib/abuse/__tests__/*.test.ts src/lib/social/__tests__/*.test.ts src/lib/editorial-mix/__tests__/*.test.ts src/lib/affiliate/__tests__/*.test.ts src/lib/auth/__tests__/*.test.ts src/lib/storage/__tests__/*.test.ts src/lib/viral-montage/__tests__/*.test.ts",
     "test:affiliate": "tsx --test src/lib/affiliate/__tests__/affiliate.test.ts",
     "test:pricing": "tsx --test src/lib/pricing/__tests__/calculate-price.test.ts",
     "test:credits": "tsx --test src/lib/credits/__tests__/credit-ledger.test.ts",

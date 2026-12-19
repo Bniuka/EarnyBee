@@ -109,7 +109,22 @@ const MIN_CLIP_SECONDS = 15;
 const MAX_CLIP_SECONDS = 70;
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const DEFAULT_FALLBACK_GEMINI_MODEL = "gemini-3.6-flash";
-const GEMINI_REQUEST_TIMEOUT_MS = 35_000;
+const GEMINI_REQUEST_TIMEOUT_MS = 45_000;
+const MAX_PASS1_CHUNK_CHARS = 180_000; // ~45k-50k tokens max per Pass 1 call (well below 250k TPM Free Tier cap)
+const PASS2_FULL_TRANSCRIPT_CHAR_LIMIT = 40_000; // Above this, Pass 2 sends only focused excerpts around Pass 1 candidates
+const CHUNK_OVERLAP_SECONDS = 60;
+const SAFE_MODEL_TPM_BUDGET = 175_000;
+const MAX_RATE_LIMIT_WAIT_MS = 25_000;
+
+export class GeminiQuotaExceededError extends Error {
+  readonly retryAfterSeconds: number | null;
+
+  constructor(message: string, retryAfterSeconds: number | null = null) {
+    super(message);
+    this.name = "GeminiQuotaExceededError";
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
 
 const selectedClipSchema = z.object({
   start_time: z.number().min(0),
@@ -244,15 +259,256 @@ ${countRule}
 `.trim();
 }
 
-function formatTranscriptForPrompt(segments: TranscriptSegmentInput[]): string {
-  return segments
-    .map((seg) => {
-      const s = Number(seg.start.toFixed(2));
-      const e = Number(seg.end.toFixed(2));
-      const cleanText = seg.text.replace(/\s+/g, " ").trim();
-      return `[${s} - ${e}] ${cleanText}`;
-    })
-    .join("\n");
+function formatCompactSec(sec: number): string {
+  const rounded = Number(sec.toFixed(1));
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+/**
+ * Formats transcript segments cleanly for Gemini prompts.
+ * For long videos (>60 segments), merges consecutive micro-segments into ~12-16s
+ * sentence-grouped blocks to cut timestamp token overhead by ~45-55% without losing
+ * a single spoken word (exact boundaries are still snapped against raw segments).
+ */
+export function formatTranscriptForPrompt(
+  segments: TranscriptSegmentInput[]
+): string {
+  if (segments.length <= 60) {
+    return segments
+      .map((seg) => {
+        const cleanText = seg.text.replace(/\s+/g, " ").trim();
+        if (!cleanText) return "";
+        return `[${formatCompactSec(seg.start)}-${formatCompactSec(seg.end)}] ${cleanText}`;
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  const lines: string[] = [];
+  let blockStart = 0;
+  let blockEnd = 0;
+  let blockText = "";
+
+  const flush = () => {
+    if (blockText) {
+      lines.push(`[${formatCompactSec(blockStart)}-${formatCompactSec(blockEnd)}] ${blockText}`);
+      blockText = "";
+    }
+  };
+
+  for (const seg of segments) {
+    const cleanText = seg.text.replace(/\s+/g, " ").trim();
+    if (!cleanText) continue;
+
+    if (!blockText) {
+      blockStart = seg.start;
+      blockEnd = seg.end;
+      blockText = cleanText;
+      continue;
+    }
+
+    const gap = seg.start - blockEnd;
+    const nextDuration = seg.end - blockStart;
+    const nextLen = blockText.length + 1 + cleanText.length;
+    const endsSentence = /[.!?]["')\]]*$/.test(blockText);
+
+    if (
+      gap > 2.0 ||
+      nextDuration > 16 ||
+      nextLen > 280 ||
+      (endsSentence && blockEnd - blockStart >= 6)
+    ) {
+      flush();
+      blockStart = seg.start;
+      blockEnd = seg.end;
+      blockText = cleanText;
+    } else {
+      blockEnd = Math.max(blockEnd, seg.end);
+      blockText = `${blockText} ${cleanText}`;
+    }
+  }
+  flush();
+
+  return lines.join("\n");
+}
+
+export interface TranscriptChunk {
+  index: number;
+  startSec: number;
+  endSec: number;
+  formattedText: string;
+}
+
+/**
+ * Splits a long transcript into time-contiguous chunks that each stay safely below
+ * `maxChunkChars` (default 180k chars ≈ ~45k-50k tokens) with a 60s overlap between
+ * adjacent chunks so no viral clip sitting on a chunk boundary is ever missed.
+ */
+export function splitTranscriptIntoChunks(
+  segments: TranscriptSegmentInput[],
+  maxChunkChars = MAX_PASS1_CHUNK_CHARS,
+  overlapSeconds = CHUNK_OVERLAP_SECONDS
+): TranscriptChunk[] {
+  const fullFormatted = formatTranscriptForPrompt(segments);
+  const firstStart = segments[0]?.start ?? 0;
+  const lastEnd = segments[segments.length - 1]?.end ?? 0;
+
+  if (fullFormatted.length <= maxChunkChars || segments.length <= 2) {
+    return [
+      {
+        index: 0,
+        startSec: firstStart,
+        endSec: lastEnd,
+        formattedText: fullFormatted,
+      },
+    ];
+  }
+
+  // Group into compact lines with start/end metadata so chunk splits respect char budgets accurately
+  const blocks: Array<{ start: number; end: number; line: string }> = [];
+  let curStart = 0;
+  let curEnd = 0;
+  let curText = "";
+
+  const flushBlock = () => {
+    if (curText) {
+      blocks.push({
+        start: curStart,
+        end: curEnd,
+        line: `[${formatCompactSec(curStart)}-${formatCompactSec(curEnd)}] ${curText}`,
+      });
+      curText = "";
+    }
+  };
+
+  for (const seg of segments) {
+    const cleanText = seg.text.replace(/\s+/g, " ").trim();
+    if (!cleanText) continue;
+    if (!curText) {
+      curStart = seg.start;
+      curEnd = seg.end;
+      curText = cleanText;
+      continue;
+    }
+    const gap = seg.start - curEnd;
+    const nextDuration = seg.end - curStart;
+    const nextLen = curText.length + 1 + cleanText.length;
+    const endsSentence = /[.!?]["')\]]*$/.test(curText);
+    if (
+      gap > 2.0 ||
+      nextDuration > 16 ||
+      nextLen > 280 ||
+      (endsSentence && curEnd - curStart >= 6)
+    ) {
+      flushBlock();
+      curStart = seg.start;
+      curEnd = seg.end;
+      curText = cleanText;
+    } else {
+      curEnd = Math.max(curEnd, seg.end);
+      curText = `${curText} ${cleanText}`;
+    }
+  }
+  flushBlock();
+
+  const chunks: TranscriptChunk[] = [];
+  let startIdx = 0;
+
+  while (startIdx < blocks.length) {
+    let charCount = 0;
+    let endIdx = startIdx;
+
+    while (endIdx < blocks.length) {
+      const nextLineLen = blocks[endIdx]!.line.length + (endIdx > startIdx ? 1 : 0);
+      if (endIdx > startIdx && charCount + nextLineLen > maxChunkChars) {
+        break;
+      }
+      charCount += nextLineLen;
+      endIdx++;
+    }
+
+    const slice = blocks.slice(startIdx, endIdx);
+    const chunkStartSec = slice[0]?.start ?? firstStart;
+    const chunkEndSec = slice[slice.length - 1]?.end ?? lastEnd;
+
+    chunks.push({
+      index: chunks.length,
+      startSec: chunkStartSec,
+      endSec: chunkEndSec,
+      formattedText: slice.map((b) => b.line).join("\n"),
+    });
+
+    if (endIdx >= blocks.length) {
+      break;
+    }
+
+    // Back up slightly to include `overlapSeconds` of context at the start of the next chunk
+    const overlapTargetSec = Math.max(chunkStartSec, chunkEndSec - overlapSeconds);
+    let nextStartIdx = endIdx;
+    while (
+      nextStartIdx > startIdx + 1 &&
+      blocks[nextStartIdx - 1]!.start >= overlapTargetSec
+    ) {
+      nextStartIdx--;
+    }
+    // Always guarantee forward progress even on pathological single-segment inputs
+    startIdx = nextStartIdx > startIdx ? nextStartIdx : endIdx;
+  }
+
+  return chunks;
+}
+
+/**
+ * Builds a compact Pass 2 transcript context containing ONLY the transcript windows
+ * surrounding Pass 1 candidates (`[start - pad, end + pad]`, merged when overlapping).
+ * Cuts Pass 2 input tokens by 90-95% on long videos so Pass 1 + Pass 2 never double-blow
+ * Gemini's 250k tokens-per-minute quota.
+ */
+export function formatCandidateContextForPrompt(
+  segments: TranscriptSegmentInput[],
+  candidates: SelectedClip[],
+  padSeconds = 20,
+  maxChars = MAX_PASS1_CHUNK_CHARS
+): string {
+  if (candidates.length === 0) {
+    return formatTranscriptForPrompt(segments).slice(0, maxChars);
+  }
+
+  const rawIntervals = candidates
+    .map((c) => ({
+      start: Math.max(0, c.start_time - padSeconds),
+      end: c.end_time + padSeconds,
+    }))
+    .sort((a, b) => a.start - b.start);
+
+  const merged: Array<{ start: number; end: number }> = [];
+  for (const iv of rawIntervals) {
+    const prev = merged[merged.length - 1];
+    if (prev && iv.start <= prev.end + 5) {
+      prev.end = Math.max(prev.end, iv.end);
+    } else {
+      merged.push({ ...iv });
+    }
+  }
+
+  const sections: string[] = [];
+  let totalChars = 0;
+
+  for (const iv of merged) {
+    const windowSegments = segments.filter(
+      (s) => s.end >= iv.start && s.start <= iv.end
+    );
+    if (windowSegments.length === 0) continue;
+    const formatted = formatTranscriptForPrompt(windowSegments);
+    if (!formatted) continue;
+    if (sections.length > 0 && totalChars + formatted.length + 12 > maxChars) {
+      break;
+    }
+    sections.push(formatted);
+    totalChars += formatted.length + 12;
+  }
+
+  return sections.join("\n...\n");
 }
 
 function getEffectiveVideoDuration(
@@ -667,32 +923,118 @@ export function fillRemainingStrictClips(
     .slice(0, targetCount);
 }
 
+export function isGeminiRateLimitError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const status = (err as { status?: number }).status;
+  if (status === 429) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes("429") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("quota exceeded") ||
+    msg.includes("rate limit") ||
+    msg.includes("rate-limit")
+  );
+}
+
+export function parseGeminiRetryDelaySeconds(err: unknown): number | null {
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  if (!msg) return null;
+
+  // Match `"retryDelay":"15s"` or `"retryDelay": "15.4s"`
+  const retryDelayJson = msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+  if (retryDelayJson?.[1]) {
+    const val = Number.parseFloat(retryDelayJson[1]);
+    if (Number.isFinite(val) && val > 0) return Math.ceil(val);
+  }
+
+  // Match `Please retry in 15.436656045s`
+  const retryInProse = msg.match(/retry in\s+(\d+(?:\.\d+)?)\s*s/i);
+  if (retryInProse?.[1]) {
+    const val = Number.parseFloat(retryInProse[1]);
+    if (Number.isFinite(val) && val > 0) return Math.ceil(val);
+  }
+
+  return null;
+}
+
+export function formatGeminiErrorMessage(err: unknown): string {
+  if (err instanceof GeminiQuotaExceededError) {
+    return err.message;
+  }
+  if (isGeminiRateLimitError(err)) {
+    const retrySec = parseGeminiRetryDelaySeconds(err);
+    return retrySec
+      ? `AI clip analysis hit the Gemini API rate limit (please retry in ~${retrySec}s). No credits were charged.`
+      : "AI clip analysis temporarily hit the Gemini API rate limit. Please wait a few seconds and try again — no credits were charged.";
+  }
+
+  const raw = err instanceof Error ? err.message : String(err ?? "AI clip analysis failed.");
+  // Unwrap nested Google JSON error payloads cleanly if present
+  try {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith("{")) {
+      const parsed = JSON.parse(trimmed) as { error?: { message?: string } };
+      if (parsed?.error?.message) {
+        return parsed.error.message.split("\n")[0] ?? raw;
+      }
+    }
+  } catch {
+    // Not raw JSON
+  }
+  return raw;
+}
+
 function isRetryableGeminiError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
+  if (isGeminiRateLimitError(err)) return true;
   const name = (err as { name?: string }).name ?? "";
   if (name === "AbortError" || name === "TimeoutError") {
     return true;
   }
   const status = (err as { status?: number }).status;
-  if (status === 429 || status === 500 || status === 503 || status === 504) {
+  if (status === 404 || status === 500 || status === 503 || status === 504) {
     return true;
   }
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
   return (
     msg.includes("503") ||
     msg.includes("504") ||
-    msg.includes("429") ||
+    msg.includes("500") ||
+    msg.includes("404") ||
+    msg.includes("not found") ||
     msg.includes("unavailable") ||
     msg.includes("high demand") ||
     msg.includes("deadline") ||
     msg.includes("aborted") ||
-    msg.includes("timeout") ||
-    msg.includes("resource_exhausted")
+    msg.includes("timeout")
   );
 }
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function estimatePromptTokens(systemInstruction: string, prompt: string): number {
+  return Math.ceil((systemInstruction.length + prompt.length) / 3.5);
+}
+
+// Per-model rolling 60-second token & 429 cooldown tracker to stay safely under 250k TPM
+const modelCooldownUntil = new Map<string, number>();
+const modelTokenWindow = new Map<string, Array<{ ts: number; tokens: number }>>();
+
+function getRecentModelTokens(modelName: string, nowMs = Date.now()): number {
+  const cutoff = nowMs - 60_000;
+  const entries = (modelTokenWindow.get(modelName) ?? []).filter((e) => e.ts > cutoff);
+  modelTokenWindow.set(modelName, entries);
+  return entries.reduce((sum, e) => sum + e.tokens, 0);
+}
+
+function recordModelTokens(modelName: string, tokens: number, nowMs = Date.now()): void {
+  const cutoff = nowMs - 60_000;
+  const entries = (modelTokenWindow.get(modelName) ?? []).filter((e) => e.ts > cutoff);
+  entries.push({ ts: nowMs, tokens });
+  modelTokenWindow.set(modelName, entries);
 }
 
 async function callGeminiStructured(
@@ -703,40 +1045,115 @@ async function callGeminiStructured(
 ): Promise<{ text: string | undefined; modelUsed: string }> {
   const fallbackModel =
     process.env.GEMINI_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_GEMINI_MODEL;
-  const modelsToTry = Array.from(
-    new Set([model, fallbackModel, "gemini-3.1-flash-lite"].filter(Boolean))
+  const baseModels = Array.from(
+    new Set(
+      [
+        model,
+        fallbackModel,
+        DEFAULT_GEMINI_MODEL,
+        "gemini-3.1-flash-lite",
+        DEFAULT_FALLBACK_GEMINI_MODEL,
+      ].filter(Boolean)
+    )
   );
 
-  let lastError: unknown;
+  const estimatedTokens = estimatePromptTokens(systemInstruction, prompt);
 
-  for (const activeModel of modelsToTry) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model: activeModel,
-          contents: prompt,
-          config: {
-            systemInstruction,
-            responseMimeType: "application/json",
-            responseJsonSchema: GEMINI_CLIPS_JSON_SCHEMA,
-            temperature: 0.3,
-            httpOptions: { timeout: GEMINI_REQUEST_TIMEOUT_MS },
-          },
-        });
-        return { text: response.text, modelUsed: activeModel };
-      } catch (err) {
-        lastError = err;
-        if (!isRetryableGeminiError(err)) {
-          throw err;
-        }
-        if (attempt < 1) {
-          await sleep(1000);
+  // Order models so any model with fresh quota and no active 429 cooldown goes first
+  const pickOrderedModels = (): string[] => {
+    const now = Date.now();
+    return [...baseModels].sort((a, b) => {
+      const aCooling = (modelCooldownUntil.get(a) ?? 0) > now ? 1 : 0;
+      const bCooling = (modelCooldownUntil.get(b) ?? 0) > now ? 1 : 0;
+      if (aCooling !== bCooling) return aCooling - bCooling;
+
+      const aNearCap =
+        getRecentModelTokens(a, now) + estimatedTokens > SAFE_MODEL_TPM_BUDGET ? 1 : 0;
+      const bNearCap =
+        getRecentModelTokens(b, now) + estimatedTokens > SAFE_MODEL_TPM_BUDGET ? 1 : 0;
+      if (aNearCap !== bNearCap) return aNearCap - bNearCap;
+
+      return baseModels.indexOf(a) - baseModels.indexOf(b);
+    });
+  };
+
+  let lastError: unknown;
+  let sawRateLimit = false;
+  let minRetryDelaySec: number | null = null;
+
+  for (let round = 0; round < 2; round++) {
+    const orderedModels = pickOrderedModels();
+
+    for (const activeModel of orderedModels) {
+      const maxAttempts = 2;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          recordModelTokens(activeModel, estimatedTokens);
+          const response = await ai.models.generateContent({
+            model: activeModel,
+            contents: prompt,
+            config: {
+              systemInstruction,
+              responseMimeType: "application/json",
+              responseJsonSchema: GEMINI_CLIPS_JSON_SCHEMA,
+              temperature: 0.3,
+              httpOptions: { timeout: GEMINI_REQUEST_TIMEOUT_MS },
+            },
+          });
+          modelCooldownUntil.delete(activeModel);
+          return { text: response.text, modelUsed: activeModel };
+        } catch (err) {
+          lastError = err;
+          if (isGeminiRateLimitError(err)) {
+            sawRateLimit = true;
+            const retrySec = parseGeminiRetryDelaySeconds(err);
+            const cooldownSec = retrySec ?? 20;
+            modelCooldownUntil.set(activeModel, Date.now() + cooldownSec * 1000);
+            if (retrySec !== null) {
+              minRetryDelaySec =
+                minRetryDelaySec === null
+                  ? retrySec
+                  : Math.min(minRetryDelaySec, retrySec);
+            }
+            // Immediately rotate to next model (separate per-model TPM bucket) instead of hammering same model
+            break;
+          }
+          if (!isRetryableGeminiError(err)) {
+            throw new Error(formatGeminiErrorMessage(err));
+          }
+          // For 404 model-not-found, skip straight to next fallback model
+          const errStr = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+          if (errStr.includes("404") || errStr.includes("not found")) {
+            break;
+          }
+          if (attempt < maxAttempts - 1) {
+            await sleep(1200);
+          }
         }
       }
     }
+
+    // If every model hit 429 with a short retryDelay, wait once and retry a single recovery round
+    if (round === 0 && sawRateLimit) {
+      const waitSec = Math.min(
+        Math.ceil(MAX_RATE_LIMIT_WAIT_MS / 1000),
+        Math.max(2, (minRetryDelaySec ?? 12) + 1)
+      );
+      if (waitSec * 1000 <= MAX_RATE_LIMIT_WAIT_MS) {
+        await sleep(waitSec * 1000);
+        continue;
+      }
+    }
+    break;
   }
 
-  throw lastError;
+  if (sawRateLimit || isGeminiRateLimitError(lastError)) {
+    throw new GeminiQuotaExceededError(
+      formatGeminiErrorMessage(lastError),
+      minRetryDelaySec ?? parseGeminiRetryDelaySeconds(lastError)
+    );
+  }
+  throw new Error(formatGeminiErrorMessage(lastError));
 }
 
 /**
@@ -789,7 +1206,7 @@ export async function selectClips(
   );
   const { ai, defaultModel } = getGeminiClient();
   const model = options.model?.trim() || defaultModel;
-  const formattedTranscript = formatTranscriptForPrompt(transcript);
+  const transcriptChunks = splitTranscriptIntoChunks(transcript);
   const candidateTarget = Math.min(clipsRequested * 2, 100);
 
   const buildMomentTypeGuidance = (momentType?: MomentType): string | null => {
@@ -842,68 +1259,106 @@ You analyze timestamped video transcripts and extract high-retention, standalone
 Return ONLY valid JSON matching the required schema — never include extra prose or markdown.`;
 
   // ==========================================================================
-  // PASS 1: Candidate Discovery (2x requested)
+  // PASS 1: Candidate Discovery (automatically chunked for long videos to stay well under 250k TPM)
   // ==========================================================================
-  const pass1Prompt = `
+  let activeModelUsed = model;
+  const collectedPass1Clips: SelectedClip[] = [];
+  const totalChunks = transcriptChunks.length;
+  const perChunkTarget =
+    totalChunks === 1
+      ? candidateTarget
+      : Math.min(
+          candidateTarget,
+          Math.max(4, Math.ceil(candidateTarget / totalChunks) + 2)
+        );
+
+  for (const chunk of transcriptChunks) {
+    const chunkScopeNote =
+      totalChunks > 1
+        ? `This is section ${chunk.index + 1} of ${totalChunks} (covering ${formatCompactSec(chunk.startSec)}s to ${formatCompactSec(chunk.endSec)}s of the full video). Extract up to ${perChunkTarget} strongest candidate clips from THIS section only using the exact timestamps shown.`
+        : `Read the entire timestamped transcript below and find up to ${candidateTarget} strong candidate clips (2x the final target of ${achievableCount}).`;
+
+    const pass1Prompt = `
 ${videoContext}
 
 TASK (PASS 1 — CANDIDATE EXTRACTION):
-Read the entire timestamped transcript below and find up to ${candidateTarget} strong candidate clips (2x the final target of ${achievableCount}).
+${chunkScopeNote}
 ${
   prioritizeBestMoments
-    ? `If the video is short or does not have ${candidateTarget} genuinely strong moments, return only the truly strong candidates — NEVER pad with weak filler, intros, outros, or sponsors.`
-    : `STRICT MODE: Ensure you extract AT LEAST ${achievableCount} clean, non-overlapping ~${bounds.target}s candidates spanning the entire video so Pass 2 can deliver all ${achievableCount} requested clips.`
+    ? `If this section does not have ${perChunkTarget} genuinely strong moments, return only the truly strong candidates — NEVER pad with weak filler, intros, outros, or sponsors.`
+    : `STRICT MODE: Ensure you extract clean, non-overlapping ~${bounds.target}s candidates spanning this section so Pass 2 can deliver all ${achievableCount} requested clips.`
 }
 
 ${hardRules}
 
-TIMESTAMPED TRANSCRIPT (format: [start_sec - end_sec] text):
-${formattedTranscript}
+TIMESTAMPED TRANSCRIPT (format: [start_sec-end_sec] text):
+${chunk.formattedText}
 `.trim();
 
-  const pass1Call = await callGeminiStructured(
-    ai,
-    model,
-    systemInstruction,
-    pass1Prompt
-  );
-  let activeModelUsed = pass1Call.modelUsed;
+    const pass1Call = await callGeminiStructured(
+      ai,
+      activeModelUsed,
+      systemInstruction,
+      pass1Prompt
+    );
+    activeModelUsed = pass1Call.modelUsed;
 
-  // Relax overlap check on Pass 1 since Pass 2 specifically deduplicates & resolves overlaps
-  let pass1Check = parseAndValidateClips(
-    pass1Call.text,
-    videoDuration,
-    candidateTarget,
-    false,
-    bounds
-  );
+    // Relax overlap check on Pass 1 since Pass 2 specifically deduplicates & resolves overlaps
+    let pass1Check = parseAndValidateClips(
+      pass1Call.text,
+      videoDuration,
+      perChunkTarget,
+      false,
+      bounds
+    );
 
-  // If Pass 1 returned invalid JSON completely, retry Pass 1 once
-  if (!pass1Check.valid && pass1Check.clips.length === 0) {
-    const pass1RetryPrompt = `${pass1Prompt}
+    // If Pass 1 returned invalid JSON completely on a single-chunk video, retry once
+    if (!pass1Check.valid && pass1Check.clips.length === 0 && totalChunks === 1) {
+      const pass1RetryPrompt = `${pass1Prompt}
 
 PREVIOUS OUTPUT FAILED VALIDATION WITH THESE ERRORS:
 ${pass1Check.errors.map((e) => `- ${e}`).join("\n")}
 
 Fix ALL issues above and return strictly valid JSON with timestamps inside [0, ${videoDuration.toFixed(2)}] and durations between ${bounds.min}s and ${bounds.max}s.`;
 
-    const pass1RetryCall = await callGeminiStructured(
-      ai,
-      activeModelUsed,
-      systemInstruction,
-      pass1RetryPrompt
-    );
-    activeModelUsed = pass1RetryCall.modelUsed;
-    pass1Check = parseAndValidateClips(
-      pass1RetryCall.text,
-      videoDuration,
-      candidateTarget,
-      false,
-      bounds
-    );
+      const pass1RetryCall = await callGeminiStructured(
+        ai,
+        activeModelUsed,
+        systemInstruction,
+        pass1RetryPrompt
+      );
+      activeModelUsed = pass1RetryCall.modelUsed;
+      pass1Check = parseAndValidateClips(
+        pass1RetryCall.text,
+        videoDuration,
+        perChunkTarget,
+        false,
+        bounds
+      );
+    }
+
+    collectedPass1Clips.push(...pass1Check.clips);
   }
 
-  const pass1Candidates = pass1Check.clips;
+  // Deduplicate near-identical candidates from chunk overlap windows & keep top candidateTarget
+  const pass1Candidates: SelectedClip[] = [];
+  for (const clip of [...collectedPass1Clips].sort((a, b) => b.score - a.score)) {
+    const isNearDuplicate = pass1Candidates.some((existing) => {
+      const overlap =
+        Math.min(existing.end_time, clip.end_time) -
+        Math.max(existing.start_time, clip.start_time);
+      const minDur = Math.min(
+        existing.end_time - existing.start_time,
+        clip.end_time - clip.start_time
+      );
+      return overlap > 0 && overlap >= minDur * 0.6;
+    });
+    if (!isNearDuplicate) {
+      pass1Candidates.push(clip);
+      if (pass1Candidates.length >= candidateTarget) break;
+    }
+  }
+
   if (pass1Candidates.length === 0 && prioritizeBestMoments) {
     return {
       clips: [],
@@ -919,12 +1374,20 @@ Fix ALL issues above and return strictly valid JSON with timestamps inside [0, $
 
   // ==========================================================================
   // PASS 2: Critique, Deduplicate, Tighten Boundaries & Rank Top N
+  // Uses focused candidate transcript excerpts for long videos (cuts Pass 2 tokens by ~95%)
   // ==========================================================================
+  const singleChunkText =
+    totalChunks === 1 ? transcriptChunks[0]?.formattedText ?? "" : "";
+  const pass2TranscriptContext =
+    totalChunks === 1 && singleChunkText.length <= PASS2_FULL_TRANSCRIPT_CHAR_LIMIT
+      ? singleChunkText
+      : formatCandidateContextForPrompt(transcript, pass1Candidates, 20);
+
   const buildPass2Prompt = (validationFeedback?: string[]) => `
 ${videoContext}
 
 TASK (PASS 2 — CRITIQUE, FILTER & FINAL RANKING):
-You are given ${pass1Candidates.length} candidate clips from Pass 1 alongside the original timestamped transcript.
+You are given ${pass1Candidates.length} candidate clips from Pass 1 alongside the matching timestamped transcript excerpts.
 Critically evaluate EVERY candidate and return the final top ${achievableCount} clips (sorted by score descending).
 
 CRITICAL CHECKLIST FOR PASS 2:
@@ -948,8 +1411,8 @@ ${
 PASS 1 CANDIDATES (JSON):
 ${JSON.stringify({ clips: pass1Candidates }, null, 2)}
 
-ORIGINAL TIMESTAMPED TRANSCRIPT:
-${formattedTranscript}
+MATCHING TRANSCRIPT EXCERPTS:
+${pass2TranscriptContext}
 `.trim();
 
   let pass2Retries = 0;

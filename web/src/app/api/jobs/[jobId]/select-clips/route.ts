@@ -1,4 +1,8 @@
 import { NextResponse } from "next/server";
+import {
+  GeminiQuotaExceededError,
+  formatGeminiErrorMessage,
+} from "@/lib/ai/clip-selector";
 import { runClipSelectionForJob } from "@/lib/ai/run-clip-selection";
 import { createRequestSupabaseClient } from "@/lib/supabase/server";
 
@@ -46,11 +50,19 @@ export async function POST(
     const result = await runClipSelectionForJob(supabase, jobId, user.id);
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "Clip selection failed.";
-    const status = message.includes("not found") ? 404 : 500;
+    const isRateLimit = err instanceof GeminiQuotaExceededError;
+    const message = formatGeminiErrorMessage(err);
+    const status = isRateLimit
+      ? 429
+      : message.includes("not found")
+        ? 404
+        : 500;
     return NextResponse.json(
-      { error: "CLIP_SELECTION_FAILED", message },
+      {
+        error: isRateLimit ? "AI_RATE_LIMITED" : "CLIP_SELECTION_FAILED",
+        message,
+        retryAfterSeconds: isRateLimit ? err.retryAfterSeconds : undefined,
+      },
       { status }
     );
   }

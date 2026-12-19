@@ -4,6 +4,10 @@ import {
   checkConcurrentFreeJobCap,
   checkJobCreationRateLimit,
 } from "@/lib/abuse/protection";
+import {
+  GeminiQuotaExceededError,
+  formatGeminiErrorMessage,
+} from "@/lib/ai/clip-selector";
 import { runClipSelectionForJob } from "@/lib/ai/run-clip-selection";
 import { getUserCreditBalance } from "@/lib/credits/service";
 import {
@@ -286,13 +290,14 @@ export async function POST(
       { status: 201 }
     );
   } catch (err) {
+    const isRateLimit = err instanceof GeminiQuotaExceededError;
     return NextResponse.json(
       {
-        error: "CLIP_SELECTION_FAILED",
-        message:
-          err instanceof Error ? err.message : "Failed to find additional moments.",
+        error: isRateLimit ? "AI_RATE_LIMITED" : "CLIP_SELECTION_FAILED",
+        message: formatGeminiErrorMessage(err),
+        retryAfterSeconds: isRateLimit ? err.retryAfterSeconds : undefined,
       },
-      { status: 500 }
+      { status: isRateLimit ? 429 : 500 }
     );
   }
 }

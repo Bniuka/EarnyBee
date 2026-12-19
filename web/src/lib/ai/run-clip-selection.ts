@@ -11,6 +11,7 @@ import {
   type MomentType,
 } from "@/lib/pricing";
 import {
+  formatGeminiErrorMessage,
   selectClips,
   type SelectedClip,
   type TranscriptSegmentInput,
@@ -270,8 +271,7 @@ export async function runClipSelectionForJob(
       meta: selection.meta,
     };
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : "Clip selection failed unexpectedly.";
+    const message = formatGeminiErrorMessage(err);
     await supabase
       .from("jobs")
       .update({
