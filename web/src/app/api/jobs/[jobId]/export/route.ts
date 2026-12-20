@@ -324,14 +324,27 @@ export async function POST(
       const clipOverride = parsed.data.clip_caption_overrides?.[alloc.clipId];
       let includePosCol = true;
       let includeOverridesCol = clipOverride !== undefined;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      let includeClipLayoutCol = parsed.data.layout_mode !== undefined;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const needsFallbackClipLayout =
+          parsed.data.layout_mode !== undefined && !includeClipLayoutCol;
         const clipUpdatePayload: Record<string, unknown> = {
           ...baseClipUpdate,
-          caption_style: includePosCol
-            ? nextStyle
-            : encodeCaptionStyleWithPosition(nextStyle, nextPosition),
+          caption_style:
+            includePosCol && !needsFallbackClipLayout
+              ? nextStyle
+              : encodeCaptionStyleWithPosition(
+                  nextStyle,
+                  includePosCol ? "bottom" : nextPosition,
+                  null,
+                  null,
+                  needsFallbackClipLayout ? parsed.data.layout_mode ?? null : null
+                ),
           ...(includePosCol ? { caption_position: nextPosition } : {}),
           ...(includeOverridesCol ? { caption_overrides: clipOverride } : {}),
+          ...(includeClipLayoutCol && parsed.data.layout_mode !== undefined
+            ? { layout_mode: parsed.data.layout_mode }
+            : {}),
         };
         const { error: updateErr } = await adminSupabase
           .from("clips")
@@ -348,6 +361,10 @@ export async function POST(
           isMissingCaptionOverridesColumnError(updateErr)
         ) {
           includeOverridesCol = false;
+          continue;
+        }
+        if (includeClipLayoutCol && isMissingLayoutModeColumnError(updateErr)) {
+          includeClipLayoutCol = false;
           continue;
         }
         break;

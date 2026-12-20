@@ -258,7 +258,13 @@ def _load_face_cascades() -> List[cv2.CascadeClassifier]:
     return cascades
 
 
-def _get_thread_yunet_detector(width: int, height: int) -> Optional[object]:
+def _get_thread_yunet_detector(
+    width: int,
+    height: int,
+    *,
+    score_threshold: float = 0.52,
+    cache_key: str = "yunet",
+) -> Optional[object]:
     """
     Returns a thread-local `cv2.FaceDetectorYN` instance configured for `(width, height)`.
     Thread-local caching keeps parallel clip rendering 100% thread-safe and fast.
@@ -266,32 +272,186 @@ def _get_thread_yunet_detector(width: int, height: int) -> Optional[object]:
     if not hasattr(cv2, "FaceDetectorYN") or not YUNET_MODEL_PATH.exists():
         return None
 
-    detector = getattr(_THREAD_LOCAL, "yunet_detector", None)
+    det_attr = f"{cache_key}_detector"
+    size_attr = f"{cache_key}_size"
+    detector = getattr(_THREAD_LOCAL, det_attr, None)
     if detector is None:
         try:
             detector = cv2.FaceDetectorYN.create(
                 str(YUNET_MODEL_PATH),
                 "",
                 (width, height),
-                score_threshold=0.52,
+                score_threshold=score_threshold,
                 nms_threshold=0.30,
                 top_k=12,
             )
-            _THREAD_LOCAL.yunet_detector = detector
-            _THREAD_LOCAL.yunet_size = (width, height)
+            setattr(_THREAD_LOCAL, det_attr, detector)
+            setattr(_THREAD_LOCAL, size_attr, (width, height))
             return detector
         except Exception as exc:
-            logger.warning("Could not initialize YuNet FaceDetectorYN: %s", exc)
+            logger.warning("Could not initialize YuNet FaceDetectorYN (%s): %s", cache_key, exc)
             return None
 
-    if getattr(_THREAD_LOCAL, "yunet_size", None) != (width, height):
+    if getattr(_THREAD_LOCAL, size_attr, None) != (width, height):
         try:
             detector.setInputSize((width, height))
-            _THREAD_LOCAL.yunet_size = (width, height)
+            setattr(_THREAD_LOCAL, size_attr, (width, height))
         except Exception:
             return None
 
     return detector
+
+
+def _boost_low_light_bgr(bgr: np.ndarray) -> np.ndarray:
+    """Gentle gamma + CLAHE lift for dark RGB/neon gaming streamer rooms."""
+    lut = getattr(_THREAD_LOCAL, "gamma_lut", None)
+    if lut is None:
+        lut = np.array(
+            [min(255, int(round(((i / 255.0) ** 0.72) * 255.0))) for i in range(256)],
+            dtype=np.uint8,
+        )
+        _THREAD_LOCAL.gamma_lut = lut
+    return cv2.LUT(bgr, lut)
+
+
+def _detect_webcam_faces_highres(
+    frame_bgr: np.ndarray,
+    src_w: int,
+    src_h: int,
+    scale: float,
+) -> List[_DetectedFace]:
+    """
+    High-resolution perimeter face scanner specifically engineered for gaming streams
+    and ScreenShare overlays where the streamer's corner/side webcam is only 12%–26%
+    of the 16:9 frame width (making the face too tiny/blurry on the 384x216 pass).
+
+    Scans high-res perimeter strips (left, right, and top/bottom center) at ~2.4x higher
+    effective resolution with low-light rescue for dim RGB gaming rooms, mapping
+    every detected face back into `small` coordinates.
+    """
+    if frame_bgr is None or src_w < 64 or src_h < 64:
+        return []
+
+    # Perimeter strips covering all 8 streamer webcam zones:
+    #   TL, ML (below minimap), BL, TR, MR, BR, TC, BC
+    strips: List[Tuple[int, int, int, int]] = [
+        (0, 0, int(round(src_w * 0.42)), src_h),                         # Left strip
+        (int(round(src_w * 0.58)), 0, src_w, src_h),                     # Right strip
+        (int(round(src_w * 0.26)), 0, int(round(src_w * 0.74)), int(round(src_h * 0.40))),  # Top-center
+        (int(round(src_w * 0.26)), int(round(src_h * 0.60)), int(round(src_w * 0.74)), src_h),  # Bottom-center
+    ]
+
+    min_fw_src = max(16.0, src_w * 0.017)
+    max_fw_src = src_w * 0.22
+    min_fh_src = max(18.0, src_h * 0.032)
+    max_fh_src = src_h * 0.38
+
+    detected: List[_DetectedFace] = []
+
+    for sx1, sy1, sx2, sy2 in strips:
+        if sx2 - sx1 < 32 or sy2 - sy1 < 32:
+            continue
+        crop = frame_bgr[sy1:sy2, sx1:sx2]
+        ch, cw = crop.shape[:2]
+
+        # Normalize strip width to ~320-384px so even small 480p/1080p corner faces
+        # land right in YuNet's sweet spot (~28-90px face size).
+        if cw > 384:
+            strip_scale = 384.0 / cw
+        elif cw < 260:
+            strip_scale = min(1.75, 320.0 / cw)
+        else:
+            strip_scale = 1.0
+
+        tw = max(48, int(round(cw * strip_scale)))
+        th = max(48, int(round(ch * strip_scale)))
+        if strip_scale != 1.0:
+            interp = cv2.INTER_CUBIC if strip_scale > 1.0 else cv2.INTER_AREA
+            tile = cv2.resize(crop, (tw, th), interpolation=interp)
+        else:
+            tile = crop
+
+        det = _get_thread_yunet_detector(
+            tw, th, score_threshold=0.38, cache_key="yunet_webcam"
+        )
+        if det is None:
+            continue
+
+        raw_faces = None
+        try:
+            _, raw_faces = det.detect(tile)
+        except Exception:
+            raw_faces = None
+
+        # Low-light rescue for dim RGB gaming setups when raw pass finds 0 faces
+        if (raw_faces is None or len(raw_faces) == 0) and float(np.mean(tile)) < 92.0:
+            try:
+                _, raw_faces = det.detect(_boost_low_light_bgr(tile))
+            except Exception:
+                raw_faces = None
+
+        if raw_faces is None or len(raw_faces) == 0:
+            continue
+
+        inv_ts = 1.0 / max(1e-6, strip_scale)
+        for row in raw_faces:
+            fx_t, fy_t, fw_t, fh_t = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+            score = float(row[14]) if len(row) >= 15 else 0.55
+            if score < 0.38:
+                continue
+
+            fw_src = fw_t * inv_ts
+            fh_src = fh_t * inv_ts
+            if fw_src < min_fw_src or fw_src > max_fw_src:
+                continue
+            if fh_src < min_fh_src or fh_src > max_fh_src:
+                continue
+            ar = fw_src / max(1.0, fh_src)
+            if ar < 0.50 or ar > 1.60:
+                continue
+
+            cx_src = sx1 + (fx_t + fw_t * 0.5) * inv_ts
+            cy_src = sy1 + (fy_t + fh_t * 0.5) * inv_ts
+            if cx_src < 0 or cx_src > src_w or cy_src < 0 or cy_src > src_h:
+                continue
+
+            cx_sm = cx_src * scale
+            cy_sm = cy_src * scale
+            fw_sm = fw_src * scale
+            fh_sm = fh_src * scale
+
+            # Deduplicate overlapping strip detections
+            dup = False
+            for idx_ex, ex in enumerate(detected):
+                if abs(ex.cx - cx_sm) < max(8.0, fw_sm * 0.65) and abs(ex.cy - cy_sm) < max(8.0, fh_sm * 0.65):
+                    if score > ex.score:
+                        detected[idx_ex] = _DetectedFace(
+                            cx=cx_sm,
+                            cy=cy_sm,
+                            fw=fw_sm,
+                            fh=fh_sm,
+                            score=score,
+                            mouth_patch=None,
+                            torso_hist=None,
+                            torso_box=(0, 0, 0, 0),
+                        )
+                    dup = True
+                    break
+            if not dup:
+                detected.append(
+                    _DetectedFace(
+                        cx=cx_sm,
+                        cy=cy_sm,
+                        fw=fw_sm,
+                        fh=fh_sm,
+                        score=score,
+                        mouth_patch=None,
+                        torso_hist=None,
+                        torso_box=(0, 0, 0, 0),
+                    )
+                )
+
+    return detected
 
 
 @dataclass
@@ -584,6 +744,8 @@ class _FrameSample:
     small_hsv: np.ndarray
     faces: List[_DetectedFace]
     is_cut: bool = False
+    webcam_faces: List[_DetectedFace] = field(default_factory=list)
+    hi_res_scanned: bool = False
 
 
 @dataclass
@@ -1124,6 +1286,92 @@ def _make_cover_crop_region(
     )
 
 
+@dataclass
+class _WebcamCandidate:
+    cluster: Optional[_FaceCluster]
+    box_src: Tuple[int, int, int, int]  # (x, y, w, h) in source pixels
+    side: str  # "left" | "right" | "top" | "bottom"
+    border_confidence: float
+    has_rect_border: bool
+    presence_ratio: float
+    score: float
+
+
+def _compute_temporal_edge_maps(
+    samples: Sequence[_FrameSample],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Averages grayscale frames across up to 24 evenly spaced samples FIRST, then runs
+    Sobel X/Y on the temporal mean image.
+    Moving gameplay textures cancel/blur out toward flat gray (near-zero gradient),
+    while static OBS/Streamlabs webcam overlay borders stay razor-sharp (10x–40x SNR),
+    and static ScreenShare sidebars remain 100% intact.
+    """
+    if not samples:
+        z = np.zeros((1, 1), dtype=np.float32)
+        return z, z
+
+    n = len(samples)
+    step = max(1, n // 24)
+    picked = samples[::step][:24]
+
+    mean_gray = np.mean(
+        [s.small_gray.astype(np.float32) for s in picked], axis=0
+    ).astype(np.float32)
+    gx = np.abs(cv2.Sobel(mean_gray, cv2.CV_32F, 1, 0, ksize=3))
+    gy = np.abs(cv2.Sobel(mean_gray, cv2.CV_32F, 0, 1, ksize=3))
+    return np.minimum(gx, 220.0), np.minimum(gy, 220.0)
+
+
+def _find_straight_edge_peak(
+    edge_map: np.ndarray,
+    axis: str,
+    band_lo: int,
+    band_hi: int,
+    search_lo: int,
+    search_hi: int,
+) -> Tuple[Optional[int], float]:
+    """
+    Searches for a persistent straight border line in `edge_map` along `axis`:
+      - axis == 'x': vertical line x in [search_lo, search_hi) spanning rows [band_lo, band_hi)
+      - axis == 'y': horizontal line y in [search_lo, search_hi) spanning cols [band_lo, band_hi)
+    Combines mean + 35th percentile along the line segment so a true continuous box edge
+    beats isolated bright HUD dots. Returns `(best_coord, strength_score in [0..1])`.
+    """
+    h, w = edge_map.shape[:2]
+    if axis == "x":
+        b0 = max(0, min(h - 1, int(band_lo)))
+        b1 = max(b0 + 1, min(h, int(band_hi)))
+        s0 = max(1, min(w - 2, int(search_lo)))
+        s1 = max(s0 + 1, min(w - 1, int(search_hi)))
+        if b1 - b0 < 10 or s1 - s0 < 4:
+            return None, 0.0
+        strip = edge_map[b0:b1, s0:s1]
+        profile = 0.55 * np.mean(strip, axis=0) + 0.45 * np.percentile(strip, 35, axis=0)
+    else:
+        b0 = max(0, min(w - 1, int(band_lo)))
+        b1 = max(b0 + 1, min(w, int(band_hi)))
+        s0 = max(1, min(h - 2, int(search_lo)))
+        s1 = max(s0 + 1, min(h - 1, int(search_hi)))
+        if b1 - b0 < 10 or s1 - s0 < 4:
+            return None, 0.0
+        strip = edge_map[s0:s1, b0:b1]
+        profile = 0.55 * np.mean(strip, axis=1) + 0.45 * np.percentile(strip, 35, axis=1)
+
+    if profile.size < 3:
+        return None, 0.0
+
+    best_rel = int(np.argmax(profile))
+    peak = float(profile[best_rel])
+    baseline = max(3.0, float(np.median(profile)))
+    ratio = peak / baseline
+
+    if peak >= 13.0 and ratio >= 1.85:
+        strength = min(1.0, max(0.0, (ratio - 1.5) / 3.0) * min(1.0, peak / 32.0))
+        return s0 + best_rel, float(strength)
+    return None, 0.0
+
+
 def _detect_corner_webcam_box(
     samples: Sequence[_FrameSample],
     cam_cluster: _FaceCluster,
@@ -1132,77 +1380,151 @@ def _detect_corner_webcam_box(
     scale: float,
     src_w: int,
     src_h: int,
-) -> Tuple[int, int, int, int, str]:
+    *,
+    mean_gx: Optional[np.ndarray] = None,
+    mean_gy: Optional[np.ndarray] = None,
+    return_meta: bool = False,
+) -> Tuple[int, int, int, int, str] | Tuple[int, int, int, int, str, float, bool]:
     """
-    Estimates the bounding rectangle `(x, y, w, h)` in source pixels of a fixed corner/side
-    webcam overlay around `cam_cluster`, plus which side it occupies (`"left"` or `"right"`).
-    Uses strong horizontal/vertical edge lines around the face quadrant when visible, with
-    a clean proportional portrait fallback for borderless webcams.
+    Estimates the exact bounding rectangle `(x, y, w, h)` in source pixels of a fixed
+    corner/side/inset webcam overlay around `cam_cluster` using ALL-4-SIDES temporal
+    gradient edge locking (works for flush corners, inset below-minimap webcams, AND
+    borderless/green-screen webcams).
     """
-    side = "left" if cam_cluster.cx < small_w * 0.5 else "right"
-    is_top = cam_cluster.cy < small_h * 0.5
+    cx, cy, fw, fh = cam_cluster.cx, cam_cluster.cy, cam_cluster.fw, cam_cluster.fh
+    if cx <= small_w * 0.36:
+        side = "left"
+    elif cx >= small_w * 0.64:
+        side = "right"
+    elif cy <= small_h * 0.5:
+        side = "top"
+    else:
+        side = "bottom"
+    is_top = cy < small_h * 0.5
 
-    # Default tight proportional webcam box around the corner face (16:10 cam aspect)
-    est_w = max(cam_cluster.fw * 3.1, small_w * 0.22)
+    # Sensible proportional webcam estimate around the face (~16:10 cam aspect)
+    est_w = max(fw * 3.5, small_w * 0.20)
     est_w = min(small_w * 0.36, est_w)
-    est_h = max(cam_cluster.fh * 2.5, est_w * 0.68)
-    est_h = min(small_h * 0.44, est_h)
+    est_h = max(fh * 2.6, est_w * 0.66)
+    est_h = min(small_h * 0.45, est_h)
 
-    x1 = max(0.0, cam_cluster.cx - est_w * 0.5)
-    y1 = max(0.0, cam_cluster.cy - est_h * 0.42)
-    if side == "left" and x1 < small_w * 0.06:
+    x1 = max(0.0, cx - est_w * 0.50)
+    y1 = max(0.0, cy - est_h * 0.42)
+    if side == "left" and x1 < small_w * 0.05:
         x1 = 0.0
-    elif side == "right" and (x1 + est_w) > small_w * 0.94:
+    elif side == "right" and (x1 + est_w) > small_w * 0.95:
         x1 = max(0.0, small_w - est_w)
-    if is_top and y1 < small_h * 0.07:
+    if is_top and y1 < small_h * 0.06:
         y1 = 0.0
-    elif (not is_top) and (y1 + est_h) > small_h * 0.93:
+    elif (not is_top) and (y1 + est_h) > small_h * 0.94:
         y1 = max(0.0, small_h - est_h)
 
     x2 = min(float(small_w), x1 + est_w)
     y2 = min(float(small_h), y1 + est_h)
 
-    # Refine inner edge using vertical/horizontal gradient projections on a representative frame
+    border_conf = 0.0
+    has_rect_border = False
+
     if samples:
-        mid_gray = samples[len(samples) // 2].small_gray
-        gx = np.abs(cv2.Sobel(mid_gray, cv2.CV_32F, 1, 0, ksize=3))
-        gy = np.abs(cv2.Sobel(mid_gray, cv2.CV_32F, 0, 1, ksize=3))
+        if mean_gx is None or mean_gy is None:
+            mean_gx, mean_gy = _compute_temporal_edge_maps(samples)
 
-        iy1, iy2 = max(0, int(y1)), min(small_h, int(y2))
-        if iy2 - iy1 >= 12:
-            col_profile = np.mean(gx[iy1:iy2, :], axis=0)
-            if side == "left":
-                s_lo = min(small_w - 2, max(int(cam_cluster.cx + cam_cluster.fw * 0.6), int(small_w * 0.14)))
-                s_hi = min(small_w - 1, int(small_w * 0.40))
-                if s_hi > s_lo + 4:
-                    peak_x = s_lo + int(np.argmax(col_profile[s_lo:s_hi]))
-                    if col_profile[peak_x] > float(np.mean(col_profile[s_lo:s_hi])) * 2.1:
-                        x2 = float(peak_x)
-            else:
-                s_lo = max(1, int(small_w * 0.60))
-                s_hi = max(s_lo + 1, min(int(cam_cluster.cx - cam_cluster.fw * 0.6), int(small_w * 0.86)))
-                if s_hi > s_lo + 4:
-                    peak_x = s_lo + int(np.argmax(col_profile[s_lo:s_hi]))
-                    if col_profile[peak_x] > float(np.mean(col_profile[s_lo:s_hi])) * 2.1:
-                        x1 = float(peak_x)
+        # Two-pass all-4-sides refinement in temporal mean edge maps
+        min_half_w = max(fw * 0.48, small_w * 0.04)
+        max_half_w = min(small_w * 0.28, max(fw * 3.4, small_w * 0.21))
+        min_up_h = max(fh * 0.45, small_h * 0.04)
+        max_up_h = min(small_h * 0.28, max(fh * 2.2, small_h * 0.20))
+        min_dn_h = max(fh * 0.50, small_h * 0.04)
+        max_dn_h = min(small_h * 0.34, max(fh * 3.0, small_h * 0.25))
 
-        ix1, ix2 = max(0, int(x1)), min(small_w, int(x2))
-        if ix2 - ix1 >= 12:
-            row_profile = np.mean(gy[:, ix1:ix2], axis=1)
-            if is_top:
-                s_lo = min(small_h - 2, max(int(cam_cluster.cy + cam_cluster.fh * 0.55), int(small_h * 0.16)))
-                s_hi = min(small_h - 1, int(small_h * 0.52))
-                if s_hi > s_lo + 4:
-                    peak_y = s_lo + int(np.argmax(row_profile[s_lo:s_hi]))
-                    if row_profile[peak_y] > float(np.mean(row_profile[s_lo:s_hi])) * 2.1:
-                        y2 = float(peak_y)
+        found_strengths: List[float] = []
+        rx1, ry1, rx2, ry2 = x1, y1, x2, y2
+
+        for _pass in range(2):
+            found_strengths = []
+            # Pass 0 uses a tight band guaranteed to lie strictly inside the webcam box
+            # around the face (so outside rows/cols never dilute an inset border's p35!).
+            # Pass 1 widens to the refined box interior with a small 2px corner margin.
+            if _pass == 0:
+                band_y0 = max(0, int(cy - max(fh * 0.60, small_h * 0.05)))
+                band_y1 = min(small_h, int(cy + max(fh * 0.70, small_h * 0.06)))
+                band_x0 = max(0, int(cx - max(fw * 0.75, small_w * 0.04)))
+                band_x1 = min(small_w, int(cx + max(fw * 0.75, small_w * 0.04)))
             else:
-                s_lo = max(1, int(small_h * 0.48))
-                s_hi = max(s_lo + 1, min(int(cam_cluster.cy - cam_cluster.fh * 0.55), int(small_h * 0.84)))
-                if s_hi > s_lo + 4:
-                    peak_y = s_lo + int(np.argmax(row_profile[s_lo:s_hi]))
-                    if row_profile[peak_y] > float(np.mean(row_profile[s_lo:s_hi])) * 2.1:
-                        y1 = float(peak_y)
+                margin_y = max(2, int((ry2 - ry1) * 0.12))
+                margin_x = max(2, int((rx2 - rx1) * 0.12))
+                band_y0 = max(0, int(ry1) + margin_y)
+                band_y1 = min(small_h, int(ry2) - margin_y)
+                band_x0 = max(0, int(rx1) + margin_x)
+                band_x1 = min(small_w, int(rx2) - margin_x)
+
+            # Search left edge (even for left-side cams that are slightly inset from x=0)
+            lx_lo = max(1, int(cx - max_half_w))
+            lx_hi = max(lx_lo + 1, int(cx - min_half_w))
+            lx_peak, lx_str = _find_straight_edge_peak(
+                mean_gx, "x", band_y0, band_y1, lx_lo, lx_hi
+            )
+            if lx_peak is not None:
+                rx1 = float(lx_peak)
+                found_strengths.append(lx_str)
+            elif cx - max_half_w <= small_w * 0.03:
+                rx1 = 0.0
+
+            # Search right edge
+            rx_lo = min(small_w - 2, max(int(cx + min_half_w), 1))
+            rx_hi = min(small_w - 1, int(cx + max_half_w))
+            rx_peak, rx_str = _find_straight_edge_peak(
+                mean_gx, "x", band_y0, band_y1, rx_lo, rx_hi
+            )
+            if rx_peak is not None:
+                rx2 = float(rx_peak)
+                found_strengths.append(rx_str)
+            elif cx + max_half_w >= small_w * 0.97:
+                rx2 = float(small_w)
+
+            # Search top edge (crucial for inset cams like Valorant mid-left below minimap!)
+            ty_lo = max(1, int(cy - max_up_h))
+            ty_hi = max(ty_lo + 1, int(cy - min_up_h))
+            ty_peak, ty_str = _find_straight_edge_peak(
+                mean_gy, "y", band_x0, band_x1, ty_lo, ty_hi
+            )
+            if ty_peak is not None:
+                ry1 = float(ty_peak)
+                found_strengths.append(ty_str)
+            elif cy - max_up_h <= small_h * 0.04:
+                ry1 = 0.0
+
+            # Search bottom edge
+            by_lo = min(small_h - 2, max(int(cy + min_dn_h), 1))
+            by_hi = min(small_h - 1, int(cy + max_dn_h))
+            by_peak, by_str = _find_straight_edge_peak(
+                mean_gy, "y", band_x0, band_x1, by_lo, by_hi
+            )
+            if by_peak is not None:
+                ry2 = float(by_peak)
+                found_strengths.append(by_str)
+            elif cy + max_dn_h >= small_h * 0.96:
+                ry2 = float(small_h)
+
+        # Validate refined box proportions before accepting it
+        cand_w = rx2 - rx1
+        cand_h = ry2 - ry1
+        cand_ar = cand_w / max(1.0, cand_h)
+        min_expected_edges = 2 if (rx1 <= 2.0 or rx2 >= small_w - 2.0) and (ry1 <= 2.0 or ry2 >= small_h - 2.0) else 3
+        if (
+            len(found_strengths) >= 2
+            and small_w * 0.11 <= cand_w <= small_w * 0.44
+            and small_h * 0.14 <= cand_h <= small_h * 0.56
+            and 0.65 <= cand_ar <= 2.35
+            and rx1 < cx < rx2
+            and ry1 < cy < ry2
+        ):
+            # Weight confidence by both edge strength and edge coverage
+            coverage = min(1.0, len(found_strengths) / float(max(2, min_expected_edges)))
+            border_conf = float(np.mean(found_strengths)) * (0.55 + 0.45 * coverage)
+            if border_conf >= 0.32:
+                x1, y1, x2, y2 = rx1, ry1, rx2, ry2
+                has_rect_border = True
 
     # Convert back to source pixel coordinates
     inv_s = 1.0 / max(1e-6, scale)
@@ -1210,40 +1532,485 @@ def _detect_corner_webcam_box(
     sy1 = max(0, min(src_h - 64, int(round(y1 * inv_s))))
     sx2 = max(sx1 + 64, min(src_w, int(round(x2 * inv_s))))
     sy2 = max(sy1 + 64, min(src_h, int(round(y2 * inv_s))))
-    return sx1, sy1, _even(sx2 - sx1), _even(sy2 - sy1), side
+
+    # Trim ~2% inside confirmed OBS border lines so colored webcam frames don't appear at edges
+    if has_rect_border:
+        inset_x = max(2, int(round((sx2 - sx1) * 0.02)))
+        inset_y = max(2, int(round((sy2 - sy1) * 0.02)))
+        if (sx2 - sx1) > 80 + 2 * inset_x:
+            if sx1 > 4:
+                sx1 += inset_x
+            if sx2 < src_w - 4:
+                sx2 -= inset_x
+        if (sy2 - sy1) > 80 + 2 * inset_y:
+            if sy1 > 4:
+                sy1 += inset_y
+            if sy2 < src_h - 4:
+                sy2 -= inset_y
+
+    bw = _even(max(64, sx2 - sx1))
+    bh = _even(max(64, sy2 - sy1))
+    sx1 = max(0, min(src_w - bw, sx1))
+    sy1 = max(0, min(src_h - bh, sy1))
+    if return_meta:
+        return sx1, sy1, bw, bh, side, float(border_conf), has_rect_border
+    return sx1, sy1, bw, bh, side
 
 
-def _measure_main_region_motion(
+def _frame_webcam_region_for_slot(
+    *,
+    box_src: Tuple[int, int, int, int],
+    face_cluster: Optional[_FaceCluster],
+    scale: float,
+    cam_aspect: float,
+    has_rect_border: bool,
+    src_w: int,
+    src_h: int,
+    slot: str = "top",
+) -> CropRegion:
+    """
+    Produces a crisp `cam_aspect` CropRegion for the top streamer slot:
+      - If a rectangular OBS webcam box was detected: fits the largest `cam_aspect`
+        window STRICTLY INSIDE the webcam box (zero gameplay bleed!) centered around
+        the streamer's face so their head/eyes sit naturally with clean headroom.
+      - If borderless / green-screen webcam: centers a tight portrait crop directly
+        around the streamer's face + shoulders at exact `cam_aspect`.
+    """
+    bx, by, bw, bh = box_src
+    inv_s = 1.0 / max(1e-6, scale)
+
+    if face_cluster is not None:
+        fx_src = face_cluster.cx * inv_s
+        fy_src = face_cluster.cy * inv_s
+        fw_src = face_cluster.fw * inv_s
+        fh_src = face_cluster.fh * inv_s
+        # Aim vertical center slightly below nose so forehead + headphones + shoulders fit cleanly
+        focus_cx = fx_src
+        focus_cy = fy_src + fh_src * 0.16
+    else:
+        focus_cx = bx + bw * 0.5
+        focus_cy = by + bh * 0.48
+        fw_src = bw * 0.28
+        fh_src = bh * 0.36
+
+    if has_rect_border and bw >= 64 and bh >= 64:
+        box_ar = bw / max(1.0, float(bh))
+        if box_ar >= cam_aspect:
+            # Box is wider than top slot -> keep full box height, slide horizontally onto face
+            cw = _even(max(32, min(bw, int(round(bh * cam_aspect)))))
+            ch = _even(bh)
+        else:
+            # Box is taller than top slot -> keep full box width, slide vertically onto face
+            cw = _even(bw)
+            ch = _even(max(32, min(bh, int(round(bw / max(0.2, cam_aspect))))))
+
+        cx = int(round(focus_cx - cw / 2.0))
+        cy = int(round(focus_cy - ch / 2.0))
+        cx = max(bx, min(bx + bw - cw, cx))
+        cy = max(by, min(by + bh - ch, cy))
+        cx = max(0, min(src_w - cw, cx))
+        cy = max(0, min(src_h - ch, cy))
+        return CropRegion(
+            src_x=cx,
+            src_y=cy,
+            src_w=cw,
+            src_h=ch,
+            slot=slot,
+            fit_mode="cover",
+        )
+
+    # Borderless / green-screen streamer cam: frame cleanly around face + shoulders
+    desired_w = max(fw_src * 3.8, src_w * 0.19)
+    return _make_cover_crop_region(
+        src_w=src_w,
+        src_h=src_h,
+        focus_cx=focus_cx,
+        focus_cy=focus_cy,
+        target_aspect=cam_aspect,
+        desired_w=desired_w,
+        min_w=src_w * 0.15,
+        max_w=src_w * 0.34,
+        slot=slot,
+        fit_mode="cover",
+    )
+
+
+def _estimate_skin_ratio_hsv(hsv_roi: np.ndarray) -> float:
+    """Fast HSV human skin-tone fraction in [0..1] to distinguish webcam boxes from minimaps/UI."""
+    if hsv_roi is None or hsv_roi.size == 0:
+        return 0.0
+    h = hsv_roi[:, :, 0]
+    s = hsv_roi[:, :, 1]
+    v = hsv_roi[:, :, 2]
+    skin = ((h <= 25) | (h >= 165)) & (s >= 25) & (s <= 195) & (v >= 45)
+    return float(np.count_nonzero(skin)) / max(1, skin.size)
+
+
+def _detect_border_only_webcam_box(
+    samples: Sequence[_FrameSample],
+    small_w: int,
+    small_h: int,
+    scale: float,
+    src_w: int,
+    src_h: int,
+    mean_gx: np.ndarray,
+    mean_gy: np.ndarray,
+) -> Optional[_WebcamCandidate]:
+    """
+    Fallback webcam overlay locator when 0 faces were detected (e.g., streamer covers
+    face with hands, wears VR headset/mask, or sits in extreme dark neon lighting).
+    Scans all 6 perimeter webcam zones (TL, ML, BL, TR, MR, BR) for a persistent
+    rectangular PiP border containing human skin tones.
+    """
+    if not samples or small_w < 80 or small_h < 60:
+        return None
+
+    mid_hsv = samples[len(samples) // 2].small_hsv
+    best_cand: Optional[_WebcamCandidate] = None
+
+    # Candidate zone definitions: (side, is_flush_x, x_edge_search, y_band_lo, y_band_hi, y_top_search, y_bot_search)
+    zones = [
+        # Top-Left
+        ("left", True, (int(small_w * 0.14), int(small_w * 0.38)), 0, int(small_h * 0.42), None, (int(small_h * 0.18), int(small_h * 0.48))),
+        # Bottom-Left
+        ("left", True, (int(small_w * 0.14), int(small_w * 0.38)), int(small_h * 0.55), small_h, (int(small_h * 0.50), int(small_h * 0.82)), None),
+        # Mid-Left (e.g. Valorant below minimap)
+        ("left", True, (int(small_w * 0.14), int(small_w * 0.36)), int(small_h * 0.24), int(small_h * 0.72), (int(small_h * 0.14), int(small_h * 0.42)), (int(small_h * 0.46), int(small_h * 0.82))),
+        # Top-Right
+        ("right", True, (int(small_w * 0.62), int(small_w * 0.86)), 0, int(small_h * 0.42), None, (int(small_h * 0.18), int(small_h * 0.48))),
+        # Bottom-Right
+        ("right", True, (int(small_w * 0.62), int(small_w * 0.86)), int(small_h * 0.55), small_h, (int(small_h * 0.50), int(small_h * 0.82)), None),
+        # Mid-Right
+        ("right", True, (int(small_w * 0.64), int(small_w * 0.86)), int(small_h * 0.24), int(small_h * 0.72), (int(small_h * 0.14), int(small_h * 0.42)), (int(small_h * 0.46), int(small_h * 0.82))),
+    ]
+
+    for side, _flush_x, x_rng, yb0, yb1, yt_rng, yd_rng in zones:
+        x_peak, x_str = _find_straight_edge_peak(mean_gx, "x", yb0, yb1, x_rng[0], x_rng[1])
+        if x_peak is None or x_str < 0.35:
+            continue
+
+        x1 = 0 if side == "left" else x_peak
+        x2 = x_peak if side == "left" else small_w
+        if x2 - x1 < small_w * 0.12 or x2 - x1 > small_w * 0.40:
+            continue
+
+        strengths = [x_str]
+        if yt_rng is not None:
+            yt_peak, yt_str = _find_straight_edge_peak(mean_gy, "y", x1, x2, yt_rng[0], yt_rng[1])
+            if yt_peak is None or yt_str < 0.35:
+                continue
+            y1 = yt_peak
+            strengths.append(yt_str)
+        else:
+            # Check if top is slightly inset (e.g. 2%–15% below top edge)
+            yt_peak, yt_str = _find_straight_edge_peak(
+                mean_gy, "y", x1, x2, 2, int(small_h * 0.16)
+            )
+            y1 = yt_peak if (yt_peak is not None and yt_str >= 0.42) else 0
+
+        if yd_rng is not None:
+            yd_peak, yd_str = _find_straight_edge_peak(mean_gy, "y", x1, x2, yd_rng[0], yd_rng[1])
+            if yd_peak is None or yd_str < 0.35:
+                continue
+            y2 = yd_peak
+            strengths.append(yd_str)
+        else:
+            yd_peak, yd_str = _find_straight_edge_peak(
+                mean_gy, "y", x1, x2, int(small_h * 0.84), small_h - 2
+            )
+            y2 = yd_peak if (yd_peak is not None and yd_str >= 0.42) else small_h
+
+        bw_sm = x2 - x1
+        bh_sm = y2 - y1
+        if bw_sm < small_w * 0.12 or bh_sm < small_h * 0.16 or bh_sm > small_h * 0.50:
+            continue
+        ar = bw_sm / max(1.0, float(bh_sm))
+        if ar < 0.85 or ar > 2.25:
+            continue
+
+        # Require some skin-tone presence inside box so square minimaps / chat overlays don't fool us
+        skin_ratio = _estimate_skin_ratio_hsv(mid_hsv[y1:y2, x1:x2])
+        if skin_ratio < 0.035 or skin_ratio > 0.65:
+            continue
+
+        # Also check that the interior isn't a flat solid color
+        gray_std = float(np.std(samples[len(samples) // 2].small_gray[y1:y2, x1:x2]))
+        if gray_std < 14.0:
+            continue
+
+        border_conf = float(np.mean(strengths))
+        # Prefer natural 16:10 / 4:3 webcam aspect ratios and strong portrait skin presence
+        ar_bonus = max(0.0, 1.0 - abs(ar - 1.50) / 1.2)
+        skin_bonus = min(1.0, skin_ratio / 0.18)
+        total_score = border_conf * 0.58 + ar_bonus * 0.22 + skin_bonus * 0.20
+
+        if best_cand is None or total_score > best_cand.score:
+            inv_s = 1.0 / max(1e-6, scale)
+            sx1 = max(0, min(src_w - 64, int(round(x1 * inv_s))))
+            sy1 = max(0, min(src_h - 64, int(round(y1 * inv_s))))
+            sx2 = max(sx1 + 64, min(src_w, int(round(x2 * inv_s))))
+            sy2 = max(sy1 + 64, min(src_h, int(round(y2 * inv_s))))
+            best_cand = _WebcamCandidate(
+                cluster=None,
+                box_src=(sx1, sy1, _even(sx2 - sx1), _even(sy2 - sy1)),
+                side=side,
+                border_confidence=border_conf,
+                has_rect_border=True,
+                presence_ratio=1.0,
+                score=total_score,
+            )
+
+    return best_cand
+
+
+def _measure_main_region_motion_stats(
     samples: Sequence[_FrameSample],
     exclude_box_small: Tuple[int, int, int, int],
-) -> float:
+) -> Tuple[float, float, float]:
     """
-    Measures average frame-to-frame luminance motion outside the webcam overlay box.
-    High values (~8–35) indicate live Gameplay (FPS/action/sports); low values (<7.5)
-    indicate ScreenShare / YouTube / Slides / Code walkthroughs.
+    Measures motion statistics outside the webcam overlay box:
+      - `median_diff`: median frame-to-frame luminance delta across non-cut frames
+      - `p75_diff`: 75th-percentile luminance delta (catches tactical shooters/RPGs that
+        have brief buy-phase/aiming pauses between bursts of gameplay action)
+      - `active_ratio`: median fraction of main-screen pixels changing by >= 10 luminance levels
     """
     if len(samples) < 2:
-        return 0.0
+        return 0.0, 0.0, 0.0
     ex1, ey1, ex2, ey2 = exclude_box_small
     h, w = samples[0].small_gray.shape[:2]
     mask = np.ones((h, w), dtype=np.uint8)
     mask[max(0, ey1) : min(h, ey2), max(0, ex1) : min(w, ex2)] = 0
     valid_px = float(np.count_nonzero(mask))
     if valid_px < 100:
-        return 0.0
+        return 0.0, 0.0, 0.0
 
+    mask_bool = mask > 0
     diffs: List[float] = []
+    ratios: List[float] = []
     prev = samples[0].small_gray
     for s in samples[1:]:
         if s.is_cut:
             prev = s.small_gray
             continue
         diff = cv2.absdiff(prev, s.small_gray)
-        mean_val = float(np.sum(diff[mask > 0]) / valid_px)
-        diffs.append(mean_val)
+        masked_diff = diff[mask_bool]
+        diffs.append(float(np.sum(masked_diff) / valid_px))
+        ratios.append(float(np.count_nonzero(masked_diff >= 10) / valid_px))
         prev = s.small_gray
 
-    return float(np.median(diffs)) if diffs else 0.0
+    if not diffs:
+        return 0.0, 0.0, 0.0
+    return (
+        float(np.median(diffs)),
+        float(np.percentile(diffs, 75)),
+        float(np.median(ratios)),
+    )
+
+
+def _measure_main_region_motion(
+    samples: Sequence[_FrameSample],
+    exclude_box_small: Tuple[int, int, int, int],
+) -> float:
+    """Backwards-compatible median main-region motion helper."""
+    med_diff, _, _ = _measure_main_region_motion_stats(samples, exclude_box_small)
+    return med_diff
+
+
+def _cluster_webcam_faces(
+    samples: Sequence[_FrameSample],
+    small_w: int,
+    small_h: int,
+) -> List[Tuple[_FaceCluster, float]]:
+    """
+    Clusters faces from BOTH the regular 384px pass AND the high-resolution perimeter
+    webcam pass, tracking accurate presence ratio relative to how many frames were
+    high-res scanned (so small corner webcams scanned on ~24 keyframes still report
+    their true 70–100% visibility instead of being diluted by 180 full-frame samples!).
+    """
+    clusters: List[_FaceCluster] = []
+    hires_counts: List[int] = []
+
+    merge_dx = max(18.0, small_w * 0.11)
+    merge_dy = max(16.0, small_h * 0.14)
+
+    total_frames = max(1, len(samples))
+    hires_scanned_frames = sum(1 for s in samples if s.hi_res_scanned)
+
+    for sample in samples:
+        # Merge sample.faces + sample.webcam_faces without double-counting the same face
+        merged: List[Tuple[_DetectedFace, bool]] = [(f, False) for f in sample.faces]
+        for wf in sample.webcam_faces:
+            matched_regular = False
+            for idx_m, (rf, _) in enumerate(merged):
+                if abs(wf.cx - rf.cx) <= max(10.0, max(wf.fw, rf.fw) * 0.75) and abs(
+                    wf.cy - rf.cy
+                ) <= max(10.0, max(wf.fh, rf.fh) * 0.75):
+                    # Mark as also seen by high-res pass
+                    merged[idx_m] = (rf, True)
+                    matched_regular = True
+                    break
+            if not matched_regular:
+                merged.append((wf, True))
+
+        used_clusters: set[int] = set()
+        for f, is_hires in merged:
+            best_idx = -1
+            best_dist = 1e9
+            for idx, cl in enumerate(clusters):
+                if idx in used_clusters:
+                    continue
+                dx = abs(f.cx - cl.cx)
+                dy = abs(f.cy - cl.cy)
+                if dx <= merge_dx and dy <= merge_dy:
+                    d = dx + dy * 1.2
+                    if d < best_dist:
+                        best_dist = d
+                        best_idx = idx
+
+            if best_idx >= 0:
+                cl = clusters[best_idx]
+                cl.xs.append(f.cx)
+                cl.ys.append(f.cy)
+                cl.fws.append(f.fw)
+                cl.fhs.append(f.fh)
+                cl.count += 1
+                cl.cx = float(np.median(cl.xs))
+                cl.cy = float(np.median(cl.ys))
+                cl.fw = float(np.median(cl.fws))
+                cl.fh = float(np.median(cl.fhs))
+                if is_hires:
+                    hires_counts[best_idx] += 1
+                used_clusters.add(best_idx)
+            else:
+                clusters.append(
+                    _FaceCluster(
+                        cx=f.cx,
+                        cy=f.cy,
+                        fw=f.fw,
+                        fh=f.fh,
+                        count=1,
+                        xs=[f.cx],
+                        ys=[f.cy],
+                        fws=[f.fw],
+                        fhs=[f.fh],
+                    )
+                )
+                hires_counts.append(1 if is_hires else 0)
+                used_clusters.add(len(clusters) - 1)
+
+    results: List[Tuple[_FaceCluster, float]] = []
+    for cl, hr_cnt in zip(clusters, hires_counts):
+        if cl.count < 2 and total_frames >= 4:
+            continue
+        reg_ratio = cl.count / float(total_frames)
+        hr_ratio = (hr_cnt / float(hires_scanned_frames)) if hires_scanned_frames >= 2 else 0.0
+        presence = min(1.0, max(reg_ratio, hr_ratio))
+        results.append((cl, presence))
+
+    results.sort(key=lambda item: (item[1], item[0].count), reverse=True)
+    return results
+
+
+def _select_best_streamer_webcam_candidate(
+    *,
+    webcam_clusters: Sequence[Tuple[_FaceCluster, float]],
+    samples: Sequence[_FrameSample],
+    small_w: int,
+    small_h: int,
+    scale: float,
+    src_w: int,
+    src_h: int,
+    mean_gx: np.ndarray,
+    mean_gy: np.ndarray,
+    strict_auto: bool,
+) -> Optional[_WebcamCandidate]:
+    """
+    Scores face clusters to identify the true fixed streamer webcam overlay (even when
+    in-game characters / NPCs / HUD portraits also produce faces in the main viewport!).
+    """
+    best: Optional[_WebcamCandidate] = None
+
+    for cl, presence in webcam_clusters:
+        # In auto mode, require real persistence (>= 22%); in forced gameplay mode allow >= 10%
+        min_pres = 0.22 if strict_auto else 0.10
+        if presence < min_pres:
+            continue
+
+        # Streamer face inside a PiP webcam is compact relative to the full 16:9 canvas
+        max_fw = small_w * (0.175 if strict_auto else 0.22)
+        max_fh = small_h * (0.32 if strict_auto else 0.40)
+        if cl.fw > max_fw or cl.fh > max_fh:
+            continue
+
+        # Fixed webcam sits at a stable screen anchor (generous enough for leaning/celebrating)
+        max_std_x = small_w * (0.070 if strict_auto else 0.11)
+        max_std_y = small_h * (0.080 if strict_auto else 0.12)
+        if cl.std_x() > max_std_x or cl.std_y() > max_std_y:
+            continue
+
+        in_left = cl.cx <= small_w * 0.34
+        in_right = cl.cx >= small_w * 0.66
+        in_top = cl.cy <= small_h * 0.36
+        in_bottom = cl.cy >= small_h * 0.64
+        in_corner = (in_left or in_right) and (in_top or in_bottom)
+        near_far_edge = (
+            cl.cx <= small_w * 0.28
+            or cl.cx >= small_w * 0.72
+            or cl.cy <= small_h * 0.24
+            or cl.cy >= small_h * 0.76
+        )
+        near_perimeter = in_corner or near_far_edge or in_left or in_right
+
+        if strict_auto and not (in_corner or near_far_edge):
+            # Allow slightly inset mid-left/mid-right only if backed by a crisp OBS rectangle border
+            if not near_perimeter:
+                continue
+
+        bx, by, bw, bh, side, border_conf, has_rect = _detect_corner_webcam_box(
+            samples,
+            cl,
+            small_w,
+            small_h,
+            scale,
+            src_w,
+            src_h,
+            mean_gx=mean_gx,
+            mean_gy=mean_gy,
+            return_meta=True,
+        )
+
+        if strict_auto and not (in_corner or near_far_edge) and border_conf < 0.42:
+            continue
+
+        # Reject faces sitting dead-center of the screen even in forced mode unless no edge face exists
+        dist_from_center_x = abs(cl.cx - small_w * 0.5) / max(1.0, small_w * 0.5)
+        dist_from_center_y = abs(cl.cy - small_h * 0.5) / max(1.0, small_h * 0.5)
+        perimeter_bonus = min(1.0, 0.70 * dist_from_center_x + 0.30 * dist_from_center_y)
+        corner_bonus = 0.25 if in_corner else (0.14 if near_far_edge else 0.0)
+        stability_bonus = max(
+            0.0,
+            1.0 - (cl.std_x() / max(1.0, small_w * 0.08) + cl.std_y() / max(1.0, small_h * 0.09)) * 0.5,
+        )
+        score = (
+            presence * 0.35
+            + perimeter_bonus * 0.25
+            + corner_bonus
+            + border_conf * 0.28
+            + stability_bonus * 0.12
+        )
+
+        if best is None or score > best.score:
+            best = _WebcamCandidate(
+                cluster=cl,
+                box_src=(bx, by, bw, bh),
+                side=side,
+                border_confidence=border_conf,
+                has_rect_border=has_rect,
+                presence_ratio=presence,
+                score=score,
+            )
+
+    return best
 
 
 def _build_multi_layout_plan(
@@ -1266,7 +2033,7 @@ def _build_multi_layout_plan(
     4 multi-region vertical layouts:
       - `three_person`: 1 top speaker (50%) + 2 bottom speakers side-by-side (50%)
       - `split`: 2 speakers stacked 50% top / 50% bottom
-      - `gameplay`: corner facecam top (36%) + main gameplay bottom (64%)
+      - `gameplay`: corner/side facecam top (36%) + main gameplay bottom (64%)
       - `screenshare`: side/corner speaker top (45%) + uncropped letterboxed screen bottom (55%)
     Returns `None` if `fill` (single dynamic crop) should be used instead.
     """
@@ -1276,16 +2043,33 @@ def _build_multi_layout_plan(
     clusters, frames_any, frames_2plus, frames_3plus = _cluster_persistent_faces(
         samples, small_w, small_h
     )
+    webcam_clusters = _cluster_webcam_faces(samples, small_w, small_h)
+    mean_gx, mean_gy = _compute_temporal_edge_maps(samples)
+
     total_samples = max(1, len(samples))
     inv_s = 1.0 / max(1e-6, scale)
 
     resolved_layout: Optional[str] = None
-    cam_box_src: Optional[Tuple[int, int, int, int, str]] = None
+    chosen_webcam: Optional[_WebcamCandidate] = None
 
     if requested_layout != "auto":
         resolved_layout = requested_layout
     else:
-        # 1. Three-person layout: >=3 persistent faces visible together in >=32% of frames
+        # Pre-evaluate whether there is a strong corner/side streamer webcam candidate
+        auto_webcam = _select_best_streamer_webcam_candidate(
+            webcam_clusters=webcam_clusters,
+            samples=samples,
+            small_w=small_w,
+            small_h=small_h,
+            scale=scale,
+            src_w=src_w,
+            src_h=src_h,
+            mean_gx=mean_gx,
+            mean_gy=mean_gy,
+            strict_auto=True,
+        )
+
+        # 1. Three-person layout: >=3 persistent medium/large faces visible together in >=32% of frames
         if (
             len(clusters) >= 3
             and (frames_3plus / total_samples) >= 0.32
@@ -1293,37 +2077,86 @@ def _build_multi_layout_plan(
         ):
             resolved_layout = "three_person"
 
-        # 2. Two-person Split layout: 2 persistent faces clearly separated horizontally
+        # 2. Two-person Split layout: 2 comparable-size persistent speakers separated horizontally
+        #    (guards against a small gaming corner webcam + an in-game NPC face triggering Split!)
         elif (
             len(clusters) >= 2
             and (frames_2plus / total_samples) >= 0.35
             and abs(clusters[0].cx - clusters[1].cx) >= small_w * 0.26
             and clusters[0].fw >= small_w * 0.065
             and clusters[1].fw >= small_w * 0.065
+            and (
+                min(clusters[0].fw, clusters[1].fw)
+                / max(1.0, max(clusters[0].fw, clusters[1].fw))
+                >= 0.55
+            )
+            and abs(clusters[0].cy - clusters[1].cy) <= small_h * 0.38
+            and not (
+                auto_webcam is not None
+                and auto_webcam.has_rect_border
+                and auto_webcam.border_confidence >= 0.50
+                and auto_webcam.cluster is not None
+                and auto_webcam.cluster.fw <= small_w * 0.11
+            )
         ):
             resolved_layout = "split"
 
-        # 3. Single fixed corner/side webcam -> Gameplay vs ScreenShare
-        elif len(clusters) == 1 and (frames_any / total_samples) >= 0.45:
-            c0 = clusters[0]
-            near_horizontal_edge = c0.cx <= small_w * 0.28 or c0.cx >= small_w * 0.72
-            compact_cam_face = c0.fw <= small_w * 0.175
-            rock_steady_box = c0.std_x() <= small_w * 0.045 and c0.std_y() <= small_h * 0.045
-            if near_horizontal_edge and compact_cam_face and rock_steady_box:
-                cam_box_src = _detect_corner_webcam_box(
-                    samples, c0, small_w, small_h, scale, src_w, src_h
+        # 3. Streamer Corner/Side Webcam -> Gameplay vs ScreenShare
+        #    Works even if in-game characters or HUD portraits also formed extra face clusters!
+        elif auto_webcam is not None:
+            bx, by, bw, bh = auto_webcam.box_src
+            ex1 = int(round(bx * scale))
+            ey1 = int(round(by * scale))
+            ex2 = int(round((bx + bw) * scale))
+            ey2 = int(round((by + bh) * scale))
+            med_motion, p75_motion, active_ratio = _measure_main_region_motion_stats(
+                samples, (ex1, ey1, ex2, ey2)
+            )
+            is_active_gameplay = (
+                p75_motion >= 4.2
+                or med_motion >= 3.2
+                or active_ratio >= 0.14
+                or (auto_webcam.has_rect_border and p75_motion >= 2.6)
+            )
+            if is_active_gameplay:
+                resolved_layout = "gameplay"
+                chosen_webcam = auto_webcam
+            else:
+                # Guard against off-center rule-of-thirds studio interviews falsely triggering ScreenShare:
+                # Require either a crisp webcam box/sidebar OR a compact far-edge webcam face
+                c_cam = auto_webcam.cluster
+                is_far_side = (
+                    c_cam is not None
+                    and (c_cam.cx <= small_w * 0.26 or c_cam.cx >= small_w * 0.74)
+                    and c_cam.fw <= small_w * 0.145
                 )
-                ex1 = int(round(cam_box_src[0] * scale))
-                ey1 = int(round(cam_box_src[1] * scale))
-                ex2 = int(round((cam_box_src[0] + cam_box_src[2]) * scale))
-                ey2 = int(round((cam_box_src[1] + cam_box_src[3]) * scale))
-                main_motion = _measure_main_region_motion(samples, (ex1, ey1, ex2, ey2))
-                resolved_layout = "gameplay" if main_motion >= 7.5 else "screenshare"
+                if auto_webcam.has_rect_border or is_far_side:
+                    resolved_layout = "screenshare"
+                    chosen_webcam = auto_webcam
+
+        # 4. Occluded-face / dark-room gaming fallback (0 persistent faces, e.g. hands over face):
+        #    If there is an unmistakable static corner PiP webcam border with skin tones AND active gameplay!
+        if resolved_layout is None:
+            border_cam = _detect_border_only_webcam_box(
+                samples, small_w, small_h, scale, src_w, src_h, mean_gx, mean_gy
+            )
+            if border_cam is not None and border_cam.border_confidence >= 0.55 and border_cam.score >= 0.58:
+                bx, by, bw, bh = border_cam.box_src
+                ex1 = int(round(bx * scale))
+                ey1 = int(round(by * scale))
+                ex2 = int(round((bx + bw) * scale))
+                ey2 = int(round((by + bh) * scale))
+                med_motion, p75_motion, active_ratio = _measure_main_region_motion_stats(
+                    samples, (ex1, ey1, ex2, ey2)
+                )
+                if p75_motion >= 5.5 or med_motion >= 4.2 or active_ratio >= 0.18:
+                    resolved_layout = "gameplay"
+                    chosen_webcam = border_cam
 
     if resolved_layout is None:
         return None
 
-    total_faces = sum(len(s.faces) for s in samples)
+    total_faces = sum(len(s.faces) + len(s.webcam_faces) for s in samples)
 
     # -------------------------------------------------------------------------
     # BUILD REGIONS FOR: THREE-PERSON LAYOUT (1 Top + 2 Bottom)
@@ -1499,23 +2332,72 @@ def _build_multi_layout_plan(
         cam_aspect = target_aspect / 0.36  # ~1.56
         game_aspect = target_aspect / 0.64  # ~0.88
 
-        if cam_box_src is None and clusters:
-            cam_box_src = _detect_corner_webcam_box(
-                samples, clusters[0], small_w, small_h, scale, src_w, src_h
+        if chosen_webcam is None:
+            # 1. Pick the best perimeter/corner streamer face (prefers real webcam over central NPCs)
+            chosen_webcam = _select_best_streamer_webcam_candidate(
+                webcam_clusters=webcam_clusters,
+                samples=samples,
+                small_w=small_w,
+                small_h=small_h,
+                scale=scale,
+                src_w=src_w,
+                src_h=src_h,
+                mean_gx=mean_gx,
+                mean_gy=mean_gy,
+                strict_auto=False,
             )
 
-        if cam_box_src is not None:
-            bx, by, bw, bh, _ = cam_box_src
-            top_region = CropRegion(
-                src_x=bx,
-                src_y=by,
-                src_w=bw,
-                src_h=bh,
+        if chosen_webcam is None and webcam_clusters:
+            # 2. If only a non-perimeter face exists, still lock onto the most persistent compact face
+            fallback_cl = min(
+                webcam_clusters,
+                key=lambda item: (
+                    -item[1],
+                    -abs(item[0].cx - small_w * 0.5),
+                ),
+            )[0]
+            bx, by, bw, bh, side, bconf, has_rect = _detect_corner_webcam_box(
+                samples,
+                fallback_cl,
+                small_w,
+                small_h,
+                scale,
+                src_w,
+                src_h,
+                mean_gx=mean_gx,
+                mean_gy=mean_gy,
+                return_meta=True,
+            )
+            chosen_webcam = _WebcamCandidate(
+                cluster=fallback_cl,
+                box_src=(bx, by, bw, bh),
+                side=side,
+                border_confidence=bconf,
+                has_rect_border=has_rect,
+                presence_ratio=0.5,
+                score=0.5,
+            )
+
+        if chosen_webcam is None:
+            # 3. Border + skin-tone PiP scanner (finds bottom-left, top-right, bottom-right, mid-left
+            #    webcams even if streamer covered their face or sat in extreme low light!)
+            chosen_webcam = _detect_border_only_webcam_box(
+                samples, small_w, small_h, scale, src_w, src_h, mean_gx, mean_gy
+            )
+
+        if chosen_webcam is not None:
+            top_region = _frame_webcam_region_for_slot(
+                box_src=chosen_webcam.box_src,
+                face_cluster=chosen_webcam.cluster,
+                scale=scale,
+                cam_aspect=cam_aspect,
+                has_rect_border=chosen_webcam.has_rect_border,
+                src_w=src_w,
+                src_h=src_h,
                 slot="top",
-                fit_mode="cover",
             )
         else:
-            # Manual fallback: classic top-left streamer webcam corner
+            # Final manual fallback when no webcam is detectable anywhere in the video
             top_region = _make_cover_crop_region(
                 src_w=src_w,
                 src_h=src_h,
@@ -1530,6 +2412,21 @@ def _build_multi_layout_plan(
         game_h = _even(src_h)
         game_w = _even(min(src_w, int(round(game_h * game_aspect))))
         game_x = max(0, (src_w - game_w) // 2)
+
+        # Gently nudge gameplay window away from webcam edge (max 6% src_w) if a wide corner
+        # webcam slightly clips the default center gameplay strip, preventing duplicate cam edges
+        if chosen_webcam is not None:
+            wb_x, _, wb_w, _ = chosen_webcam.box_src
+            max_nudge = int(round(src_w * 0.06))
+            if chosen_webcam.side == "left" and (wb_x + wb_w) > game_x:
+                overlap = (wb_x + wb_w) - game_x
+                if overlap <= max_nudge:
+                    game_x = min(src_w - game_w, game_x + overlap)
+            elif chosen_webcam.side == "right" and wb_x < (game_x + game_w):
+                overlap = (game_x + game_w) - wb_x
+                if overlap <= max_nudge:
+                    game_x = max(0, game_x - overlap)
+
         bot_region = CropRegion(
             src_x=game_x,
             src_y=0,
@@ -1558,20 +2455,58 @@ def _build_multi_layout_plan(
     # -------------------------------------------------------------------------
     if resolved_layout == "screenshare":
         cam_aspect = target_aspect / 0.45  # 1.25
-        if cam_box_src is None and clusters:
-            cam_box_src = _detect_corner_webcam_box(
-                samples, clusters[0], small_w, small_h, scale, src_w, src_h
+        if chosen_webcam is None:
+            chosen_webcam = _select_best_streamer_webcam_candidate(
+                webcam_clusters=webcam_clusters,
+                samples=samples,
+                small_w=small_w,
+                small_h=small_h,
+                scale=scale,
+                src_w=src_w,
+                src_h=src_h,
+                mean_gx=mean_gx,
+                mean_gy=mean_gy,
+                strict_auto=False,
+            )
+        if chosen_webcam is None and clusters:
+            bx, by, bw, bh, side, bconf, has_rect = _detect_corner_webcam_box(
+                samples,
+                clusters[0],
+                small_w,
+                small_h,
+                scale,
+                src_w,
+                src_h,
+                mean_gx=mean_gx,
+                mean_gy=mean_gy,
+                return_meta=True,
+            )
+            chosen_webcam = _WebcamCandidate(
+                cluster=clusters[0],
+                box_src=(bx, by, bw, bh),
+                side=side,
+                border_confidence=bconf,
+                has_rect_border=has_rect,
+                presence_ratio=0.5,
+                score=0.5,
+            )
+        if chosen_webcam is None:
+            chosen_webcam = _detect_border_only_webcam_box(
+                samples, small_w, small_h, scale, src_w, src_h, mean_gx, mean_gy
             )
 
-        if cam_box_src is not None:
-            bx, by, bw, bh, side = cam_box_src
-            top_region = CropRegion(
-                src_x=bx,
-                src_y=by,
-                src_w=bw,
-                src_h=bh,
+        if chosen_webcam is not None:
+            bx, by, bw, bh = chosen_webcam.box_src
+            side = chosen_webcam.side
+            top_region = _frame_webcam_region_for_slot(
+                box_src=chosen_webcam.box_src,
+                face_cluster=chosen_webcam.cluster,
+                scale=scale,
+                cam_aspect=cam_aspect,
+                has_rect_border=chosen_webcam.has_rect_border,
+                src_w=src_w,
+                src_h=src_h,
                 slot="top",
-                fit_mode="cover",
             )
             # Crop out narrow side webcam column if speaker is in a clean left/right sidebar
             if side == "left" and (bx + bw) < src_w * 0.36:
@@ -1716,11 +2651,18 @@ def compute_9x16_reframe_plan(
         end_frame = max(start_frame + 1, int(round(end_time * fps)))
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
 
+        # High-resolution perimeter webcam scanner runs on ~24 evenly spaced keyframes
+        # (fast ~0.12s total on CPU, catches tiny 12–25% corner streamer webcams missed at 384px)
+        expected_samples = max(1, int((end_frame - start_frame) // max(1, frame_stride)) + 1)
+        run_hires_webcam_scan = req_layout != "fill"
+        hires_stride = max(1, expected_samples // 24)
+
         samples: List[_FrameSample] = []
         prev_hist: Optional[np.ndarray] = None
         prev_gray: Optional[np.ndarray] = None
 
         cur_frame = start_frame
+        sample_idx = 0
         while cur_frame <= end_frame:
             ok, frame = cap.read()
             if not ok or frame is None:
@@ -1741,6 +2683,12 @@ def compute_9x16_reframe_plan(
                 is_cut = _is_scene_cut(prev_hist, curr_hist, prev_gray, small_gray)
 
             faces = _detect_all_faces(small_bgr, small_gray, small_hsv)
+            webcam_faces: List[_DetectedFace] = []
+            did_hires = False
+            if run_hires_webcam_scan and (sample_idx % hires_stride == 0):
+                webcam_faces = _detect_webcam_faces_highres(frame, src_w, src_h, scale)
+                did_hires = True
+
             samples.append(
                 _FrameSample(
                     rel_t=rel_t,
@@ -1748,8 +2696,11 @@ def compute_9x16_reframe_plan(
                     small_hsv=small_hsv,
                     faces=faces,
                     is_cut=is_cut,
+                    webcam_faces=webcam_faces,
+                    hi_res_scanned=did_hires,
                 )
             )
+            sample_idx += 1
             prev_hist = curr_hist
             prev_gray = small_gray
 

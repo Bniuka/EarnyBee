@@ -196,6 +196,224 @@ class TestAiReframeLayouts(unittest.TestCase):
         self.assertEqual(ss_plan.layout, "screenshare")
         self.assertEqual(ss_plan.regions[1].fit_mode, "contain")
 
+    def test_auto_detects_small_hires_webcam_in_bottom_right_when_384px_misses(self) -> None:
+        """
+        Regression test: when the 384x216 full-frame pass misses a tiny ~16% corner webcam
+        (`faces=[]`), high-res perimeter scanning (`webcam_faces`) on sparse keyframes must
+        still auto-detect Gameplay and crop the bottom-right streamer onto the top slot.
+        """
+        h, w = 216, 384
+        samples: list[_FrameSample] = []
+        for i in range(20):
+            rng = np.random.default_rng(300 + i)
+            gray = rng.integers(30, 230, size=(h, w), dtype=np.uint8)
+            # Draw a static bottom-right webcam overlay box (x=312..378, y=156..210)
+            gray[156:210, 312:378] = 65
+            cv2.rectangle(gray, (312, 156), (378, 210), 235, 2)
+            bgr = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+            hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            # High-res pass runs every 2nd sample; detects compact face in bottom-right
+            hi_scanned = (i % 2 == 0)
+            wf = (
+                [
+                    _DetectedFace(
+                        cx=345.0,
+                        cy=182.0,
+                        fw=18.0,
+                        fh=22.0,
+                        score=0.72,
+                        mouth_patch=None,
+                        torso_hist=None,
+                        torso_box=(0, 0, 10, 10),
+                    )
+                ]
+                if hi_scanned
+                else []
+            )
+            samples.append(
+                _FrameSample(
+                    rel_t=i * 0.25,
+                    small_gray=gray,
+                    small_hsv=hsv,
+                    faces=[],  # 384px pass missed small face completely!
+                    is_cut=False,
+                    webcam_faces=wf,
+                    hi_res_scanned=hi_scanned,
+                )
+            )
+
+        plan = _build_multi_layout_plan(
+            requested_layout="auto",
+            samples=samples,
+            src_w=1280,
+            src_h=720,
+            small_w=384,
+            small_h=216,
+            scale=384.0 / 1280.0,
+            crop_w=404,
+            crop_h=720,
+            crop_y=0,
+            center_crop_x=438,
+        )
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        self.assertEqual(plan.layout, "gameplay")
+        self.assertEqual(len(plan.regions), 2)
+        top_reg, bot_reg = plan.regions[0], plan.regions[1]
+        # Top slot MUST capture the bottom-right streamer (x > 900, y > 450), NOT top-left!
+        self.assertGreater(top_reg.src_x, 900)
+        self.assertGreater(top_reg.src_y, 450)
+        # Bottom slot MUST capture the center gameplay
+        self.assertGreater(bot_reg.src_x, 200)
+        self.assertLess(bot_reg.src_x, 500)
+        self.assertEqual(bot_reg.fit_mode, "cover")
+
+    def test_auto_detects_gameplay_with_ingame_npc_face_and_mid_left_cam(self) -> None:
+        """
+        Regression test: a gaming stream with an inset mid-left webcam (e.g. below minimap)
+        AND an in-game character face in the center must resolve to Gameplay (not Split/Fill)
+        and attach the mid-left streamer (not the center NPC!) to the top slot.
+        """
+        h, w = 216, 384
+        samples: list[_FrameSample] = []
+        for i in range(16):
+            rng = np.random.default_rng(500 + i)
+            # Moderate tactical shooter motion (~5-7 luminance delta, below old 7.5 cutoff!)
+            base = np.full((h, w), 90 + (i % 2) * 6, dtype=np.uint8)
+            noise = rng.integers(0, 12, size=(h, w), dtype=np.uint8)
+            gray = np.clip(base.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+            # Static inset mid-left webcam box (x=4..82, y=76..132)
+            gray[76:132, 4:82] = 70
+            cv2.rectangle(gray, (4, 76), (82, 132), 230, 2)
+            bgr = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+            hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            faces = [
+                _DetectedFace(
+                    cx=44.0,
+                    cy=102.0,
+                    fw=22.0,
+                    fh=26.0,
+                    score=0.90,
+                    mouth_patch=None,
+                    torso_hist=None,
+                    torso_box=(0, 0, 10, 10),
+                ),
+                # Wandering in-game NPC face near center of gameplay
+                _DetectedFace(
+                    cx=185.0 + (i % 5) * 14.0,
+                    cy=110.0,
+                    fw=34.0,
+                    fh=40.0,
+                    score=0.82,
+                    mouth_patch=None,
+                    torso_hist=None,
+                    torso_box=(0, 0, 10, 10),
+                ),
+            ]
+            samples.append(
+                _FrameSample(
+                    rel_t=i * 0.25,
+                    small_gray=gray,
+                    small_hsv=hsv,
+                    faces=faces,
+                    is_cut=False,
+                )
+            )
+
+        plan = _build_multi_layout_plan(
+            requested_layout="auto",
+            samples=samples,
+            src_w=1280,
+            src_h=720,
+            small_w=384,
+            small_h=216,
+            scale=384.0 / 1280.0,
+            crop_w=404,
+            crop_h=720,
+            crop_y=0,
+            center_crop_x=438,
+        )
+        self.assertIsNotNone(plan)
+        assert plan is not None
+        self.assertEqual(plan.layout, "gameplay")
+        top_reg = plan.regions[0]
+        # Top slot locks onto the mid-left streamer (x < 100, y around 220..440), NOT center NPC!
+        self.assertLess(top_reg.src_x, 100)
+        self.assertGreater(top_reg.src_y, 180)
+        self.assertLess(top_reg.src_y, 340)
+
+    def test_occluded_face_border_fallback_locates_bottom_right_webcam(self) -> None:
+        """
+        Regression test: if the streamer covers their face (0 YuNet detections), the border +
+        skin-tone webcam scanner must still find a bottom-right webcam instead of blindly
+        cropping the top-left corner.
+        """
+        h, w = 216, 384
+        samples: list[_FrameSample] = []
+        for i in range(12):
+            rng = np.random.default_rng(700 + i)
+            bgr = rng.integers(15, 220, size=(h, w, 3), dtype=np.uint8)
+            # Static bottom-right OBS webcam box with dark room + warm skin-tone streamer silhouette
+            bgr[140:212, 290:382] = (55, 35, 45)
+            cv2.ellipse(bgr, (336, 174), (18, 22), 0, 0, 360, (145, 178, 225), -1)  # Warm skin BGR
+            cv2.rectangle(bgr, (290, 140), (382, 212), (240, 200, 255), 2)
+            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            samples.append(
+                _FrameSample(
+                    rel_t=i * 0.25,
+                    small_gray=gray,
+                    small_hsv=hsv,
+                    faces=[],
+                    is_cut=False,
+                )
+            )
+
+        for mode in ("gameplay", "auto"):
+            plan = _build_multi_layout_plan(
+                requested_layout=mode,
+                samples=samples,
+                src_w=1280,
+                src_h=720,
+                small_w=384,
+                small_h=216,
+                scale=384.0 / 1280.0,
+                crop_w=404,
+                crop_h=720,
+                crop_y=0,
+                center_crop_x=438,
+            )
+            self.assertIsNotNone(plan, f"Expected gameplay plan for mode={mode}")
+            assert plan is not None
+            self.assertEqual(plan.layout, "gameplay")
+            self.assertGreater(plan.regions[0].src_x, 850, f"Should locate bottom-right cam for {mode}")
+            self.assertGreater(plan.regions[0].src_y, 400, f"Should locate bottom-right cam for {mode}")
+
+    def test_solo_offcenter_interview_stays_fill(self) -> None:
+        """Guard against false positives: a solo studio speaker near rule-of-thirds stays Fill."""
+        samples = [
+            _make_sample(
+                i * 0.25,
+                [(118, 95, 52, 66)],  # Large speaker slightly left of center, no corner cam
+                main_motion=False,
+            )
+            for i in range(10)
+        ]
+        plan = _build_multi_layout_plan(
+            requested_layout="auto",
+            samples=samples,
+            src_w=1280,
+            src_h=720,
+            small_w=384,
+            small_h=216,
+            scale=384.0 / 1280.0,
+            crop_w=404,
+            crop_h=720,
+            crop_y=0,
+            center_crop_x=438,
+        )
+        self.assertIsNone(plan)
+
     def test_ffmpeg_renders_all_five_layouts_to_exact_9x16(self) -> None:
         settings = Settings()
         ffmpeg = resolve_ffmpeg_binary(settings)
