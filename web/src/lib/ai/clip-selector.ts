@@ -126,6 +126,16 @@ export class GeminiQuotaExceededError extends Error {
   }
 }
 
+export class GeminiOverloadedError extends Error {
+  readonly retryAfterSeconds: number | null;
+
+  constructor(message: string, retryAfterSeconds: number | null = 10) {
+    super(message);
+    this.name = "GeminiOverloadedError";
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
 const selectedClipSchema = z.object({
   start_time: z.number().min(0),
   end_time: z.number().positive(),
@@ -958,8 +968,40 @@ export function parseGeminiRetryDelaySeconds(err: unknown): number | null {
   return null;
 }
 
+export function isGeminiOverloadedError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  if (err instanceof GeminiOverloadedError) return true;
+  const status = (err as { status?: number }).status;
+  if (status === 503) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes("503") ||
+    msg.includes("unavailable") ||
+    msg.includes("high demand") ||
+    msg.includes("overloaded") ||
+    msg.includes("temporarily unavailable")
+  );
+}
+
+function isGeminiModelAccessError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const status = (err as { status?: number }).status;
+  if (status === 403 || status === 404) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes("404") ||
+    msg.includes("not found") ||
+    msg.includes("is not supported for generatecontent") ||
+    msg.includes("permission_denied") ||
+    msg.includes("403")
+  );
+}
+
 export function formatGeminiErrorMessage(err: unknown): string {
   if (err instanceof GeminiQuotaExceededError) {
+    return err.message;
+  }
+  if (err instanceof GeminiOverloadedError) {
     return err.message;
   }
   if (isGeminiRateLimitError(err)) {
@@ -967,6 +1009,9 @@ export function formatGeminiErrorMessage(err: unknown): string {
     return retrySec
       ? `AI clip analysis hit the Gemini API rate limit (please retry in ~${retrySec}s). No credits were charged.`
       : "AI clip analysis temporarily hit the Gemini API rate limit. Please wait a few seconds and try again — no credits were charged.";
+  }
+  if (isGeminiOverloadedError(err)) {
+    return "Google Gemini AI is temporarily experiencing high demand. Please wait a few seconds and try again — no credits were charged.";
   }
 
   const raw = err instanceof Error ? err.message : String(err ?? "AI clip analysis failed.");
@@ -987,24 +1032,21 @@ export function formatGeminiErrorMessage(err: unknown): string {
 
 function isRetryableGeminiError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
-  if (isGeminiRateLimitError(err)) return true;
+  if (isGeminiRateLimitError(err) || isGeminiOverloadedError(err) || isGeminiModelAccessError(err)) {
+    return true;
+  }
   const name = (err as { name?: string }).name ?? "";
   if (name === "AbortError" || name === "TimeoutError") {
     return true;
   }
   const status = (err as { status?: number }).status;
-  if (status === 404 || status === 500 || status === 503 || status === 504) {
+  if (status === 500 || status === 504) {
     return true;
   }
   const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
   return (
-    msg.includes("503") ||
     msg.includes("504") ||
     msg.includes("500") ||
-    msg.includes("404") ||
-    msg.includes("not found") ||
-    msg.includes("unavailable") ||
-    msg.includes("high demand") ||
     msg.includes("deadline") ||
     msg.includes("aborted") ||
     msg.includes("timeout")
@@ -1019,7 +1061,7 @@ function estimatePromptTokens(systemInstruction: string, prompt: string): number
   return Math.ceil((systemInstruction.length + prompt.length) / 3.5);
 }
 
-// Per-model rolling 60-second token & 429 cooldown tracker to stay safely under 250k TPM
+// Per-model rolling 60-second token & 429/503 cooldown tracker to stay safely under 250k TPM
 const modelCooldownUntil = new Map<string, number>();
 const modelTokenWindow = new Map<string, Array<{ ts: number; tokens: number }>>();
 
@@ -1051,38 +1093,46 @@ async function callGeminiStructured(
         model,
         fallbackModel,
         DEFAULT_GEMINI_MODEL,
-        "gemini-3.1-flash-lite",
         DEFAULT_FALLBACK_GEMINI_MODEL,
+        "gemini-3.8-flash",
+        "gemini-3.1-flash-lite",
+        "gemini-2.5-flash-lite",
       ].filter(Boolean)
     )
   );
 
   const estimatedTokens = estimatePromptTokens(systemInstruction, prompt);
+  const unavailableModels = new Set<string>();
 
-  // Order models so any model with fresh quota and no active 429 cooldown goes first
+  // Order models so any model with fresh quota and no active 429/503 cooldown goes first
   const pickOrderedModels = (): string[] => {
     const now = Date.now();
-    return [...baseModels].sort((a, b) => {
-      const aCooling = (modelCooldownUntil.get(a) ?? 0) > now ? 1 : 0;
-      const bCooling = (modelCooldownUntil.get(b) ?? 0) > now ? 1 : 0;
-      if (aCooling !== bCooling) return aCooling - bCooling;
+    return baseModels
+      .filter((m) => !unavailableModels.has(m))
+      .sort((a, b) => {
+        const aCooling = (modelCooldownUntil.get(a) ?? 0) > now ? 1 : 0;
+        const bCooling = (modelCooldownUntil.get(b) ?? 0) > now ? 1 : 0;
+        if (aCooling !== bCooling) return aCooling - bCooling;
 
-      const aNearCap =
-        getRecentModelTokens(a, now) + estimatedTokens > SAFE_MODEL_TPM_BUDGET ? 1 : 0;
-      const bNearCap =
-        getRecentModelTokens(b, now) + estimatedTokens > SAFE_MODEL_TPM_BUDGET ? 1 : 0;
-      if (aNearCap !== bNearCap) return aNearCap - bNearCap;
+        const aNearCap =
+          getRecentModelTokens(a, now) + estimatedTokens > SAFE_MODEL_TPM_BUDGET ? 1 : 0;
+        const bNearCap =
+          getRecentModelTokens(b, now) + estimatedTokens > SAFE_MODEL_TPM_BUDGET ? 1 : 0;
+        if (aNearCap !== bNearCap) return aNearCap - bNearCap;
 
-      return baseModels.indexOf(a) - baseModels.indexOf(b);
-    });
+        return baseModels.indexOf(a) - baseModels.indexOf(b);
+      });
   };
 
   let lastError: unknown;
+  let lastTransientError: unknown;
   let sawRateLimit = false;
+  let sawOverload = false;
   let minRetryDelaySec: number | null = null;
 
-  for (let round = 0; round < 2; round++) {
+  for (let round = 0; round < 3; round++) {
     const orderedModels = pickOrderedModels();
+    if (orderedModels.length === 0) break;
 
     for (const activeModel of orderedModels) {
       const maxAttempts = 2;
@@ -1096,7 +1146,6 @@ async function callGeminiStructured(
               systemInstruction,
               responseMimeType: "application/json",
               responseJsonSchema: GEMINI_CLIPS_JSON_SCHEMA,
-              temperature: 0.3,
               httpOptions: { timeout: GEMINI_REQUEST_TIMEOUT_MS },
             },
           });
@@ -1106,6 +1155,7 @@ async function callGeminiStructured(
           lastError = err;
           if (isGeminiRateLimitError(err)) {
             sawRateLimit = true;
+            lastTransientError = err;
             const retrySec = parseGeminiRetryDelaySeconds(err);
             const cooldownSec = retrySec ?? 20;
             modelCooldownUntil.set(activeModel, Date.now() + cooldownSec * 1000);
@@ -1118,19 +1168,33 @@ async function callGeminiStructured(
             // Immediately rotate to next model (separate per-model TPM bucket) instead of hammering same model
             break;
           }
+          if (isGeminiOverloadedError(err)) {
+            sawOverload = true;
+            lastTransientError = err;
+            // Cool down the overloaded model for 30s and rotate immediately to the next healthy model
+            modelCooldownUntil.set(activeModel, Date.now() + 30_000);
+            break;
+          }
+          if (isGeminiModelAccessError(err)) {
+            // Skip unavailable / restricted fallback model for this call without masking real 429/503 errors
+            unavailableModels.add(activeModel);
+            break;
+          }
           if (!isRetryableGeminiError(err)) {
             throw new Error(formatGeminiErrorMessage(err));
-          }
-          // For 404 model-not-found, skip straight to next fallback model
-          const errStr = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-          if (errStr.includes("404") || errStr.includes("not found")) {
-            break;
           }
           if (attempt < maxAttempts - 1) {
             await sleep(1200);
           }
         }
       }
+    }
+
+    // If every available model hit 503 overload, wait briefly with exponential backoff and retry
+    if (sawOverload && round < 2) {
+      const backoffMs = round === 0 ? 3_500 : 7_000;
+      await sleep(backoffMs);
+      continue;
     }
 
     // If every model hit 429 with a short retryDelay, wait once and retry a single recovery round
@@ -1147,13 +1211,23 @@ async function callGeminiStructured(
     break;
   }
 
-  if (sawRateLimit || isGeminiRateLimitError(lastError)) {
+  const primaryError = lastTransientError ?? lastError;
+  if (isGeminiRateLimitError(primaryError)) {
     throw new GeminiQuotaExceededError(
-      formatGeminiErrorMessage(lastError),
-      minRetryDelaySec ?? parseGeminiRetryDelaySeconds(lastError)
+      formatGeminiErrorMessage(primaryError),
+      minRetryDelaySec ?? parseGeminiRetryDelaySeconds(primaryError)
     );
   }
-  throw new Error(formatGeminiErrorMessage(lastError));
+  if (sawOverload || isGeminiOverloadedError(primaryError)) {
+    throw new GeminiOverloadedError(formatGeminiErrorMessage(primaryError), 10);
+  }
+  if (sawRateLimit) {
+    throw new GeminiQuotaExceededError(
+      formatGeminiErrorMessage(primaryError),
+      minRetryDelaySec ?? parseGeminiRetryDelaySeconds(primaryError)
+    );
+  }
+  throw new Error(formatGeminiErrorMessage(primaryError));
 }
 
 /**

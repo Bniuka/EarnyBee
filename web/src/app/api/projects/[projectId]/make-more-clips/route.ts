@@ -5,6 +5,7 @@ import {
   checkJobCreationRateLimit,
 } from "@/lib/abuse/protection";
 import {
+  GeminiOverloadedError,
   GeminiQuotaExceededError,
   formatGeminiErrorMessage,
 } from "@/lib/ai/clip-selector";
@@ -291,13 +292,22 @@ export async function POST(
     );
   } catch (err) {
     const isRateLimit = err instanceof GeminiQuotaExceededError;
+    const isOverloaded = err instanceof GeminiOverloadedError;
     return NextResponse.json(
       {
-        error: isRateLimit ? "AI_RATE_LIMITED" : "CLIP_SELECTION_FAILED",
+        error: isRateLimit
+          ? "AI_RATE_LIMITED"
+          : isOverloaded
+            ? "AI_OVERLOADED"
+            : "CLIP_SELECTION_FAILED",
         message: formatGeminiErrorMessage(err),
-        retryAfterSeconds: isRateLimit ? err.retryAfterSeconds : undefined,
+        retryAfterSeconds: isRateLimit
+          ? err.retryAfterSeconds
+          : isOverloaded
+            ? err.retryAfterSeconds
+            : undefined,
       },
-      { status: isRateLimit ? 429 : 500 }
+      { status: isRateLimit ? 429 : isOverloaded ? 503 : 500 }
     );
   }
 }

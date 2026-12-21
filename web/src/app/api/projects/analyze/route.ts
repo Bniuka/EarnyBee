@@ -7,6 +7,7 @@ import {
 } from "@/lib/abuse/protection";
 import { qualifyCreditReferralOnProjectCreated } from "@/lib/affiliate/service";
 import {
+  GeminiOverloadedError,
   GeminiQuotaExceededError,
   formatGeminiErrorMessage,
 } from "@/lib/ai/clip-selector";
@@ -733,8 +734,10 @@ export async function POST(request: Request) {
 
     throw new Error("Transcript state could not be resolved.");
   } catch (err) {
+    const isRateLimit = err instanceof GeminiQuotaExceededError;
+    const isOverloaded = err instanceof GeminiOverloadedError;
     const message =
-      err instanceof GeminiQuotaExceededError
+      isRateLimit || isOverloaded
         ? err.message
         : err instanceof ApifyBudgetExceededError ||
             err instanceof YouTubeAccessError ||
@@ -745,22 +748,25 @@ export async function POST(request: Request) {
     await refundAnalysisOnFailure(message);
 
     const status =
-      err instanceof GeminiQuotaExceededError ||
-      err instanceof ApifyBudgetExceededError
+      isRateLimit || err instanceof ApifyBudgetExceededError
         ? 429
-        : err instanceof YouTubeAccessError
-          ? 400
-          : 500;
+        : isOverloaded
+          ? 503
+          : err instanceof YouTubeAccessError
+            ? 400
+            : 500;
 
     return NextResponse.json(
       {
-        error:
-          err instanceof GeminiQuotaExceededError
-            ? "AI_RATE_LIMITED"
+        error: isRateLimit
+          ? "AI_RATE_LIMITED"
+          : isOverloaded
+            ? "AI_OVERLOADED"
             : "ANALYSIS_FAILED",
         message,
-        retryAfterSeconds:
-          err instanceof GeminiQuotaExceededError
+        retryAfterSeconds: isRateLimit
+          ? err.retryAfterSeconds
+          : isOverloaded
             ? err.retryAfterSeconds
             : undefined,
         analysisFeeRefunded: Boolean(analysisReservationId),

@@ -610,10 +610,17 @@ export async function generateSocialCopyForClip(
   if (apiKey) {
     try {
       const ai = new GoogleGenAI({ apiKey });
-      const primaryModel =
-        process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
-      const fallbackModel =
-        process.env.GEMINI_FALLBACK_MODEL?.trim() || "gemini-2.5-flash-lite";
+      const modelsToTry = Array.from(
+        new Set(
+          [
+            process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite",
+            process.env.GEMINI_FALLBACK_MODEL?.trim() || "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-2.5-flash-lite",
+          ].filter(Boolean)
+        )
+      );
 
       const apifyContext =
         apifyLookup.hashtags.length > 0
@@ -692,15 +699,21 @@ Return strict JSON matching this exact shape:
           contents: prompt,
           config: {
             responseMimeType: "application/json",
-            temperature: 0.45,
           },
         });
 
       let response;
-      try {
-        response = await runGemini(primaryModel);
-      } catch {
-        response = await runGemini(fallbackModel);
+      let lastSocialErr: unknown;
+      for (const candidateModel of modelsToTry) {
+        try {
+          response = await runGemini(candidateModel);
+          break;
+        } catch (err) {
+          lastSocialErr = err;
+        }
+      }
+      if (!response) {
+        throw lastSocialErr ?? new Error("Gemini social copy generation failed.");
       }
 
       const rawText = (response.text ?? "").trim();

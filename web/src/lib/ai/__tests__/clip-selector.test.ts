@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  GeminiOverloadedError,
   formatCandidateContextForPrompt,
   formatGeminiErrorMessage,
   formatTranscriptForPrompt,
+  isGeminiOverloadedError,
   isGeminiRateLimitError,
   parseGeminiRetryDelaySeconds,
   splitTranscriptIntoChunks,
@@ -132,5 +134,28 @@ describe("Gemini clip-selector — 429 rate-limit parsing & friendly errors", ()
     assert.ok(formatted.includes("rate limit"), "Explains rate limit clearly");
     assert.ok(formatted.includes("~15s"), "Includes parsed retry delay");
     assert.ok(formatted.includes("No credits were charged"), "Reassures user about credits");
+  });
+
+  it("detects Gemini 503 high-demand UNAVAILABLE errors and formats a friendly message", () => {
+    const sample503Payload = JSON.stringify({
+      error: {
+        code: 503,
+        message:
+          "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.",
+        status: "UNAVAILABLE",
+      },
+    });
+    const err = new Error(sample503Payload);
+    assert.equal(isGeminiOverloadedError(err), true);
+    assert.equal(isGeminiRateLimitError(err), false);
+
+    const formatted = formatGeminiErrorMessage(err);
+    assert.ok(!formatted.includes('{"error"'), "Must not expose raw JSON blob");
+    assert.ok(formatted.includes("high demand"), "Explains high demand clearly");
+    assert.ok(formatted.includes("no credits were charged"), "Reassures user about credits");
+
+    const overloadErr = new GeminiOverloadedError(formatted, 10);
+    assert.equal(isGeminiOverloadedError(overloadErr), true);
+    assert.equal(formatGeminiErrorMessage(overloadErr), formatted);
   });
 });

@@ -7,6 +7,7 @@ import logging
 import math
 import random
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -376,6 +377,8 @@ Rules:
         settings.gemini_model,
         settings.gemini_fallback_model,
         "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
         "gemini-3.1-flash-lite",
         "gemini-flash-lite-latest",
     ):
@@ -386,35 +389,42 @@ Rules:
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.92,
             "responseMimeType": "application/json",
         },
     }
 
-    for model_name in models_to_try:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model_name}:generateContent?key={api_key}"
-        )
-        try:
-            with httpx.Client(timeout=18.0) as client:
-                res = client.post(url, json=payload)
-            if res.status_code != 200:
-                continue
-            body = res.json()
-            text = (
-                body.get("candidates", [{}])[0]
-                .get("content", {})
-                .get("parts", [{}])[0]
-                .get("text", "")
+    for round_idx in range(2):
+        saw_transient = False
+        for model_name in models_to_try:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent?key={api_key}"
             )
-            parsed = _parse_json_from_text(text)
-            if parsed and isinstance(parsed.get("quotes"), list):
-                out = [str(q).strip() for q in parsed["quotes"] if str(q).strip()]
-                if out:
-                    return out
-        except Exception as exc:
-            logger.warning("Gemini fresh quote generator (%s) failed: %s", model_name, exc)
+            try:
+                with httpx.Client(timeout=18.0) as client:
+                    res = client.post(url, json=payload)
+                if res.status_code in (429, 503):
+                    saw_transient = True
+                    continue
+                if res.status_code != 200:
+                    continue
+                body = res.json()
+                text = (
+                    body.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                )
+                parsed = _parse_json_from_text(text)
+                if parsed and isinstance(parsed.get("quotes"), list):
+                    out = [str(q).strip() for q in parsed["quotes"] if str(q).strip()]
+                    if out:
+                        return out
+            except Exception as exc:
+                logger.warning("Gemini fresh quote generator (%s) failed: %s", model_name, exc)
+        if not saw_transient or round_idx == 1:
+            break
+        time.sleep(3.0)
 
     return []
 
@@ -1370,6 +1380,8 @@ Return STRICT JSON ONLY:
         settings.gemini_model,
         settings.gemini_fallback_model,
         "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.8-flash",
         "gemini-3.1-flash-lite",
         "gemini-flash-lite-latest",
         "gemini-flash-latest",
@@ -1381,48 +1393,54 @@ Return STRICT JSON ONLY:
     payload = {
         "contents": [{"parts": parts}],
         "generationConfig": {
-            "temperature": 0.68,
             "responseMimeType": "application/json",
         },
     }
 
-    for model_name in models_to_try:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model_name}:generateContent?key={api_key}"
-        )
-        try:
-            with httpx.Client(timeout=45.0) as client:
-                res = client.post(url, json=payload)
-            if res.status_code != 200:
-                logger.warning(
-                    "Gemini Vision planner (%s) returned HTTP %d: %s",
-                    model_name,
-                    res.status_code,
-                    res.text[:260],
-                )
-                continue
-            body = res.json()
-            text = (
-                body.get("candidates", [{}])[0]
-                .get("content", {})
-                .get("parts", [{}])[0]
-                .get("text", "")
+    for round_idx in range(2):
+        saw_transient = False
+        for model_name in models_to_try:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent?key={api_key}"
             )
-            parsed = _parse_json_from_text(text)
-            if parsed and (
-                (isinstance(parsed.get("montages"), list) and parsed["montages"])
-                or (isinstance(parsed.get("matching_shots"), list) and parsed["matching_shots"])
-            ):
-                logger.info(
-                    "Gemini Vision (%s) succeeded: %d theme-matched shots, %d planned montage(s).",
-                    model_name,
-                    len(parsed.get("matching_shots") or []),
-                    len(parsed.get("montages") or []),
+            try:
+                with httpx.Client(timeout=45.0) as client:
+                    res = client.post(url, json=payload)
+                if res.status_code != 200:
+                    if res.status_code in (429, 503):
+                        saw_transient = True
+                    logger.warning(
+                        "Gemini Vision planner (%s) returned HTTP %d: %s",
+                        model_name,
+                        res.status_code,
+                        res.text[:260],
+                    )
+                    continue
+                body = res.json()
+                text = (
+                    body.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
                 )
-                return parsed
-        except Exception as exc:
-            logger.warning("Gemini Vision planner (%s) failed: %s", model_name, exc)
+                parsed = _parse_json_from_text(text)
+                if parsed and (
+                    (isinstance(parsed.get("montages"), list) and parsed["montages"])
+                    or (isinstance(parsed.get("matching_shots"), list) and parsed["matching_shots"])
+                ):
+                    logger.info(
+                        "Gemini Vision (%s) succeeded: %d theme-matched shots, %d planned montage(s).",
+                        model_name,
+                        len(parsed.get("matching_shots") or []),
+                        len(parsed.get("montages") or []),
+                    )
+                    return parsed
+            except Exception as exc:
+                logger.warning("Gemini Vision planner (%s) failed: %s", model_name, exc)
+        if not saw_transient or round_idx == 1:
+            break
+        time.sleep(3.5)
 
     return None
 

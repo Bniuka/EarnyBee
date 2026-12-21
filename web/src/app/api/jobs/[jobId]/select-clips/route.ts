@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  GeminiOverloadedError,
   GeminiQuotaExceededError,
   formatGeminiErrorMessage,
 } from "@/lib/ai/clip-selector";
@@ -51,17 +52,28 @@ export async function POST(
     return NextResponse.json(result, { status: 200 });
   } catch (err) {
     const isRateLimit = err instanceof GeminiQuotaExceededError;
+    const isOverloaded = err instanceof GeminiOverloadedError;
     const message = formatGeminiErrorMessage(err);
     const status = isRateLimit
       ? 429
-      : message.includes("not found")
-        ? 404
-        : 500;
+      : isOverloaded
+        ? 503
+        : message.includes("not found")
+          ? 404
+          : 500;
     return NextResponse.json(
       {
-        error: isRateLimit ? "AI_RATE_LIMITED" : "CLIP_SELECTION_FAILED",
+        error: isRateLimit
+          ? "AI_RATE_LIMITED"
+          : isOverloaded
+            ? "AI_OVERLOADED"
+            : "CLIP_SELECTION_FAILED",
         message,
-        retryAfterSeconds: isRateLimit ? err.retryAfterSeconds : undefined,
+        retryAfterSeconds: isRateLimit
+          ? err.retryAfterSeconds
+          : isOverloaded
+            ? err.retryAfterSeconds
+            : undefined,
       },
       { status }
     );
