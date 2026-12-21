@@ -99,22 +99,38 @@ def _ensure_ytdlp_ffmpeg_location(settings: Settings) -> str:
     return shim_str
 
 
-def _build_format_selector(max_height: int, video_only: bool = False) -> str:
+def _build_format_selector(
+    max_height: int,
+    video_only: bool = False,
+    audio_only: bool = False,
+) -> str:
+    if audio_only:
+        return (
+            "bestaudio[ext=m4a]/"
+            "bestaudio[format_id*=Audio_Only]/"
+            "bestaudio/"
+            "best[height<=360][ext=mp4]/best[height<=360]/best"
+        )
     h = max(360, int(max_height))
     if video_only:
         # Strictly prefer direct HTTPS H.264 MP4 (never slow fragmented m3u8_native or slow-decode AV1)
+        # and avoid Twitch vertical portrait-* clip variants when landscape is available.
         return (
             f"bestvideo[height<={h}][ext=mp4][protocol=https][vcodec^=avc1]/"
             f"bestvideo[height<={h}][ext=mp4][protocol=https]/"
             f"bestvideo[height<={h}][protocol=https]/"
+            f"best[height<={h}][ext=mp4][protocol=https][format_id!*=portrait]/"
             f"best[height<={h}][ext=mp4][protocol=https]/"
-            f"bestvideo[height<={h}][ext=mp4]/best[height<={h}]/best"
+            f"bestvideo[height<={h}][ext=mp4]/"
+            f"best[height<={h}][ext=mp4][format_id!*=portrait]/"
+            f"best[height<={h}]/best"
         )
     return (
         f"bestvideo[height<={h}][ext=mp4][protocol=https][vcodec^=avc1]+bestaudio[ext=m4a][protocol=https]/"
         f"bestvideo[height<={h}][ext=mp4][protocol=https]+bestaudio[ext=m4a]/"
         f"bestvideo[height<={h}][ext=mp4]+bestaudio[ext=m4a]/"
         f"bestvideo[height<={h}]+bestaudio/"
+        f"best[height<={h}][ext=mp4][format_id!*=portrait]/"
         f"best[height<={h}][ext=mp4]/best[height<={h}]/"
         f"bestvideo+bestaudio/best"
     )
@@ -161,6 +177,9 @@ def extract_youtube_montage_info(
     fmts = info.get("formats") or []
     h_cap = max(360, int(max_height))
 
+    def _is_not_portrait_variant(fmt: Dict[str, Any]) -> bool:
+        return "portrait" not in str(fmt.get("format_id") or "").lower()
+
     def _pick_video_stream() -> Optional[Dict[str, Any]]:
         # Priority 1: Direct HTTPS H.264 MP4 <= h_cap (fastest HTTP-range seek & H.264 decode!)
         p1 = [
@@ -172,31 +191,32 @@ def extract_youtube_montage_info(
             and 0 < int(f.get("height") or 0) <= h_cap
         ]
         if p1:
-            p1.sort(key=lambda f: (int(f.get("height") or 0), -(int(f.get("fps") or 30) > 35)), reverse=True)
+            p1.sort(key=lambda f: (_is_not_portrait_variant(f), int(f.get("height") or 0), -(int(f.get("fps") or 30) > 35)), reverse=True)
             return p1[0]
-        # Priority 2: Any direct HTTPS video stream <= h_cap
+        # Priority 2: Any direct HTTPS video stream <= h_cap (also covers Twitch clips whose vcodec is None)
         p2 = [
             f for f in fmts
             if f.get("url")
             and f.get("protocol") == "https"
-            and f.get("vcodec") not in (None, "none")
+            and f.get("vcodec") != "none"
             and 0 < int(f.get("height") or 0) <= h_cap
         ]
         if p2:
-            p2.sort(key=lambda f: int(f.get("height") or 0), reverse=True)
+            p2.sort(key=lambda f: (_is_not_portrait_variant(f), int(f.get("height") or 0)), reverse=True)
             return p2[0]
-        # Priority 3: HLS (m3u8_native/m3u8) video stream <= h_cap (FFmpeg -ss/-t
-        # still jumps straight to the target 2s HLS segment without full download!)
+        # Priority 3: HLS (m3u8_native/m3u8) video stream <= h_cap (Twitch VODs & YouTube HLS;
+        # FFmpeg -ss/-t jumps straight to the target 2s HLS segment without full download!)
         p3 = [
             f for f in fmts
             if f.get("url")
             and f.get("protocol") in ("m3u8_native", "m3u8")
-            and f.get("vcodec") not in (None, "none")
+            and f.get("vcodec") != "none"
             and 0 < int(f.get("height") or 0) <= h_cap
         ]
         if p3:
             p3.sort(
                 key=lambda f: (
+                    _is_not_portrait_variant(f),
                     str(f.get("vcodec") or "").startswith("avc1"),
                     int(f.get("height") or 0),
                 ),
@@ -296,12 +316,14 @@ def download_youtube_video(
     max_height: int = 720,
     progress_callback: Optional[Callable[[float], None]] = None,
     video_only: bool = False,
+    audio_only: bool = False,
 ) -> Path:
     """
-    Download a YouTube video stream to `dest_path` (MP4, capped at `max_height`)
+    Download a YouTube or Twitch video stream to `dest_path` (MP4, capped at `max_height`)
     using yt-dlp with 8 concurrent fragment downloads + resolved FFmpeg binary.
     When `video_only=True` (used for music-only Viral Montages), skips downloading
     and remuxing audio tracks for significantly faster fetches.
+    When `audio_only=True` (used for Whisper transcription), downloads only the audio stream.
     """
     try:
         import yt_dlp
@@ -330,8 +352,9 @@ def download_youtube_video(
                     progress_callback(pct)
 
     ydl_opts: Dict[str, Any] = {
-        "format": _build_format_selector(max_height, video_only=video_only),
-        "merge_output_format": "mp4",
+        "format": _build_format_selector(
+            max_height, video_only=video_only, audio_only=audio_only
+        ),
         "outtmpl": outtmpl,
         "noplaylist": True,
         "quiet": True,
@@ -345,13 +368,15 @@ def download_youtube_video(
         "ffmpeg_location": ffmpeg_loc,
         "progress_hooks": [_hook],
     }
+    if not audio_only:
+        ydl_opts["merge_output_format"] = "mp4"
     cookiefile = _resolve_ytdlp_cookiefile(settings)
     if cookiefile:
         ydl_opts["cookiefile"] = cookiefile
 
     logger.info(
-        "Downloading full YouTube source (<=%dp, 8 threads) %s -> %s",
-        max_height,
+        "Downloading remote source (%s, 8 threads) %s -> %s",
+        "audio-only" if audio_only else f"<={max_height}p",
         source_url,
         dest_path,
     )
@@ -361,8 +386,8 @@ def download_youtube_video(
             ydl.download([source_url])
     except Exception as exc:
         raise RuntimeError(
-            f"Could not download YouTube video ({exc}). "
-            "Make sure the video is public and not age/region restricted."
+            f"Could not download source video ({exc}). "
+            "Make sure the video/VOD is public and not subscriber-only or region restricted."
         ) from exc
 
     return _locate_downloaded_file(dest_path)

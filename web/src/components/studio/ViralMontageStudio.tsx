@@ -60,6 +60,7 @@ import { SocialPublishModal } from "./SocialPublishModal";
 import { formatCredits, useStudio } from "./StudioContext";
 
 interface QueuedYoutubeVideo {
+  sourceType?: "youtube" | "twitch";
   videoId: string;
   canonicalUrl: string;
   title: string;
@@ -353,7 +354,7 @@ export function ViralMontageStudio() {
 
     try {
       const sourcePayload: UploadedMontageVideo[] = videos.map((vid) => ({
-        source_type: "youtube",
+        source_type: vid.sourceType ?? "youtube",
         source_url: vid.canonicalUrl,
         video_id: vid.videoId,
         title: vid.title,
@@ -731,29 +732,29 @@ export function ViralMontageStudio() {
                     </span>
                     <div>
                       <h2 className="text-lg font-semibold text-white">
-                        Add YouTube links
+                        Add YouTube or Twitch links
                       </h2>
                       <p className="text-xs text-zinc-400">
-                        Paste 1–{MAX_MONTAGE_SOURCE_VIDEOS} YouTube links at once (one per line
-                        or one by one). AI captures the best moments across all of them.
+                        Paste 1–{MAX_MONTAGE_SOURCE_VIDEOS} YouTube or Twitch VOD/Clip links at once
+                        (one per line or one by one). AI captures the best moments across all of them.
                       </p>
                     </div>
                   </div>
 
                   {videos.length > 0 && (
                     <span className="rounded-full border border-cyan-400/35 bg-cyan-500/10 px-3 py-1 font-mono text-xs font-semibold text-cyan-200">
-                      {videos.length} YouTube video{videos.length === 1 ? "" : "s"} ·{" "}
+                      {videos.length} source video{videos.length === 1 ? "" : "s"} ·{" "}
                       {formatClock(totalPoolDuration)} pool
                     </span>
                   )}
                 </div>
 
-                {/* Multi-YouTube Paste Box */}
+                {/* Multi-Link Paste Box */}
                 <div className="mt-4 rounded-2xl border border-white/12 bg-black/40 p-4">
                   <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
                     <span className="flex items-center gap-1.5 font-medium text-zinc-300">
                       <Video className="h-4 w-4 text-rose-400" />
-                      Paste YouTube URLs (watch, youtu.be, or Shorts)
+                      Paste YouTube or Twitch URLs (watch, Shorts, VODs, Clips)
                     </span>
                     <span className="text-[11px] text-emerald-300">
                       ✓ Free link check (0 cr)
@@ -771,7 +772,7 @@ export function ViralMontageStudio() {
                       }
                     }}
                     placeholder={
-                      "https://www.youtube.com/watch?v=...\nhttps://youtu.be/...\nhttps://www.youtube.com/shorts/..."
+                      "https://www.youtube.com/watch?v=...\nhttps://www.twitch.tv/videos/...\nhttps://clips.twitch.tv/..."
                     }
                     className="mt-2.5 w-full resize-none rounded-xl border border-white/10 bg-[#070810] px-3.5 py-2.5 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-violet-400/60 focus:outline-none"
                   />
@@ -798,7 +799,7 @@ export function ViralMontageStudio() {
                       ) : (
                         <>
                           <Plus className="h-3.5 w-3.5" />
-                          Add YouTube Link(s)
+                          Add Video Link(s)
                         </>
                       )}
                     </button>

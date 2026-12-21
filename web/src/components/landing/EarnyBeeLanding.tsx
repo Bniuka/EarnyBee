@@ -198,7 +198,7 @@ const FAQS = [
   },
   {
     q: "Which video sources are supported?",
-    a: "Paste any public YouTube link, pick a long video from Google Drive, or upload MP4/MOV/WebM/MKV files up to 10 minutes directly. You must own the content or have permission to use it.",
+    a: "Paste any public YouTube link or Twitch VOD/Clip URL, pick a long video from Google Drive, or upload MP4/MOV/WebM/MKV files up to 10 minutes directly. You must own the content or have permission to use it.",
   },
 ];
 
@@ -432,7 +432,7 @@ export function EarnyBeeLanding() {
                 transition={{ delay: 0.45, duration: 0.5 }}
                 className="mx-auto mt-6 max-w-2xl text-center text-base leading-relaxed text-zinc-400 sm:text-lg"
               >
-                Drop a YouTube link or video. EarnyBee finds the highest-retention
+                Drop a YouTube link, Twitch VOD/Clip, or video. EarnyBee finds the highest-retention
                 hooks, life lessons, and emotional peaks, reframes to 9:16 with
                 kinetic captions, and charges you{" "}
                 <strong className="font-semibold text-zinc-100">
@@ -441,7 +441,7 @@ export function EarnyBeeLanding() {
                 .
               </motion.p>
 
-              {/* Glowing "Paste your YouTube link" Input Bar */}
+              {/* Glowing "Paste your YouTube or Twitch link" Input Bar */}
               <motion.form
                 onSubmit={handleHeroSubmit}
                 initial={reduced ? undefined : { opacity: 0, y: 18, scale: 0.98 }}
@@ -466,8 +466,8 @@ export function EarnyBeeLanding() {
                           type="url"
                           value={heroUrl}
                           onChange={(e) => setHeroUrl(e.target.value)}
-                          placeholder="Paste your YouTube link here..."
-                          aria-label="Paste your YouTube link"
+                          placeholder="Paste your YouTube or Twitch link here..."
+                          aria-label="Paste your YouTube or Twitch link"
                           className="h-11 w-full bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none sm:text-base"
                         />
                       </div>

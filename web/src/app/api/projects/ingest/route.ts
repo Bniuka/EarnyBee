@@ -13,17 +13,22 @@ import {
 import {
   ApifyActorError,
   ApifyBudgetExceededError,
+  TwitchAccessError,
   YouTubeAccessError,
 } from "@/lib/apify/errors";
 import { fetchYoutubeTranscriptAndMetadata } from "@/lib/apify/transcript";
+import { fetchTwitchTranscriptAndMetadata } from "@/lib/apify/twitch";
 import {
   createRequestSupabaseClient,
   createServiceRoleSupabaseClient,
 } from "@/lib/supabase/server";
+import { parseTwitchUrl } from "@/lib/twitch";
 import { parseYoutubeUrl } from "@/lib/youtube";
 
+export const maxDuration = 300;
+
 const ingestRequestSchema = z.object({
-  source_url: z.string().trim().min(1, "YouTube URL is required."),
+  source_url: z.string().trim().min(1, "YouTube or Twitch URL is required."),
   clips_requested: z
     .union([z.literal(10), z.literal(20), z.literal(50)])
     .default(10),
@@ -130,14 +135,15 @@ export async function POST(request: Request) {
     caption_position,
   } = parsedBody.data;
 
-  // 3. Validate YouTube video URL strictly
+  // 3. Validate YouTube or Twitch video URL strictly
   const parsedYoutube = parseYoutubeUrl(source_url);
-  if (!parsedYoutube) {
+  const parsedTwitch = parsedYoutube ? null : parseTwitchUrl(source_url);
+  if (!parsedYoutube && !parsedTwitch) {
     return NextResponse.json(
       {
-        error: "INVALID_YOUTUBE_URL",
+        error: "INVALID_SOURCE_URL",
         message:
-          "Please provide a valid YouTube video URL (e.g. youtube.com/watch?v=..., youtu.be/..., or youtube.com/shorts/...).",
+          "Please provide a valid YouTube video URL (youtube.com/watch?v=..., youtu.be/...) or Twitch VOD/Clip URL (twitch.tv/videos/..., clips.twitch.tv/...).",
       },
       { status: 400 }
     );
@@ -163,9 +169,9 @@ export async function POST(request: Request) {
   // 5. Create project row (stores rights_confirmed = true)
   const baseIngestProject = {
     user_id: user.id,
-    source_type: "youtube" as const,
-    source_url: parsedYoutube.canonicalUrl,
-    video_id: parsedYoutube.videoId,
+    source_type: (parsedYoutube ? "youtube" : "twitch") as "youtube" | "twitch",
+    source_url: parsedYoutube ? parsedYoutube.canonicalUrl : parsedTwitch!.canonicalUrl,
+    video_id: parsedYoutube ? parsedYoutube.videoId : parsedTwitch!.videoId,
     rights_confirmed,
     language: preferred_language ?? "en",
     music_enabled,
@@ -265,10 +271,13 @@ export async function POST(request: Request) {
     .eq("id", job.id);
 
   try {
-    const ingestResult = await fetchYoutubeTranscriptAndMetadata(
-      parsedYoutube.canonicalUrl,
-      { preferredLanguage: preferred_language }
-    );
+    const ingestResult = parsedYoutube
+      ? await fetchYoutubeTranscriptAndMetadata(parsedYoutube.canonicalUrl, {
+          preferredLanguage: preferred_language,
+        })
+      : await fetchTwitchTranscriptAndMetadata(parsedTwitch!.canonicalUrl, {
+          preferredLanguage: preferred_language,
+        });
 
     // Update project with fetched YouTube metadata
     const { data: updatedProject } = await supabase
@@ -359,7 +368,7 @@ export async function POST(request: Request) {
     let userMessage =
       "We couldn't fetch metadata or captions for this video right now. Please try again.";
 
-    if (err instanceof YouTubeAccessError) {
+    if (err instanceof YouTubeAccessError || err instanceof TwitchAccessError) {
       statusCode = err.statusCode;
       errorCode = err.code;
       userMessage = err.userMessage;
@@ -370,8 +379,9 @@ export async function POST(request: Request) {
     } else if (err instanceof ApifyActorError) {
       statusCode = err.statusCode;
       errorCode = err.code;
-      userMessage =
-        "Our YouTube transcript provider encountered a temporary issue. Please try again in a moment.";
+      userMessage = parsedTwitch
+        ? "Our Twitch transcript provider encountered a temporary issue. Please try again in a moment."
+        : "Our YouTube transcript provider encountered a temporary issue. Please try again in a moment.";
     }
 
     await supabase

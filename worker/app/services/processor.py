@@ -46,7 +46,7 @@ from app.services.viral_montage import (
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_SOURCE_TYPES = ("youtube", "google_drive", "upload")
+ALLOWED_SOURCE_TYPES = ("youtube", "twitch", "google_drive", "upload")
 ALLOWED_VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm", ".mkv")
 MAX_NORMAL_UPLOAD_DURATION_SECONDS = 600  # 10 minutes max for direct video uploads
 
@@ -200,7 +200,7 @@ def process_job(
 
     source_type = str(project.get("source_type") or "")
     if source_type not in ALLOWED_SOURCE_TYPES:
-        msg = f"Unsupported source_type '{source_type}'. Only YouTube, Google Drive, and direct video uploads are allowed."
+        msg = f"Unsupported source_type '{source_type}'. Only YouTube, Twitch, Google Drive, and direct video uploads are allowed."
         if job_status == "exporting":
             _refund_remaining_reserved_clips(repo, job, msg)
         repo.update_job(job_id, status="failed", error_message=msg)
@@ -208,7 +208,11 @@ def process_job(
 
     storage_path = project.get("storage_path")
     source_url = project.get("source_url")
-    use_youtube_download = not storage_path and source_type == "youtube" and bool(source_url)
+    use_youtube_download = (
+        not storage_path
+        and source_type in ("youtube", "twitch")
+        and bool(source_url)
+    )
 
     if not storage_path and not use_youtube_download:
         msg = (
@@ -233,14 +237,28 @@ def process_job(
     )
 
     try:
-        # Cache downloaded YouTube source by YouTube video ID + resolution so
+        # Cache downloaded YouTube/Twitch source by platform ID + resolution so
         # repeat projects or re-exports from the same video download in 0 seconds
         cache_dir = settings.resolve_temp_dir() / "_source_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
         job_res = str(job.get("resolution") or "480p").lower()
         default_yt_height = 1080 if "1080" in job_res else (480 if "480" in job_res else 720)
-        yt_id_match = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", str(source_url or ""))
-        cache_key = f"yt_{yt_id_match.group(1)}_{default_yt_height}p" if yt_id_match else project_id
+        use_audio_only_download = use_youtube_download and job_status == "transcribing"
+        if source_type == "twitch":
+            tw_vid = str(project.get("video_id") or "").strip()
+            if not tw_vid:
+                tw_match = re.search(
+                    r"(?:twitch\.tv/videos/|clips\.twitch\.tv/|/clip/)([A-Za-z0-9_-]+)",
+                    str(source_url or ""),
+                )
+                tw_vid = tw_match.group(1) if tw_match else ""
+            safe_tw_id = re.sub(r"[^A-Za-z0-9_-]", "", tw_vid)[:48]
+            suffix_tag = "audio" if use_audio_only_download else f"{default_yt_height}p"
+            cache_key = f"tw_{safe_tw_id}_{suffix_tag}" if safe_tw_id else f"{project_id}_{suffix_tag}"
+        else:
+            yt_id_match = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", str(source_url or ""))
+            suffix_tag = "audio" if use_audio_only_download else f"{default_yt_height}p"
+            cache_key = f"yt_{yt_id_match.group(1)}_{suffix_tag}" if yt_id_match else f"{project_id}_{suffix_tag}"
         cached_yt_source = cache_dir / f"{cache_key}.mp4"
         local_source = cached_yt_source if use_youtube_download else (work_dir / f"source{ext}")
 
@@ -261,16 +279,18 @@ def process_job(
             and cached_yt_source.stat().st_size > 0
         )
 
-        def _ensure_full_youtube_source(max_height: int) -> Path:
+        def _ensure_full_youtube_source(max_height: int, audio_only: bool = False) -> Path:
             nonlocal full_source_ready
             with full_source_lock:
                 if full_source_ready and local_source.exists():
                     return local_source
                 logger.info(
-                    "Job %s (%s): downloading full YouTube source (<=%dp) %s",
+                    "Job %s (%s): downloading %s %s source (%s) %s",
                     job_id,
                     job_status,
-                    max_height,
+                    "audio-only" if audio_only else "full",
+                    source_type,
+                    "audio" if audio_only else f"<={max_height}p",
                     source_url,
                 )
 
@@ -288,6 +308,7 @@ def process_job(
                     settings,
                     max_height=max_height,
                     progress_callback=_on_dl_progress,
+                    audio_only=audio_only,
                 )
                 full_source_ready = True
                 return local_source
@@ -337,7 +358,10 @@ def process_job(
 
         if not use_youtube_clip_ranges:
             if use_youtube_download:
-                _ensure_full_youtube_source(default_yt_height)
+                _ensure_full_youtube_source(
+                    default_yt_height,
+                    audio_only=use_audio_only_download,
+                )
             else:
                 logger.info("Job %s (%s): downloading source %s", job_id, job_status, storage_path)
                 repo.download_source_video(str(storage_path), local_source)
@@ -737,7 +761,9 @@ def process_job(
         ) -> None:
             nonlocal rendered_count, completed_counter
             try:
-                if repo.is_project_or_job_cancelled(job_id, project_id):
+                with repo_lock:
+                    cancelled_before = repo.is_project_or_job_cancelled(job_id, project_id)
+                if cancelled_before:
                     logger.info(
                         "Job %s: project %s deleted before uploading clip %s; skipping upload.",
                         job_id,
@@ -751,7 +777,9 @@ def process_job(
                 stored_jpg = repo.upload_clip_artifact(local_jpg, remote_jpg, "image/jpeg")
 
                 # If project was deleted during upload, remove newly uploaded objects immediately
-                if repo.is_project_or_job_cancelled(job_id, project_id):
+                with repo_lock:
+                    cancelled_after = repo.is_project_or_job_cancelled(job_id, project_id)
+                if cancelled_after:
                     repo.delete_clip_artifact(stored_mp4)
                     repo.delete_clip_artifact(stored_jpg)
                     logger.info(
@@ -809,7 +837,9 @@ def process_job(
         def _render_single_export_clip(idx: int, clip: Dict[str, Any]) -> None:
             nonlocal rendered_count, completed_counter
             clip_id = str(clip["id"])
-            if repo.is_project_or_job_cancelled(job_id, project_id):
+            with repo_lock:
+                cancelled_now = repo.is_project_or_job_cancelled(job_id, project_id)
+            if cancelled_now:
                 logger.info(
                     "Job %s: project %s deleted; skipping render for clip %s.",
                     job_id,

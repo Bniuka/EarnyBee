@@ -398,14 +398,23 @@ def process_viral_montage_job(
             sp = str(item.get("storage_path") or "").strip()
             label_name = str(item.get("title") or item.get("filename") or f"video_{idx + 1}.mp4")
 
-            if src_type == "youtube" and src_url:
+            if src_type in ("youtube", "twitch") and src_url:
                 vid_id = str(item.get("video_id") or "").strip()
                 if not vid_id:
-                    m = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", src_url)
-                    vid_id = m.group(1) if m else f"yt_{idx:02d}"
+                    if src_type == "twitch":
+                        m = re.search(
+                            r"(?:twitch\.tv/videos/|clips\.twitch\.tv/|/clip/)([A-Za-z0-9_-]+)",
+                            src_url,
+                        )
+                        vid_id = m.group(1) if m else f"tw_{idx:02d}"
+                    else:
+                        m = re.search(r"(?:v=|youtu\.be/|shorts/)([A-Za-z0-9_-]{11})", src_url)
+                        vid_id = m.group(1) if m else f"yt_{idx:02d}"
+                safe_vid_id = re.sub(r"[^A-Za-z0-9_-]", "", vid_id)[:48] or f"src_{idx:02d}"
+                prefix = "tw" if src_type == "twitch" else "yt"
                 # Reuse existing full cached file if already present; else use fast video-only cache
-                full_cached = cache_dir / f"yt_{vid_id}_{target_yt_height}p.mp4"
-                vonly_cached = cache_dir / f"yt_{vid_id}_{target_yt_height}p_vonly.mp4"
+                full_cached = cache_dir / f"{prefix}_{safe_vid_id}_{target_yt_height}p.mp4"
+                vonly_cached = cache_dir / f"{prefix}_{safe_vid_id}_{target_yt_height}p_vonly.mp4"
                 cached_dest = (
                     full_cached
                     if (full_cached.exists() and full_cached.stat().st_size > 0) or not use_video_only_yt

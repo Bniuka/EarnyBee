@@ -12,12 +12,17 @@ import {
   createRequestSupabaseClient,
   createServiceRoleSupabaseClient,
 } from "@/lib/supabase/server";
+import { quickCheckTwitchVideo } from "@/lib/twitch-quick-check";
 import { quickCheckYoutubeVideo } from "@/lib/youtube-quick-check";
 
 const quickCheckSchema = z.discriminatedUnion("source_type", [
   z.object({
     source_type: z.literal("youtube"),
     source_url: z.string().trim().min(1, "YouTube URL is required."),
+  }),
+  z.object({
+    source_type: z.literal("twitch"),
+    source_url: z.string().trim().min(1, "Twitch VOD or Clip URL is required."),
   }),
   z.object({
     source_type: z.literal("upload"),
@@ -118,6 +123,14 @@ export async function POST(request: Request) {
       durationSeconds = yt.durationSeconds;
       videoId = yt.videoId;
       canonicalUrl = yt.canonicalUrl;
+    } else if (parsed.data.source_type === "twitch") {
+      const tw = await quickCheckTwitchVideo(parsed.data.source_url);
+      title = tw.title;
+      channelName = tw.channelName;
+      thumbnailUrl = tw.thumbnailUrl;
+      durationSeconds = tw.durationSeconds;
+      videoId = tw.videoId;
+      canonicalUrl = tw.canonicalUrl;
     } else if (parsed.data.source_type === "upload") {
       if (parsed.data.duration_seconds > 600) {
         return NextResponse.json(

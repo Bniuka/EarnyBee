@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { PageTransition } from "@/components/cinematic/PageTransition";
@@ -33,6 +33,7 @@ import {
 } from "@/lib/google-drive";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import { uploadVideoToSupabaseSources } from "@/lib/supabase/storage-upload";
+import { isTwitchUrl } from "@/lib/twitch";
 import type {
   EditorialClipOverrides,
   TranscriptSegmentInput,
@@ -54,7 +55,7 @@ import {
 } from "./StudioContext";
 import { VideoProcessingStage } from "./VideoProcessingStage";
 
-type SourceTab = "youtube" | "upload" | "google_drive";
+type SourceTab = "youtube" | "twitch" | "upload" | "google_drive";
 type WorkflowPhase = "configure" | "analyzing" | "select" | "exporting";
 type IntroHookMode = "banner" | "voiceover" | "both" | "none";
 
@@ -225,17 +226,24 @@ export function NewProjectWorkflow() {
   // STEP 1: Add Video + Rights Checkbox
   const [sourceTab, setSourceTab] = useState<SourceTab>("youtube");
   const [youtubeUrl, setYoutubeUrl] = useState("");
+  const [twitchUrl, setTwitchUrl] = useState("");
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [driveFile, setDriveFile] = useState<GoogleDrivePickedFile | null>(null);
   const [rightsConfirmed, setRightsConfirmed] = useState(false);
 
-  // Prefill YouTube URL if arriving from Landing Hero (`/?url=...` -> `/new?url=...`)
+  // Prefill YouTube or Twitch URL if arriving from Landing Hero (`/?url=...` -> `/new?url=...`)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const paramUrl = new URLSearchParams(window.location.search).get("url");
     if (paramUrl && paramUrl.trim()) {
-      setSourceTab("youtube");
-      setYoutubeUrl(paramUrl.trim());
+      const cleaned = paramUrl.trim();
+      if (isTwitchUrl(cleaned)) {
+        setSourceTab("twitch");
+        setTwitchUrl(cleaned);
+      } else {
+        setSourceTab("youtube");
+        setYoutubeUrl(cleaned);
+      }
     }
   }, []);
 
@@ -302,6 +310,11 @@ export function NewProjectWorkflow() {
           throw new Error("Paste a YouTube video link first.");
         }
         payload = { source_type: "youtube", source_url: youtubeUrl.trim() };
+      } else if (sourceTab === "twitch") {
+        if (!twitchUrl.trim()) {
+          throw new Error("Paste a Twitch VOD or Clip link first.");
+        }
+        payload = { source_type: "twitch", source_url: twitchUrl.trim() };
       } else if (sourceTab === "upload") {
         if (!uploadedFile) {
           throw new Error("Choose a video file (MP4, MOV, WebM, or MKV) first.");
@@ -309,7 +322,7 @@ export function NewProjectWorkflow() {
         const durSec = await probeLocalVideoDuration(uploadedFile);
         if (durSec > 600) {
           throw new Error(
-            "Direct video uploads are limited to 10 minutes max. Use a YouTube link or Google Drive for longer videos."
+            "Direct video uploads are limited to 10 minutes max. Use a YouTube/Twitch link or Google Drive for longer videos."
           );
         }
         payload = {
@@ -366,7 +379,9 @@ export function NewProjectWorkflow() {
             title:
               sourceTab === "upload" && uploadedFile
                 ? uploadedFile.name
-                : "YouTube Video (Sign in for live metadata check)",
+                : sourceTab === "twitch"
+                  ? "Twitch VOD / Clip (Sign in for live metadata check)"
+                  : "YouTube Video (Sign in for live metadata check)",
             channelName: "Preview mode",
             thumbnailUrl: null,
             durationSeconds: fallbackDurationSec,
@@ -541,9 +556,21 @@ export function NewProjectWorkflow() {
         }
       }
 
+      triggeredSelectionJobRef.current = null;
       setPhase("analyzing");
       setJobStatus("fetching");
       setJobProgress(15);
+
+      const remoteLinkUrl =
+        sourceTab === "twitch" ? twitchUrl.trim() : youtubeUrl.trim();
+      if (!projectIdForAnalyze && !remoteLinkUrl) {
+        setPhase("configure");
+        throw new Error(
+          sourceTab === "twitch"
+            ? "Paste a Twitch VOD or Clip link first."
+            : "Paste a YouTube video link first."
+        );
+      }
 
       const res = await fetch("/api/projects/analyze", {
         method: "POST",
@@ -551,7 +578,7 @@ export function NewProjectWorkflow() {
         body: JSON.stringify({
           ...(projectIdForAnalyze
             ? { project_id: projectIdForAnalyze }
-            : { source_url: youtubeUrl.trim() }),
+            : { source_url: remoteLinkUrl }),
           rights_confirmed: true,
           clips_requested: clipCount,
           clip_duration_seconds: clipDuration,
@@ -623,6 +650,9 @@ export function NewProjectWorkflow() {
     }
   };
 
+  // Track which jobId already had automatic post-Whisper clip selection triggered
+  const triggeredSelectionJobRef = useRef<string | null>(null);
+
   // Poll job while in 'analyzing' (transcribing/rendering_previews) or 'exporting'
   const pollJob = useCallback(async () => {
     if (!activeJobId) return;
@@ -679,6 +709,59 @@ export function NewProjectWorkflow() {
       }
       if (data.shortfallMessage !== undefined) {
         setShortfallMessage(data.shortfallMessage);
+      }
+      // If Python worker finished Whisper transcription (status = 'analyzing', 0 clips yet),
+      // automatically trigger Gemini clip selection once so uploads / Twitch / captionless videos complete seamlessly.
+      if (
+        data.job?.status === "analyzing" &&
+        phase === "analyzing" &&
+        (!Array.isArray(data.clips) || data.clips.length === 0) &&
+        triggeredSelectionJobRef.current !== activeJobId
+      ) {
+        triggeredSelectionJobRef.current = activeJobId;
+        try {
+          const selRes = await fetch(`/api/jobs/${activeJobId}/select-clips`, {
+            method: "POST",
+          });
+          const selData = await parseJsonResponse<{
+            status?: string;
+            clips?: StudioClip[];
+            shortfallMessage?: string | null;
+            message?: string;
+          }>(selRes, "AI clip selection failed.");
+          if (!selRes.ok) {
+            setErrorBanner(
+              selData.message ??
+                "AI clip selection failed. Any unused credits were refunded."
+            );
+            setJobStatus("failed");
+            void refreshBalance();
+            return;
+          }
+          if (Array.isArray(selData.clips) && selData.clips.length > 0) {
+            setClips(selData.clips);
+            setSelectedClipIds(selData.clips.map((c) => c.id));
+          }
+          if (selData.shortfallMessage !== undefined) {
+            setShortfallMessage(selData.shortfallMessage);
+          }
+          const nextSt = selData.status ?? "awaiting_selection";
+          setJobStatus(nextSt);
+          setJobProgress(nextSt === "awaiting_selection" ? 100 : 75);
+          if (nextSt === "awaiting_selection") {
+            setPhase("select");
+          }
+          void refreshBalance();
+          return;
+        } catch (selErr) {
+          setErrorBanner(
+            selErr instanceof Error
+              ? selErr.message
+              : "AI clip selection failed."
+          );
+          setJobStatus("failed");
+          return;
+        }
       }
       if (data.job?.status === "awaiting_selection" && phase === "analyzing") {
         setPhase("select");
@@ -879,6 +962,7 @@ export function NewProjectWorkflow() {
 
   const hasSource =
     (sourceTab === "youtube" && youtubeUrl.trim().length > 0) ||
+    (sourceTab === "twitch" && twitchUrl.trim().length > 0) ||
     (sourceTab === "upload" && uploadedFile !== null) ||
     (sourceTab === "google_drive" && driveFile !== null);
 
@@ -994,15 +1078,16 @@ export function NewProjectWorkflow() {
                   <h2 className="text-lg font-semibold text-white">Add video</h2>
                 </div>
                 <span className="text-xs text-zinc-400">
-                  YouTube · Upload (≤ 10m) · Google Drive
+                  YouTube · Twitch · Upload (≤ 10m) · Google Drive
                 </span>
               </div>
 
               {/* Source tabs */}
-              <div className="mt-4 inline-flex rounded-xl border border-white/10 bg-black/40 p-1 text-xs font-medium">
+              <div className="mt-4 inline-flex flex-wrap gap-1 rounded-xl border border-white/10 bg-black/40 p-1 text-xs font-medium">
                 {(
                   [
                     { id: "youtube", label: "YouTube Link" },
+                    { id: "twitch", label: "Twitch VOD / Clip" },
                     { id: "upload", label: "Upload Video" },
                     { id: "google_drive", label: "Google Drive" },
                   ] as const
@@ -1014,12 +1099,23 @@ export function NewProjectWorkflow() {
                       setSourceTab(tab.id);
                       setQuickCheck(null);
                     }}
-                    className={`rounded-lg px-3.5 py-2 transition ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 transition ${
                       sourceTab === tab.id
-                        ? "bg-violet-500/25 text-white ring-1 ring-violet-400/40"
+                        ? tab.id === "twitch"
+                          ? "bg-[#9146FF]/30 text-white ring-1 ring-[#9146FF]/60"
+                          : "bg-violet-500/25 text-white ring-1 ring-violet-400/40"
                         : "text-zinc-400 hover:text-zinc-200"
                     }`}
                   >
+                    {tab.id === "twitch" && (
+                      <svg
+                        viewBox="0 0 24 24"
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 fill-current text-[#B98EFF]"
+                      >
+                        <path d="M11.571 4.714h1.715v5.143H11.57zm4.715 0H18v5.143h-1.714zM6 0L1.714 4.286v15.428h5.143V24l4.286-4.286h3.428L22.286 12V0zm14.571 11.143l-3.428 3.428h-3.429l-3 3v-3H6.857V1.714h13.714z" />
+                      </svg>
+                    )}
                     {tab.label}
                   </button>
                 ))}
@@ -1049,6 +1145,36 @@ export function NewProjectWorkflow() {
                         {checkingSource ? "Checking..." : "Free Quick Check"}
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {sourceTab === "twitch" && (
+                  <div className="space-y-2">
+                    <div className="gradient-border-box">
+                      <div className="flex flex-col gap-2 rounded-[calc(1.125rem-1.5px)] bg-[#070810]/95 p-2 sm:flex-row">
+                        <input
+                          type="url"
+                          value={twitchUrl}
+                          onChange={(e) => {
+                            setTwitchUrl(e.target.value);
+                            setQuickCheck(null);
+                          }}
+                          placeholder="Paste your Twitch VOD or Clip link (https://www.twitch.tv/videos/... or clips.twitch.tv/...)"
+                          className="w-full rounded-xl bg-transparent px-4 py-2.5 text-sm text-white placeholder-zinc-500 outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={checkingSource || !twitchUrl.trim()}
+                          onClick={() => void handleQuickCheck()}
+                          className="btn-sheen shrink-0 rounded-xl border border-[#9146FF]/60 bg-[#9146FF]/20 px-4 py-2.5 text-sm font-semibold text-[#DEC7FF] transition hover:bg-[#9146FF]/35 disabled:opacity-45"
+                        >
+                          {checkingSource ? "Checking..." : "Free Quick Check"}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-zinc-400">
+                      Supports public Twitch VODs (past broadcasts/highlights) &amp; Clips. Powered by AI speech-to-text — subscriber-only VODs and active live streams are not supported.
+                    </p>
                   </div>
                 )}
 

@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { parseTwitchUrl } from "@/lib/twitch";
+import { quickCheckTwitchVideo } from "@/lib/twitch-quick-check";
 import { quickCheckYoutubeVideo } from "@/lib/youtube-quick-check";
 import { parseYoutubeUrl } from "@/lib/youtube";
 import {
@@ -10,17 +12,17 @@ import {
 const checkLinksSchema = z.object({
   urls: z
     .array(z.string().trim().min(1))
-    .min(1, "Paste at least one YouTube link.")
+    .min(1, "Paste at least one YouTube or Twitch link.")
     .max(
       MAX_MONTAGE_SOURCE_VIDEOS,
-      `You can check up to ${MAX_MONTAGE_SOURCE_VIDEOS} YouTube links at once.`
+      `You can check up to ${MAX_MONTAGE_SOURCE_VIDEOS} links at once.`
     ),
 });
 
 /**
  * POST /api/projects/viral-montage/check-links
- * Free (0 credits) batch quick-check for multiple YouTube links.
- * Returns normalized metadata (videoId, canonicalUrl, title, channelName,
+ * Free (0 credits) batch quick-check for multiple YouTube or Twitch VOD/Clip links.
+ * Returns normalized metadata (sourceType, videoId, canonicalUrl, title, channelName,
  * thumbnailUrl, durationSeconds) for every valid link.
  */
 export async function POST(request: Request) {
@@ -39,36 +41,56 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         error: "VALIDATION_ERROR",
-        message: parsed.error.issues[0]?.message ?? "Invalid YouTube links.",
+        message: parsed.error.issues[0]?.message ?? "Invalid video links.",
       },
       { status: 400 }
     );
   }
 
-  // Deduplicate by parsed YouTube video ID while preserving input order
-  const seenIds = new Set<string>();
-  const uniqueUrls: string[] = [];
+  // Deduplicate by parsed sourceType + videoId while preserving input order
+  const seenKeys = new Set<string>();
+  const uniqueSources: Array<{ sourceType: "youtube" | "twitch"; url: string }> = [];
   const errors: Array<{ url: string; message: string }> = [];
 
   for (const rawUrl of parsed.data.urls) {
     const yt = parseYoutubeUrl(rawUrl);
-    if (!yt) {
-      errors.push({
-        url: rawUrl,
-        message: "Not a valid YouTube video URL (watch, youtu.be, or shorts).",
-      });
+    if (yt) {
+      const key = `youtube:${yt.videoId}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      uniqueSources.push({ sourceType: "youtube", url: yt.canonicalUrl });
       continue;
     }
-    if (seenIds.has(yt.videoId)) continue;
-    seenIds.add(yt.videoId);
-    uniqueUrls.push(yt.canonicalUrl);
+
+    const tw = parseTwitchUrl(rawUrl);
+    if (tw) {
+      const key = `twitch:${tw.videoId}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      uniqueSources.push({ sourceType: "twitch", url: tw.canonicalUrl });
+      continue;
+    }
+
+    errors.push({
+      url: rawUrl,
+      message:
+        "Not a valid YouTube (watch, youtu.be, shorts) or Twitch (VOD / clip) URL.",
+    });
   }
 
   const settled = await Promise.allSettled(
-    uniqueUrls.map((url) => quickCheckYoutubeVideo(url))
+    uniqueSources.map(async (src) => {
+      if (src.sourceType === "twitch") {
+        const tw = await quickCheckTwitchVideo(src.url);
+        return { sourceType: "twitch" as const, ...tw };
+      }
+      const yt = await quickCheckYoutubeVideo(src.url);
+      return { sourceType: "youtube" as const, ...yt };
+    })
   );
 
   const videos: Array<{
+    sourceType: "youtube" | "twitch";
     videoId: string;
     canonicalUrl: string;
     title: string;
@@ -78,7 +100,7 @@ export async function POST(request: Request) {
   }> = [];
 
   settled.forEach((result, idx) => {
-    const url = uniqueUrls[idx];
+    const src = uniqueSources[idx];
     if (result.status === "fulfilled") {
       const item = result.value;
       if (
@@ -86,7 +108,7 @@ export async function POST(request: Request) {
         item.durationSeconds > MAX_SINGLE_VIDEO_DURATION_SECONDS
       ) {
         errors.push({
-          url,
+          url: src.url,
           message: `"${item.title}" is longer than ${Math.round(
             MAX_SINGLE_VIDEO_DURATION_SECONDS / 60
           )} minutes.`,
@@ -94,6 +116,7 @@ export async function POST(request: Request) {
         return;
       }
       videos.push({
+        sourceType: item.sourceType,
         videoId: item.videoId,
         canonicalUrl: item.canonicalUrl,
         title: item.title,
@@ -103,11 +126,11 @@ export async function POST(request: Request) {
       });
     } else {
       errors.push({
-        url,
+        url: src.url,
         message:
           result.reason instanceof Error
             ? result.reason.message
-            : "Could not access this YouTube video.",
+            : `Could not access this ${src.sourceType === "twitch" ? "Twitch" : "YouTube"} video.`,
       });
     }
   });

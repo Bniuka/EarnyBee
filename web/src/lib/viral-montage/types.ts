@@ -180,9 +180,9 @@ export const MONTAGE_PACING_OPTIONS: ReadonlyArray<{
 
 export const uploadedMontageVideoSchema = z
   .object({
-    source_type: z.enum(["youtube", "upload"]).default("youtube"),
+    source_type: z.enum(["youtube", "twitch", "upload"]).default("youtube"),
     source_url: z.string().trim().url().optional(),
-    video_id: z.string().trim().min(6).max(32).optional(),
+    video_id: z.string().trim().min(6).max(120).optional(),
     storage_path: z.string().trim().min(3).max(400).optional(),
     title: z.string().trim().min(1).max(200).optional(),
     filename: z.string().trim().min(1).max(200).optional(),
@@ -200,10 +200,11 @@ export const uploadedMontageVideoSchema = z
   })
   .refine(
     (v) =>
-      (v.source_type === "youtube" && Boolean(v.source_url)) ||
+      ((v.source_type === "youtube" || v.source_type === "twitch") &&
+        Boolean(v.source_url)) ||
       (v.source_type === "upload" && Boolean(v.storage_path)),
     {
-      message: "Each video must provide a valid YouTube link.",
+      message: "Each video must provide a valid YouTube or Twitch link.",
     }
   );
 

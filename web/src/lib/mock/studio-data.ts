@@ -3,7 +3,7 @@ import type { StudioClip } from "@/components/studio/ClipCard";
 export interface DashboardProjectItem {
   id: string;
   title: string;
-  source_type: "youtube" | "upload" | "google_drive";
+  source_type: "youtube" | "twitch" | "upload" | "google_drive";
   source_url: string | null;
   thumbnail_url: string | null;
   channel_name: string | null;

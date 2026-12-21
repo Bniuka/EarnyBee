@@ -15,9 +15,11 @@ import { runClipSelectionForJob } from "@/lib/ai/run-clip-selection";
 import {
   ApifyActorError,
   ApifyBudgetExceededError,
+  TwitchAccessError,
   YouTubeAccessError,
 } from "@/lib/apify/errors";
 import { fetchYoutubeTranscriptAndMetadata } from "@/lib/apify/transcript";
+import { fetchTwitchTranscriptAndMetadata } from "@/lib/apify/twitch";
 import {
   consumeCredits,
   getUserCreditBalance,
@@ -48,8 +50,12 @@ import {
   createRequestSupabaseClient,
   createServiceRoleSupabaseClient,
 } from "@/lib/supabase/server";
+import { parseTwitchUrl } from "@/lib/twitch";
+import { quickCheckTwitchVideo } from "@/lib/twitch-quick-check";
 import { parseYoutubeUrl } from "@/lib/youtube";
 import { quickCheckYoutubeVideo } from "@/lib/youtube-quick-check";
+
+export const maxDuration = 300;
 
 const analyzeRequestSchema = z.object({
   // Either provide a YouTube URL (new project) or an existing uploaded/Drive project_id
@@ -225,6 +231,13 @@ export async function POST(request: Request) {
     thumbnailUrl: string;
     durationSeconds: number | null;
   } | null = null;
+  let twitchParsed: { videoId: string; canonicalUrl: string } | null = null;
+  let twitchMeta: {
+    title: string;
+    channelName: string | null;
+    thumbnailUrl: string;
+    durationSeconds: number | null;
+  } | null = null;
 
   if (input.project_id) {
     const { data: existingProject, error: projErr } = await supabase
@@ -306,30 +319,58 @@ export async function POST(request: Request) {
     }
   } else {
     youtubeParsed = parseYoutubeUrl(input.source_url!);
-    if (!youtubeParsed) {
+    twitchParsed = youtubeParsed ? null : parseTwitchUrl(input.source_url!);
+
+    if (!youtubeParsed && !twitchParsed) {
       return NextResponse.json(
         {
-          error: "INVALID_YOUTUBE_URL",
-          message: "Please provide a valid YouTube video URL.",
+          error: "INVALID_SOURCE_URL",
+          message:
+            "Please provide a valid YouTube video URL or Twitch VOD/Clip URL.",
         },
         { status: 400 }
       );
     }
 
-    try {
-      youtubeMeta = await quickCheckYoutubeVideo(youtubeParsed.canonicalUrl);
-      durationSeconds = youtubeMeta.durationSeconds;
-    } catch (err) {
-      return NextResponse.json(
-        {
-          error: "YOUTUBE_ACCESS_ERROR",
-          message:
-            err instanceof Error
-              ? err.message
-              : "Could not access YouTube video metadata.",
-        },
-        { status: 400 }
-      );
+    if (youtubeParsed) {
+      try {
+        youtubeMeta = await quickCheckYoutubeVideo(youtubeParsed.canonicalUrl);
+        durationSeconds = youtubeMeta.durationSeconds;
+      } catch (err) {
+        return NextResponse.json(
+          {
+            error: "YOUTUBE_ACCESS_ERROR",
+            message:
+              err instanceof Error
+                ? err.message
+                : "Could not access YouTube video metadata.",
+          },
+          { status: 400 }
+        );
+      }
+    } else if (twitchParsed) {
+      try {
+        const tw = await quickCheckTwitchVideo(twitchParsed.canonicalUrl);
+        twitchParsed = { videoId: tw.videoId, canonicalUrl: tw.canonicalUrl };
+        twitchMeta = {
+          title: tw.title,
+          channelName: tw.channelName,
+          thumbnailUrl: tw.thumbnailUrl,
+          durationSeconds: tw.durationSeconds,
+        };
+        durationSeconds = tw.durationSeconds;
+      } catch (err) {
+        return NextResponse.json(
+          {
+            error: "TWITCH_ACCESS_ERROR",
+            message:
+              err instanceof Error
+                ? err.message
+                : "Could not access Twitch VOD or clip metadata.",
+          },
+          { status: 400 }
+        );
+      }
     }
 
     projectId = ""; // created after credit check passes
@@ -365,17 +406,21 @@ export async function POST(request: Request) {
     );
   }
 
-  // 9. Create project (for YouTube) & job row
-  if (!projectId && youtubeParsed && youtubeMeta) {
+  // 9. Create project (for YouTube or Twitch) & job row
+  const remoteSourceType = youtubeParsed ? "youtube" : twitchParsed ? "twitch" : null;
+  const remoteParsed = youtubeParsed ?? twitchParsed;
+  const remoteMeta = youtubeMeta ?? twitchMeta;
+
+  if (!projectId && remoteSourceType && remoteParsed && remoteMeta) {
     const baseProjectInsert = {
       user_id: user.id,
-      source_type: "youtube" as const,
-      source_url: youtubeParsed.canonicalUrl,
-      video_id: youtubeParsed.videoId,
-      title: youtubeMeta.title,
-      thumbnail_url: youtubeMeta.thumbnailUrl,
-      channel_name: youtubeMeta.channelName,
-      duration_seconds: youtubeMeta.durationSeconds,
+      source_type: remoteSourceType,
+      source_url: remoteParsed.canonicalUrl,
+      video_id: remoteParsed.videoId,
+      title: remoteMeta.title,
+      thumbnail_url: remoteMeta.thumbnailUrl,
+      channel_name: remoteMeta.channelName,
+      duration_seconds: remoteMeta.durationSeconds,
       language: input.language === "auto" ? "en" : input.language,
       rights_confirmed: true,
       music_enabled: input.clip_style === "premium" ? input.music_enabled : false,
@@ -640,6 +685,67 @@ export async function POST(request: Request) {
           { status: 202 }
         );
       }
+    } else if (twitchParsed) {
+      const ingestResult = await fetchTwitchTranscriptAndMetadata(
+        twitchParsed.canonicalUrl,
+        {
+          preferredLanguage:
+            input.language && input.language !== "auto" ? input.language : undefined,
+          knownDurationSeconds: twitchMeta?.durationSeconds ?? null,
+        }
+      );
+
+      await supabase
+        .from("projects")
+        .update({
+          title: ingestResult.title ?? twitchMeta?.title,
+          thumbnail_url: ingestResult.thumbnail ?? twitchMeta?.thumbnailUrl,
+          channel_name: ingestResult.channel ?? twitchMeta?.channelName,
+          duration_seconds:
+            ingestResult.duration ?? twitchMeta?.durationSeconds,
+          language: ingestResult.language ?? input.language,
+        })
+        .eq("id", projectId)
+        .eq("user_id", user.id);
+
+      if (ingestResult.hasTranscript && ingestResult.segments.length > 0) {
+        const { error: txErr } = await supabase.from("transcripts").insert({
+          project_id: projectId,
+          segments: ingestResult.segments,
+        });
+        if (txErr) throw new Error(`Failed to save transcript: ${txErr.message}`);
+        hasTranscript = true;
+      } else {
+        // Hand off to Python worker (Groq Whisper transcription)
+        await adminSupabase
+          .from("jobs")
+          .update({
+            status: "transcribing",
+            progress: 25,
+            needs_whisper_transcription: true,
+            apify_actor_used: ingestResult.actorUsed,
+          })
+          .eq("id", job.id);
+
+        const updatedBalance = await getUserCreditBalance(adminSupabase, user.id, {
+          emailVerified,
+          triggerLazyReset: false,
+        });
+
+        return NextResponse.json(
+          {
+            projectId,
+            jobId: job.id,
+            status: "transcribing",
+            needsWhisperTranscription: true,
+            analysisFeeCharged: priceBreakdown.analysisFee,
+            priceBreakdown,
+            balance: updatedBalance,
+            clips: [],
+          },
+          { status: 202 }
+        );
+      }
     } else {
       // Uploaded or Drive project: check if transcript already exists; else queue Whisper
       const { data: existingTx } = await supabase
@@ -741,6 +847,7 @@ export async function POST(request: Request) {
         ? err.message
         : err instanceof ApifyBudgetExceededError ||
             err instanceof YouTubeAccessError ||
+            err instanceof TwitchAccessError ||
             err instanceof ApifyActorError
           ? err.message
           : formatGeminiErrorMessage(err);
@@ -752,7 +859,7 @@ export async function POST(request: Request) {
         ? 429
         : isOverloaded
           ? 503
-          : err instanceof YouTubeAccessError
+          : err instanceof YouTubeAccessError || err instanceof TwitchAccessError
             ? 400
             : 500;
 

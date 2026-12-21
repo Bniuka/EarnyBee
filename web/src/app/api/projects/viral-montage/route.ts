@@ -17,6 +17,7 @@ import {
   createRequestSupabaseClient,
   createServiceRoleSupabaseClient,
 } from "@/lib/supabase/server";
+import { parseTwitchUrl } from "@/lib/twitch";
 import { parseYoutubeUrl } from "@/lib/youtube";
 import {
   MAX_TOTAL_POOL_DURATION_SECONDS,
@@ -133,9 +134,9 @@ export async function POST(request: Request) {
 
   const input = parsed.data;
 
-  // 3. Validate & normalize every source video (YouTube link or legacy uploaded storage path)
+  // 3. Validate & normalize every source video (YouTube/Twitch link or legacy uploaded storage path)
   const normalizedSources: UploadedMontageVideo[] = [];
-  const seenYoutubeIds = new Set<string>();
+  const seenRemoteKeys = new Set<string>();
 
   for (const vid of input.source_videos) {
     if (vid.source_type === "youtube") {
@@ -149,8 +150,9 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
-      if (seenYoutubeIds.has(yt.videoId)) continue;
-      seenYoutubeIds.add(yt.videoId);
+      const key = `youtube:${yt.videoId}`;
+      if (seenRemoteKeys.has(key)) continue;
+      seenRemoteKeys.add(key);
       const cleanTitle = vid.title?.trim() || vid.filename?.trim() || `YouTube (${yt.videoId})`;
       normalizedSources.push({
         source_type: "youtube",
@@ -161,6 +163,31 @@ export async function POST(request: Request) {
         channel_name: vid.channel_name ?? null,
         thumbnail_url:
           vid.thumbnail_url ?? `https://i.ytimg.com/vi/${yt.videoId}/hqdefault.jpg`,
+        duration_seconds: Math.max(1, Math.round(vid.duration_seconds ?? 120)),
+      });
+    } else if (vid.source_type === "twitch") {
+      const tw = parseTwitchUrl(vid.source_url ?? "");
+      if (!tw) {
+        return NextResponse.json(
+          {
+            error: "INVALID_TWITCH_URL",
+            message: `Invalid Twitch VOD/Clip link: ${vid.source_url ?? "(empty)"}`,
+          },
+          { status: 400 }
+        );
+      }
+      const key = `twitch:${tw.videoId}`;
+      if (seenRemoteKeys.has(key)) continue;
+      seenRemoteKeys.add(key);
+      const cleanTitle = vid.title?.trim() || vid.filename?.trim() || `Twitch (${tw.videoId})`;
+      normalizedSources.push({
+        source_type: "twitch",
+        source_url: tw.canonicalUrl,
+        video_id: tw.videoId,
+        title: cleanTitle,
+        filename: cleanTitle,
+        channel_name: vid.channel_name ?? tw.channelHint ?? null,
+        thumbnail_url: vid.thumbnail_url ?? null,
         duration_seconds: Math.max(1, Math.round(vid.duration_seconds ?? 120)),
       });
     } else {
@@ -297,21 +324,28 @@ export async function POST(request: Request) {
 
   // 6. Insert project row (graceful fallback if 20261217000001 migration is not pushed yet)
   const primarySource = normalizedSources[0];
-  const isYoutubeBatch = primarySource.source_type === "youtube";
-  const primaryStoragePath = isYoutubeBatch ? null : (primarySource.storage_path ?? null);
-  const primarySourceUrl = isYoutubeBatch ? (primarySource.source_url ?? null) : null;
+  const isRemoteBatch =
+    primarySource.source_type === "youtube" || primarySource.source_type === "twitch";
+  const primarySourceType =
+    primarySource.source_type === "twitch"
+      ? "twitch"
+      : primarySource.source_type === "youtube"
+        ? "youtube"
+        : "upload";
+  const primaryStoragePath = isRemoteBatch ? null : (primarySource.storage_path ?? null);
+  const primarySourceUrl = isRemoteBatch ? (primarySource.source_url ?? null) : null;
   let projectId: string | null = null;
   let usedLegacySchemaFallback = false;
 
   const fullProjectPayload = {
     user_id: user.id,
-    source_type: isYoutubeBatch ? "youtube" : "upload",
+    source_type: primarySourceType,
     source_url: primarySourceUrl,
     storage_path: primaryStoragePath,
     thumbnail_url: primarySource.thumbnail_url ?? null,
     channel_name:
       normalizedSources.length > 1
-        ? `${normalizedSources.length} YouTube Videos`
+        ? `${normalizedSources.length} Source Videos`
         : (primarySource.channel_name ?? null),
     title: projectTitle,
     duration_seconds: totalPoolDurationSeconds,
@@ -345,12 +379,12 @@ export async function POST(request: Request) {
       .from("projects")
       .insert({
         user_id: user.id,
-        source_type: isYoutubeBatch ? "youtube" : "upload",
+        source_type: primarySourceType,
         source_url: primarySourceUrl,
         storage_path: primaryStoragePath,
         thumbnail_url: primarySource.thumbnail_url ?? null,
         title: `[Viral Montage] ${projectTitle}`,
-        duration_seconds: isYoutubeBatch
+        duration_seconds: isRemoteBatch
           ? totalPoolDurationSeconds
           : Math.min(600, Math.max(1, totalPoolDurationSeconds)),
         language: "en",

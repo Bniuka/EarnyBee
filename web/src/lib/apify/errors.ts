@@ -18,6 +18,102 @@ export class YouTubeAccessError extends Error {
   }
 }
 
+export type TwitchAccessErrorCode =
+  | "TWITCH_SUB_ONLY"
+  | "TWITCH_LIVE_STREAM"
+  | "TWITCH_UNAVAILABLE"
+  | "TWITCH_REGION_BLOCKED";
+
+export class TwitchAccessError extends Error {
+  public readonly code: TwitchAccessErrorCode;
+  public readonly userMessage: string;
+  public readonly statusCode = 422;
+
+  constructor(code: TwitchAccessErrorCode, userMessage: string, detail?: string) {
+    super(detail ? `${userMessage} (${detail})` : userMessage);
+    this.name = "TwitchAccessError";
+    this.code = code;
+    this.userMessage = userMessage;
+  }
+}
+
+/**
+ * Classifies raw error messages returned by Twitch GQL or Apify Twitch actors
+ * into clear, user-facing TwitchAccessError instances where applicable.
+ */
+export function classifyTwitchAccessError(
+  rawErrorType?: string | null,
+  rawErrorMessage?: string | null
+): TwitchAccessError | null {
+  const combined = `${rawErrorType ?? ""} ${rawErrorMessage ?? ""}`.toLowerCase();
+  if (!combined.trim()) return null;
+
+  if (
+    combined.includes("sub-only") ||
+    combined.includes("sub only") ||
+    combined.includes("subscriber-only") ||
+    combined.includes("subscribers only") ||
+    combined.includes("requires subscription") ||
+    combined.includes("vod_manifest_restricted")
+  ) {
+    return new TwitchAccessError(
+      "TWITCH_SUB_ONLY",
+      "This Twitch VOD is subscriber-only and cannot be accessed publicly. Please use a public VOD/clip or upload the video file directly.",
+      rawErrorMessage ?? undefined
+    );
+  }
+
+  if (
+    combined.includes("live stream") ||
+    combined.includes("currently live") ||
+    combined.includes("channel is live")
+  ) {
+    return new TwitchAccessError(
+      "TWITCH_LIVE_STREAM",
+      "Live Twitch streams cannot be processed until the broadcast finishes and is saved as a VOD.",
+      rawErrorMessage ?? undefined
+    );
+  }
+
+  if (
+    combined.includes("geo") ||
+    combined.includes("region") ||
+    combined.includes("country") ||
+    combined.includes("not available in your")
+  ) {
+    return new TwitchAccessError(
+      "TWITCH_REGION_BLOCKED",
+      "This Twitch video is region-restricted and cannot be fetched from our servers. Please upload the video file directly.",
+      rawErrorMessage ?? undefined
+    );
+  }
+
+  if (
+    combined.includes("not found") ||
+    combined.includes("does not exist") ||
+    combined.includes("expired") ||
+    combined.includes("deleted") ||
+    combined.includes("removed") ||
+    combined.includes("unavailable") ||
+    combined.includes("404")
+  ) {
+    if (
+      combined.includes("transcript") ||
+      combined.includes("caption") ||
+      combined.includes("subtitle")
+    ) {
+      return null;
+    }
+    return new TwitchAccessError(
+      "TWITCH_UNAVAILABLE",
+      "This Twitch VOD or clip is unavailable, expired, or deleted. Please verify the link is public and try again.",
+      rawErrorMessage ?? undefined
+    );
+  }
+
+  return null;
+}
+
 export class ApifyBudgetExceededError extends Error {
   public readonly code = "APIFY_BUDGET_EXCEEDED";
   public readonly userMessage: string;
