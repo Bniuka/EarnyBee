@@ -31,6 +31,195 @@ export interface FetchTwitchOptions {
   waitForFinishSecs?: number;
   /** Optional known duration from free Quick Check (helps size Apify cost & timeout safely). */
   knownDurationSeconds?: number | null;
+  /** Number of clips requested (10 / 20 / 50) — helps size hype windows on multi-hour VODs. */
+  clipsRequested?: number;
+}
+
+export interface TwitchHypeWindow {
+  startMinute: number;
+  endMinute: number;
+  score: number;
+}
+
+const TWITCH_PUBLIC_GQL_ENDPOINT = "https://gql.twitch.tv/gql";
+const TWITCH_PUBLIC_WEB_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko";
+
+const HYPE_KEYWORDS = [
+  "clip",
+  "lol",
+  "lmao",
+  "omg",
+  "wtf",
+  "insane",
+  "crazy",
+  "clutch",
+  "kekw",
+  "lul",
+  "no way",
+  "holy",
+  "dub",
+  "win",
+  "gg",
+  "bro",
+  "w ",
+  "www",
+  "pog",
+  "goat",
+];
+
+/**
+ * Pure helper: selects up to `windowCount` non-overlapping peak windows of `windowMinutes`
+ * each from scored chat probe points (with evenly spaced fallback if chat is empty/disabled).
+ */
+export function selectTwitchHypeWindows(
+  durationSeconds: number,
+  probes: ReadonlyArray<{ offsetSec: number; score: number }>,
+  windowCount: number,
+  windowMinutes: number
+): TwitchHypeWindow[] {
+  const totalMinutes = Math.max(1, Math.ceil(durationSeconds / 60));
+  const winLen = Math.max(5, Math.min(totalMinutes, Math.round(windowMinutes)));
+  const count = Math.max(1, Math.min(4, Math.round(windowCount)));
+
+  if (totalMinutes <= winLen) {
+    return [{ startMinute: 0, endMinute: totalMinutes, score: 1 }];
+  }
+
+  const chosen: TwitchHypeWindow[] = [];
+  const sortedProbes = [...probes]
+    .filter((p) => Number.isFinite(p.offsetSec) && p.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  for (const probe of sortedProbes) {
+    if (chosen.length >= count) break;
+    const centerMin = Math.floor(probe.offsetSec / 60);
+    let startMin = Math.max(0, centerMin - Math.floor(winLen / 2));
+    let endMin = Math.min(totalMinutes, startMin + winLen);
+    startMin = Math.max(0, endMin - winLen);
+
+    const overlaps = chosen.some(
+      (existing) => startMin < existing.endMinute && endMin > existing.startMinute
+    );
+    if (!overlaps) {
+      chosen.push({ startMinute: startMin, endMinute: endMin, score: probe.score });
+    }
+  }
+
+  // Fill any remaining slots with evenly spaced windows across the VOD (e.g. if chat is disabled)
+  if (chosen.length < count) {
+    const stride = totalMinutes / (count + 1);
+    for (let i = 1; i <= count && chosen.length < count; i++) {
+      const centerMin = Math.floor(stride * i);
+      let startMin = Math.max(0, centerMin - Math.floor(winLen / 2));
+      let endMin = Math.min(totalMinutes, startMin + winLen);
+      startMin = Math.max(0, endMin - winLen);
+      const overlaps = chosen.some(
+        (existing) => startMin < existing.endMinute && endMin > existing.startMinute
+      );
+      if (!overlaps) {
+        chosen.push({ startMinute: startMin, endMinute: endMin, score: 0.01 });
+      }
+    }
+  }
+
+  return chosen.sort((a, b) => a.startMinute - b.startMinute);
+}
+
+/**
+ * Free (~1s, $0 Apify spend) batched Twitch GQL chat-replay probe across 24 points
+ * of a long Twitch VOD to locate the highest chat-activity & hype-word windows.
+ */
+export async function detectTwitchHypeWindows(
+  vodId: string,
+  durationSeconds: number,
+  windowCount: number,
+  windowMinutes: number
+): Promise<TwitchHypeWindow[]> {
+  const probeCount = 24;
+  const query =
+    "query($id: ID!, $offset: Int) { video(id: $id) { comments(contentOffsetSeconds: $offset) { edges { node { contentOffsetSeconds message { fragments { text } } } } } } }";
+
+  const batch = Array.from({ length: probeCount }, (_, idx) => ({
+    query,
+    variables: {
+      id: vodId,
+      offset: Math.max(
+        30,
+        Math.floor((durationSeconds * (idx + 0.5)) / probeCount)
+      ),
+    },
+  }));
+
+  const probes: Array<{ offsetSec: number; score: number }> = [];
+  try {
+    const res = await fetch(TWITCH_PUBLIC_GQL_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Client-ID": TWITCH_PUBLIC_WEB_CLIENT_ID,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(batch),
+      signal: AbortSignal.timeout(10_000),
+      cache: "no-store",
+    });
+
+    if (res.ok) {
+      const results = (await res.json()) as Array<{
+        data?: {
+          video?: {
+            comments?: {
+              edges?: Array<{
+                node?: {
+                  contentOffsetSeconds?: number;
+                  message?: { fragments?: Array<{ text?: string }> };
+                };
+              }>;
+            };
+          };
+        };
+      }>;
+
+      if (Array.isArray(results)) {
+        for (const item of results) {
+          const edges = item?.data?.video?.comments?.edges ?? [];
+          if (edges.length < 2) continue;
+          const firstOffset = Number(edges[0]?.node?.contentOffsetSeconds ?? NaN);
+          const lastOffset = Number(
+            edges[edges.length - 1]?.node?.contentOffsetSeconds ?? NaN
+          );
+          if (!Number.isFinite(firstOffset) || !Number.isFinite(lastOffset)) continue;
+
+          const span = Math.max(1, lastOffset - firstOffset);
+          const rate = edges.length / span;
+          let hypeHits = 0;
+          for (const edge of edges) {
+            const txt = (edge?.node?.message?.fragments ?? [])
+              .map((f) => f.text ?? "")
+              .join(" ")
+              .toLowerCase();
+            if (HYPE_KEYWORDS.some((kw) => txt.includes(kw))) {
+              hypeHits++;
+            }
+          }
+          const score = rate * (1 + hypeHits / Math.max(1, edges.length));
+          probes.push({
+            offsetSec: Math.round((firstOffset + lastOffset) / 2),
+            score,
+          });
+        }
+      }
+    }
+  } catch {
+    // Non-fatal: selectTwitchHypeWindows falls back cleanly to evenly spaced windows
+  }
+
+  return selectTwitchHypeWindows(
+    durationSeconds,
+    probes,
+    windowCount,
+    windowMinutes
+  );
 }
 
 export const DEFAULT_TWITCH_TRANSCRIPT_ACTOR = "stackrelay/twitch-vod-transcript";
@@ -236,6 +425,8 @@ export function buildTwitchActorInput(
   canonicalUrl: string,
   options: {
     language?: string;
+    startMinute?: number;
+    endMinute?: number;
     maxDurationMinutes?: number;
   } = {}
 ): Record<string, unknown> {
@@ -247,12 +438,24 @@ export function buildTwitchActorInput(
       options.language && /^[a-z]{2}$/i.test(options.language.trim())
         ? options.language.trim().toLowerCase()
         : "auto";
+    const startMin = Math.max(0, Math.floor(options.startMinute ?? 0));
+    const endMin =
+      typeof options.endMinute === "number" &&
+      Number.isFinite(options.endMinute) &&
+      options.endMinute > startMin
+        ? Math.ceil(options.endMinute)
+        : undefined;
+    const windowSpan = endMin !== undefined ? endMin - startMin : undefined;
     return {
       videoUrls: [canonicalUrl],
-      startMinute: 0,
+      startMinute: startMin,
+      ...(endMin !== undefined ? { endMinute: endMin } : {}),
       maxDurationMinutes: Math.max(
         1,
-        Math.min(600, Math.round(options.maxDurationMinutes ?? 120))
+        Math.min(
+          600,
+          Math.round(options.maxDurationMinutes ?? windowSpan ?? 120)
+        )
       ),
       language: cleanLang,
       proxyConfiguration: {
@@ -486,21 +689,22 @@ export async function fetchTwitchTranscriptAndMetadata(
       ? Math.ceil(collectedMetadata.duration / 60)
       : null;
 
-  // If the VOD exceeds our Apify per-run budget cap (e.g. a 6-hour stream when cap is $0.75),
-  // skip partial Apify transcription and let the worker's Groq Whisper transcribe cleanly in full.
-  const canFitWithinApifyRunCap =
-    videoMinutes === null || videoMinutes <= budgetAffordableMinutes;
+  // Full VOD fits comfortably within budget AND fast wall-clock window (<= 90 min)
+  const canTranscribeFullVodOnApify =
+    videoMinutes === null ||
+    videoMinutes <= Math.min(90, budgetAffordableMinutes);
 
   let primaryError: Error | null = null;
 
   // ---- 1. PRIMARY APIFY ACTOR: stackrelay/twitch-vod-transcript ----
-  if (token && canFitWithinApifyRunCap) {
+  if (token && canTranscribeFullVodOnApify) {
     try {
       const input = buildTwitchActorInput(transcriptActor, canonicalUrl, {
         language: options.preferredLanguage,
+        startMinute: 0,
         maxDurationMinutes: Math.min(
           budgetAffordableMinutes,
-          videoMinutes ? Math.max(5, videoMinutes + 5) : 120
+          videoMinutes ? Math.max(5, videoMinutes + 5) : 90
         ),
       });
 
@@ -541,7 +745,120 @@ export async function fetchTwitchTranscriptAndMetadata(
       if (err instanceof TwitchAccessError) {
         throw err;
       }
-      // If monthly budget exceeded or Apify timed out/errored, fall through cleanly to metadata + worker Whisper
+      primaryError = err instanceof Error ? err : new Error(String(err));
+    }
+  } else if (
+    token &&
+    parsed.kind === "vod" &&
+    collectedMetadata.duration &&
+    collectedMetadata.duration > 0 &&
+    transcriptActor.toLowerCase().includes("twitch-vod-transcript")
+  ) {
+    // ---- 1B. LONG TWITCH VOD (>90 min, e.g. 3–12h stream): Chat-Hype Windowed Parallel Apify Runs ----
+    // Scans Twitch's free chat replay in ~1s to pick the top 2–3 highest-hype windows across the
+    // entire stream, then transcribes them in parallel with VOD-absolute timestamps (~35–55s total).
+    try {
+      const clipsReq = Math.max(10, Math.min(50, options.clipsRequested ?? 20));
+      const windowCount = clipsReq >= 40 ? 3 : 2;
+      const maxTotalMinutes = Math.min(
+        Math.max(30, budgetAffordableMinutes - windowCount * 2),
+        clipsReq >= 40 ? 75 : clipsReq >= 20 ? 50 : 36
+      );
+      const windowMinutes = Math.max(
+        12,
+        Math.min(30, Math.floor(maxTotalMinutes / windowCount))
+      );
+
+      const hypeWindows = await detectTwitchHypeWindows(
+        parsed.videoId,
+        collectedMetadata.duration,
+        windowCount,
+        windowMinutes
+      );
+
+      const perWindowChargeCap = Number(
+        Math.max(
+          0.08,
+          Math.min(maxRunChargeUsd / Math.max(1, hypeWindows.length), 0.3)
+        ).toFixed(4)
+      );
+
+      const windowResults = await Promise.allSettled(
+        hypeWindows.map(async (win) => {
+          const input = buildTwitchActorInput(transcriptActor, canonicalUrl, {
+            language: options.preferredLanguage,
+            startMinute: win.startMinute,
+            endMinute: win.endMinute,
+            maxDurationMinutes: win.endMinute - win.startMinute + 2,
+          });
+          const run = await runApifyTwitchActor({
+            token,
+            actorId: transcriptActor,
+            input,
+            maxRunChargeUsd: perWindowChargeCap,
+            memoryMbytes: 2048,
+            waitForFinishSecs: Math.min(150, waitSecs),
+          });
+          return parseTwitchActorItem(run.item);
+        })
+      );
+
+      const mergedSegments: TranscriptSegment[] = [];
+      let detectedLang: string | null = null;
+
+      for (const settled of windowResults) {
+        if (settled.status === "fulfilled") {
+          const parsedWin = settled.value;
+          collectedMetadata = mergeMetadata(parsedWin.metadata, collectedMetadata);
+          if (parsedWin.accessError) {
+            throw parsedWin.accessError;
+          }
+          if (parsedWin.metadata.language && !detectedLang) {
+            detectedLang = parsedWin.metadata.language;
+          }
+          mergedSegments.push(...parsedWin.segments);
+        } else if (settled.reason instanceof TwitchAccessError) {
+          throw settled.reason;
+        } else if (!primaryError) {
+          primaryError =
+            settled.reason instanceof Error
+              ? settled.reason
+              : new Error(String(settled.reason));
+        }
+      }
+
+      if (mergedSegments.length > 0) {
+        // Sort chronologically and remove any duplicate timestamps across windows
+        mergedSegments.sort((a, b) => a.start - b.start || a.end - b.end);
+        const deduped: TranscriptSegment[] = [];
+        for (const seg of mergedSegments) {
+          const prev = deduped[deduped.length - 1];
+          if (prev && Math.abs(prev.start - seg.start) < 0.25 && prev.text === seg.text) {
+            continue;
+          }
+          deduped.push(seg);
+        }
+
+        return {
+          kind: parsed.kind,
+          videoId: parsed.videoId,
+          canonicalUrl,
+          title: collectedMetadata.title,
+          duration: collectedMetadata.duration,
+          thumbnail: collectedMetadata.thumbnail,
+          channel: collectedMetadata.channel,
+          game: collectedMetadata.game,
+          language: detectedLang ?? collectedMetadata.language ?? options.preferredLanguage ?? "en",
+          segments: deduped,
+          hasTranscript: true,
+          truncated: true,
+          actorUsed: `${transcriptActor} (${hypeWindows.length} hype windows)`,
+        };
+      }
+    } catch (err) {
+      if (err instanceof TwitchAccessError) {
+        throw err;
+      }
       primaryError = err instanceof Error ? err : new Error(String(err));
     }
   }
@@ -611,7 +928,7 @@ export async function fetchTwitchTranscriptAndMetadata(
       truncated: false,
       actorUsed: primaryError
         ? `${transcriptActor} (fallback: worker-whisper)`
-        : !canFitWithinApifyRunCap
+        : !canTranscribeFullVodOnApify
           ? "worker-whisper (long-vod)"
           : "twitch-gql -> worker-whisper",
     };

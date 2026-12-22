@@ -692,6 +692,7 @@ export async function POST(request: Request) {
           preferredLanguage:
             input.language && input.language !== "auto" ? input.language : undefined,
           knownDurationSeconds: twitchMeta?.durationSeconds ?? null,
+          clipsRequested: input.clips_requested,
         }
       );
 

@@ -7,6 +7,7 @@ import {
   DEFAULT_TWITCH_TRANSCRIPT_ACTOR,
   buildTwitchActorInput,
   parseTwitchActorItem,
+  selectTwitchHypeWindows,
 } from "../twitch";
 import { createViralMontageSchema } from "../../viral-montage/types";
 
@@ -155,6 +156,41 @@ describe("Apify Twitch actors — input builder, output normalization & access e
     const gone = classifyTwitchAccessError(null, "VOD was not found or expired");
     assert.ok(gone instanceof TwitchAccessError);
     assert.equal(gone.code, "TWITCH_UNAVAILABLE");
+  });
+
+  it("builds verified input schema with startMinute/endMinute windows for long VODs", () => {
+    const input = buildTwitchActorInput(
+      DEFAULT_TWITCH_TRANSCRIPT_ACTOR,
+      "https://www.twitch.tv/videos/2964129264",
+      { language: "en", startMinute: 45, endMinute: 70 }
+    );
+    assert.deepEqual(input.videoUrls, ["https://www.twitch.tv/videos/2964129264"]);
+    assert.equal(input.startMinute, 45);
+    assert.equal(input.endMinute, 70);
+    assert.equal(input.maxDurationMinutes, 25);
+  });
+
+  it("selects non-overlapping chat-hype windows across a 9h45m VOD with evenly spaced fallback", () => {
+    const windows = selectTwitchHypeWindows(
+      35_140,
+      [
+        { offsetSec: 800, score: 0.35 },
+        { offsetSec: 900, score: 0.32 }, // overlaps first window — should be skipped
+        { offsetSec: 13_900, score: 0.28 },
+        { offsetSec: 28_000, score: 0.25 },
+      ],
+      3,
+      25
+    );
+    assert.equal(windows.length, 3);
+    assert.ok(windows[0]!.endMinute <= windows[1]!.startMinute);
+    assert.ok(windows[1]!.endMinute <= windows[2]!.startMinute);
+    assert.ok(windows[2]!.endMinute <= Math.ceil(35_140 / 60));
+
+    // Empty chat fallback still produces 3 non-overlapping evenly spaced windows
+    const fallback = selectTwitchHypeWindows(35_140, [], 3, 25);
+    assert.equal(fallback.length, 3);
+    assert.ok(fallback[0]!.endMinute <= fallback[1]!.startMinute);
   });
 
   it("accepts Twitch VOD & Clip sources in Viral Montage schema (including >32-char clip slugs)", () => {

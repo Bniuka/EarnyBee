@@ -299,6 +299,26 @@ class WorkerRepository:
         rows = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
         return rows[0] if rows else {"ok": False}
 
+    def refund_analysis_credits(
+        self,
+        reservation_id: str,
+        job_id: str,
+        note: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Atomically refunds reserved analysis fee (idempotent) if transcription fails on the worker."""
+        res = self.client.rpc(
+            "refund_credits",
+            {
+                "p_reservation_id": reservation_id,
+                "p_idempotency_key": f"analysis_refund:{job_id}",
+                "p_amount": None,
+                "p_clip_id": None,
+                "p_note": note or "Automatic analysis fee refund after transcription failure",
+            },
+        ).execute()
+        rows = res.data if isinstance(res.data, list) else ([res.data] if res.data else [])
+        return rows[0] if rows else {"ok": False}
+
     # ------------------------------------------------------------------
     # Usage Events & Credits
     # ------------------------------------------------------------------

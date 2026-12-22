@@ -735,6 +735,10 @@ export function NewProjectWorkflow() {
                 "AI clip selection failed. Any unused credits were refunded."
             );
             setJobStatus("failed");
+            setPhase("configure");
+            if (typeof window !== "undefined") {
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }
             void refreshBalance();
             return;
           }
@@ -760,6 +764,10 @@ export function NewProjectWorkflow() {
               : "AI clip selection failed."
           );
           setJobStatus("failed");
+          setPhase("configure");
+          if (typeof window !== "undefined") {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
           return;
         }
       }
@@ -771,6 +779,12 @@ export function NewProjectWorkflow() {
         setErrorBanner(
           data.job.error_message ?? "Processing failed. Any unused credits were refunded."
         );
+        if (phase === "analyzing") {
+          setPhase("configure");
+          if (typeof window !== "undefined") {
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }
+        }
         void refreshBalance();
       }
     } catch {

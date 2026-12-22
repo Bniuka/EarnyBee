@@ -820,6 +820,54 @@ export function ProjectDetailStudio({ projectId }: { projectId: string }) {
     };
   }, [isDemo, jobId, loadProject, refreshBalance]);
 
+  // Guarded auto-trigger: if worker finished Whisper transcription (status='analyzing', 0 clips),
+  // automatically kick off Gemini clip selection once so opening /projects/[id] never stalls.
+  const triggeredSelectionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (
+      isDemo ||
+      loading ||
+      !jobId ||
+      !UUID_REGEX.test(jobId) ||
+      jobStatus !== "analyzing" ||
+      clips.length > 0 ||
+      triggeredSelectionRef.current === jobId
+    ) {
+      return;
+    }
+    triggeredSelectionRef.current = jobId;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/jobs/${jobId}/select-clips`, {
+          method: "POST",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        if (!res.ok) {
+          setJobStatus("failed");
+          setJobErrorMessage(
+            data.message ?? "AI clip selection failed. Any unused credits were refunded."
+          );
+          void refreshBalance();
+          return;
+        }
+        void loadProject();
+        void refreshBalance();
+      } catch (err) {
+        if (cancelled) return;
+        setJobStatus("failed");
+        setJobErrorMessage(
+          err instanceof Error ? err.message : "AI clip selection failed."
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [clips.length, isDemo, jobId, jobStatus, loadProject, loading, refreshBalance]);
+
   // Fallback polling while job is actively processing so progress & completion always update live
   useEffect(() => {
     if (isDemo || !jobId || !UUID_REGEX.test(jobId)) return;

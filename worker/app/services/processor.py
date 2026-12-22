@@ -29,7 +29,10 @@ from app.services.captions import (
 )
 from app.services.ffmpeg_renderer import EditorialMixRenderConfig, render_vertical_clip
 from app.services.reframe import compute_9x16_reframe_plan
-from app.services.transcriber import transcribe_with_groq_whisper
+from app.services.transcriber import (
+    transcribe_long_remote_windows,
+    transcribe_with_groq_whisper,
+)
 from app.services.voiceover import (
     NARRATOR_START_DELAY_SECONDS,
     HookVoiceoverResult,
@@ -113,6 +116,25 @@ def _resolve_dimensions(resolution: str, settings: Settings) -> Tuple[int, int]:
     if resolution == "1080p":
         return (1080, 1920)
     return (settings.output_width, settings.output_height)
+
+
+def _refund_analysis_fee_if_reserved(
+    repo: WorkerRepository,
+    job: Dict[str, Any],
+    reason: str,
+) -> None:
+    """Safety net: if a transcribing job fails on the worker, refund its reserved analysis fee once."""
+    reservation_id = job.get("analysis_reservation_id")
+    if not reservation_id:
+        return
+    try:
+        repo.refund_analysis_credits(
+            str(reservation_id),
+            str(job["id"]),
+            note=f"Automatic analysis fee refund: {reason[:120]}",
+        )
+    except Exception as refund_exc:
+        logger.exception("Failed analysis refund for job %s: %s", job.get("id"), refund_exc)
 
 
 def _refund_remaining_reserved_clips(
@@ -264,8 +286,15 @@ def process_job(
 
         known_duration = float(project.get("duration_seconds") or 0.0)
         # Smart hybrid strategy:
+        #  - Long remote VODs (> 25 min) needing Whisper transcription: range-download ONLY top
+        #    hype highlight windows (~22.5 min total < 1,800s Groq ASPH limit) instead of the full VOD!
         #  - Videos <= 20 min (or already cached): full yt-dlp download ONCE (1-3 MiB/s) + 0s reuse
-        #  - Long videos > 20 min: clip-only range download (~1.5 MB per clip instead of 650 MB)
+        #  - Long videos > 20 min (preview/export): clip-only range download (~1.5 MB per clip)
+        use_long_windowed_transcription = (
+            use_youtube_download
+            and job_status == "transcribing"
+            and known_duration > 1500.0
+        )
         use_youtube_clip_ranges = (
             use_youtube_download
             and job_status != "transcribing"
@@ -356,7 +385,7 @@ def process_job(
                 full_path = _ensure_full_youtube_source(max_height)
                 return full_path, start_t, end_t
 
-        if not use_youtube_clip_ranges:
+        if not use_youtube_clip_ranges and not use_long_windowed_transcription:
             if use_youtube_download:
                 _ensure_full_youtube_source(
                     default_yt_height,
@@ -395,13 +424,32 @@ def process_job(
         # BRANCH A: Whisper / Groq Transcription
         # ------------------------------------------------------------------
         if job_status == "transcribing":
-            repo.update_job(job_id, status="transcribing", progress=25)
-            segments = transcribe_with_groq_whisper(
-                source_video=local_source,
-                work_dir=work_dir,
-                settings=settings,
-                language=project.get("language"),
-            )
+            repo.update_job(job_id, status="transcribing", progress=18)
+            if use_long_windowed_transcription:
+                def _on_win_progress(pct: int) -> None:
+                    try:
+                        repo.update_job(job_id, progress=pct)
+                    except Exception:
+                        pass
+
+                segments = transcribe_long_remote_windows(
+                    source_url=str(source_url),
+                    source_type=source_type,
+                    video_id=str(project.get("video_id") or "") or None,
+                    duration_seconds=duration_seconds,
+                    work_dir=work_dir,
+                    settings=settings,
+                    language=project.get("language"),
+                    progress_callback=_on_win_progress,
+                )
+            else:
+                repo.update_job(job_id, status="transcribing", progress=25)
+                segments = transcribe_with_groq_whisper(
+                    source_video=local_source,
+                    work_dir=work_dir,
+                    settings=settings,
+                    language=project.get("language"),
+                )
             repo.save_transcript_segments(project_id, segments)
             repo.update_job(
                 job_id,
@@ -1127,6 +1175,8 @@ def process_job(
         logger.exception("Job %s failed unexpectedly: %s", job_id, exc)
         if job_status == "exporting":
             _refund_remaining_reserved_clips(repo, job, str(exc))
+        elif job_status == "transcribing":
+            _refund_analysis_fee_if_reserved(repo, job, str(exc))
         repo.update_job(job_id, status="failed", error_message=str(exc)[:500])
         return JobProcessSummary(
             job_id=job_id,

@@ -196,6 +196,9 @@ export function VideoProcessingStage({
       setSmoothProgress(100);
       return;
     }
+    if (status === "failed") {
+      return;
+    }
     const base = Math.max(8, Math.min(96, progress));
     setSmoothProgress((prev) => Math.max(prev, base));
 
@@ -256,11 +259,27 @@ export function VideoProcessingStage({
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
           <div className="flex items-center gap-2.5">
             <span className="relative flex h-2.5 w-2.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400 opacity-75" />
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-cyan-400" />
+              {status !== "failed" && (
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400 opacity-75" />
+              )}
+              <span
+                className={cn(
+                  "relative inline-flex h-2.5 w-2.5 rounded-full",
+                  status === "failed" ? "bg-rose-400" : "bg-cyan-400"
+                )}
+              />
             </span>
-            <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-cyan-300">
-              {mode === "exporting" ? "EARNYBEE RENDER ENGINE LIVE" : "EARNYBEE AI STUDIO WORKING"}
+            <span
+              className={cn(
+                "font-mono text-[11px] font-semibold uppercase tracking-[0.18em]",
+                status === "failed" ? "text-rose-300" : "text-cyan-300"
+              )}
+            >
+              {status === "failed"
+                ? "EARNYBEE JOB FAILED"
+                : mode === "exporting"
+                  ? "EARNYBEE RENDER ENGINE LIVE"
+                  : "EARNYBEE AI STUDIO WORKING"}
             </span>
             <span className="hidden rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 font-mono text-[10px] text-zinc-300 sm:inline-flex">
               {status.replace(/_/g, " ").toUpperCase()}
@@ -340,9 +359,11 @@ export function VideoProcessingStage({
                 </p>
               )}
               <h2 className="mt-1 font-display text-xl font-bold tracking-tight text-white sm:text-2xl">
-                {mode === "exporting"
-                  ? "Rendering your selected viral clips..."
-                  : "Finding your best moments..."}
+                {status === "failed"
+                  ? "Processing could not complete"
+                  : mode === "exporting"
+                    ? "Rendering your selected viral clips..."
+                    : "Finding your best moments..."}
               </h2>
               <p className="mt-1 text-xs text-zinc-400 sm:text-sm">
                 {subtitle ??
