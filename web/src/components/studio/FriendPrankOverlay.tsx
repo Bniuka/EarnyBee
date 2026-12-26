@@ -7,7 +7,7 @@ import { createBrowserSupabaseClient } from "@/lib/supabase/client";
  * Toggle this to `false` anytime to instantly disable the friend prank globally.
  * Add or remove emails in `PRANK_TARGET_EMAILS` (all lowercase).
  */
-export const FRIEND_PRANK_ENABLED = true;
+export const FRIEND_PRANK_ENABLED = false;
 
 export const PRANK_TARGET_EMAILS = new Set<string>([
   "sammusayuru2009dinsitha2009@gmail.com",
