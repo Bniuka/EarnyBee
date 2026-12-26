@@ -23,6 +23,7 @@ import {
   createBrowserSupabaseClient,
 } from "@/lib/supabase/client";
 import { BuyCreditsModal } from "./BuyCreditsModal";
+import { useIsFriendPrankUser } from "./FriendPrankOverlay";
 import { formatCredits, formatResetDate, useStudio } from "./StudioContext";
 
 const NAV_ITEMS = [
@@ -81,6 +82,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
     refreshBalance,
   } = useStudio();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const isFriendPrankUser = useIsFriendPrankUser();
 
   const handleSignOut = async () => {
     clearRememberMePreference();
@@ -102,6 +104,18 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
         >
           <BrandLogo variant="lockup" size="sm" />
         </Link>
+
+        {isFriendPrankUser && (
+          <div className="mt-2.5 rounded-xl border border-amber-400/40 bg-gradient-to-r from-amber-500/20 via-yellow-500/15 to-amber-700/20 px-3 py-2 text-xs shadow-[0_0_20px_rgba(245,158,11,0.18)]">
+            <div className="flex items-center gap-1.5 font-extrabold text-amber-300">
+              <span>💩</span>
+              <span>EarnyPoop VIP</span>
+            </div>
+            <p className="mt-0.5 text-[11px] font-medium text-amber-100/80">
+              Certified Poop Creator™
+            </p>
+          </div>
+        )}
 
         {/* Navigation with glowing active pill */}
         <nav className="mt-6 space-y-1.5" aria-label="Studio navigation">

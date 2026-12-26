@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import { AffiliateRefTracker } from "./AffiliateRefTracker";
 import { BuyCreditsModal } from "./BuyCreditsModal";
+import { FriendPrankOverlay } from "./FriendPrankOverlay";
 import { StudioShell } from "./StudioShell";
 
 const STANDALONE_ROUTES = new Set([
@@ -31,6 +32,7 @@ export function AppShellRouter({ children }: { children: React.ReactNode }) {
         <AffiliateRefTracker />
         {children}
         <BuyCreditsModal />
+        <FriendPrankOverlay />
       </>
     );
   }
@@ -39,6 +41,7 @@ export function AppShellRouter({ children }: { children: React.ReactNode }) {
     <>
       <AffiliateRefTracker />
       <StudioShell>{children}</StudioShell>
+      <FriendPrankOverlay />
     </>
   );
 }
