@@ -5,6 +5,7 @@ import {
   CLIP_DURATIONS,
   CLIP_STYLES,
   calculatePrice,
+  formatClipStyleLabel,
 } from "@/lib/pricing";
 import {
   formatCredits,
@@ -209,7 +210,15 @@ export default function PricingPage() {
                     <tr key={`${duration}-${style}`} className="hover:bg-white/[0.02]">
                       <td className="py-3 pr-4 font-medium text-zinc-100">
                         {duration}s ·{" "}
-                        <span className="capitalize text-violet-300">{style}</span>
+                        <span
+                          className={
+                            style === "viral_pro"
+                              ? "font-semibold text-fuchsia-300"
+                              : "text-violet-300"
+                          }
+                        >
+                          {formatClipStyleLabel(style)}
+                        </span>
                       </td>
                       <td className="px-4 py-3 text-right text-zinc-300">
                         {formatCredits(r10.perClipCost)} cr

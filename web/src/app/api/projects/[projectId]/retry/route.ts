@@ -36,7 +36,9 @@ function normalizeResolution(value: unknown): ClipResolution {
 }
 
 function normalizeClipStyle(value: unknown): ClipStyle {
-  return value === "normal" ? "normal" : "premium";
+  if (value === "normal") return "normal";
+  if (value === "viral_pro") return "viral_pro";
+  return "premium";
 }
 
 function normalizeClipDuration(value: unknown): ClipDurationSeconds {

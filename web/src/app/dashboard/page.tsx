@@ -508,9 +508,13 @@ export default function DashboardPage() {
                             {project.clipsCount} clips
                           </span>
                           {project.latestJob && (
-                            <span className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 capitalize">
-                              {project.latestJob.clip_style} ·{" "}
-                              {project.latestJob.resolution}
+                            <span className="rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1">
+                              {project.latestJob.clip_style === "viral_pro"
+                                ? "Viral Pro"
+                                : project.latestJob.clip_style === "normal"
+                                  ? "Normal"
+                                  : "Premium"}{" "}
+                              · {project.latestJob.resolution}
                             </span>
                           )}
                         </div>

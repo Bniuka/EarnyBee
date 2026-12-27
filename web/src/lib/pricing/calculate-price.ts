@@ -1,5 +1,6 @@
 import {
   DEFAULT_PRICING_CONFIG,
+  formatClipStyleLabel,
   type ClipDurationSeconds,
   type ClipResolution,
   type ClipStyle,
@@ -272,7 +273,7 @@ export function calculatePrice(
     const baseClipCost = roundToNumeric2(durationCost + styleCost);
     lineItems.push({
       key: "clips_base",
-      label: `${clipCount} × ${options.duration}s ${options.style === "premium" ? "Premium" : "Normal"} clips`,
+      label: `${clipCount} × ${options.duration}s ${formatClipStyleLabel(options.style)} clips`,
       detail: `${baseClipCost} cr/clip (${durationCost} duration + ${styleCost} style)`,
       credits: roundToNumeric2(baseClipCost * clipCount),
       kind: "charge",

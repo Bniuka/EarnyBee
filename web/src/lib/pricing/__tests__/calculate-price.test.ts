@@ -59,7 +59,7 @@ describe("roundUpToHalf / roundUpToIncrement", () => {
   });
 });
 
-describe("calculatePrice — all 12 duration × style × resolution combinations", () => {
+describe("calculatePrice — all 27 duration × style × resolution combinations", () => {
   const EXPECTED_PER_CLIP: Record<
     `${ClipDurationSeconds}-${ClipStyle}-${ClipResolution}`,
     number
@@ -70,18 +70,27 @@ describe("calculatePrice — all 12 duration × style × resolution combinations
     "20-premium-480p": 7.5,
     "20-premium-720p": 7.5,
     "20-premium-1080p": 8.5,
+    "20-viral_pro-480p": 10.5,
+    "20-viral_pro-720p": 10.5,
+    "20-viral_pro-1080p": 11.5,
     "40-normal-480p": 7.5,
     "40-normal-720p": 7.5,
     "40-normal-1080p": 8.5,
     "40-premium-480p": 10.0,
     "40-premium-720p": 10.0,
     "40-premium-1080p": 11.0,
+    "40-viral_pro-480p": 13.0,
+    "40-viral_pro-720p": 13.0,
+    "40-viral_pro-1080p": 14.0,
     "60-normal-480p": 10.0,
     "60-normal-720p": 10.0,
     "60-normal-1080p": 11.0,
     "60-premium-480p": 12.5,
     "60-premium-720p": 12.5,
     "60-premium-1080p": 13.5,
+    "60-viral_pro-480p": 15.5,
+    "60-viral_pro-720p": 15.5,
+    "60-viral_pro-1080p": 16.5,
   };
 
   it("computes exact per-clip costs and 10 / 20 / 50 clip totals for every combination", () => {

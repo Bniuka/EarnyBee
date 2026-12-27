@@ -25,6 +25,18 @@ class EditorialMixRenderConfig:
 
 
 @dataclass
+class ViralProRenderConfig:
+    segments: Sequence[Dict[str, Any]]
+    clip_start: float
+    clip_end: float
+    category: Optional[str] = None
+    hook_title: Optional[str] = None
+    music_enabled: bool = True
+    music_volume_percent: Optional[int] = None
+    used_music_counts: Optional[Dict[str, int]] = None
+
+
+@dataclass
 class RenderedClipArtifacts:
     video_path: Path
     thumbnail_path: Path
@@ -271,6 +283,7 @@ def render_vertical_clip(
     narrator_delay_seconds: float = 0.06,
     ffmpeg_threads: Optional[int] = None,
     editorial_mix_config: Optional[EditorialMixRenderConfig] = None,
+    viral_pro_config: Optional[ViralProRenderConfig] = None,
 ) -> RenderedClipArtifacts:
     """
     Cuts [start_time, end_time], reframes to 9:16 at the requested resolution
@@ -440,12 +453,14 @@ def render_vertical_clip(
 
     # Build filter_complex: Video + Audio
     fc_parts: list[str] = []
-    # When Editorial Mix is active, hold aux ASS overlays (HookBanner/Narrator/Watermark)
-    # until Pass 2 so difference blending operates strictly on the raw video pixels.
-    use_editorial_mix = editorial_mix_config is not None
+    # When Editorial Mix or Viral Pro is active, hold aux ASS overlays (HookBanner/Narrator/Watermark)
+    # until Pass 2 so pixel-level VFX, color gradients, and difference blending run on raw pixels.
+    use_viral_pro = viral_pro_config is not None
+    use_editorial_mix = (editorial_mix_config is not None) and (not use_viral_pro)
+    use_two_pass = use_viral_pro or use_editorial_mix
     overlay_suffix = (
         ("," + ",".join(overlay_vf_parts))
-        if (overlay_vf_parts and not use_editorial_mix)
+        if (overlay_vf_parts and not use_two_pass)
         else ""
     )
 
@@ -584,12 +599,16 @@ def render_vertical_clip(
     resolved_threads = max(1, int(ffmpeg_threads)) if ffmpeg_threads and ffmpeg_threads > 0 else 0
 
     pass1_output = (
-        output_video_path.with_name(f"{output_video_path.stem}.edbase.mp4")
-        if use_editorial_mix
-        else output_video_path
+        output_video_path.with_name(f"{output_video_path.stem}.vpbase.mp4")
+        if use_viral_pro
+        else (
+            output_video_path.with_name(f"{output_video_path.stem}.edbase.mp4")
+            if use_editorial_mix
+            else output_video_path
+        )
     )
-    pass1_preset = "ultrafast" if use_editorial_mix else preset
-    pass1_crf = 15 if use_editorial_mix else crf
+    pass1_preset = "ultrafast" if use_two_pass else preset
+    pass1_crf = 15 if use_two_pass else crf
 
     cmd += [
         "-t",
@@ -609,9 +628,9 @@ def render_vertical_clip(
         "-crf",
         str(pass1_crf),
         "-maxrate",
-        max_bitrate if not use_editorial_mix else "12000k",
+        max_bitrate if not use_two_pass else "12000k",
         "-bufsize",
-        buf_size if not use_editorial_mix else "24000k",
+        buf_size if not use_two_pass else "24000k",
         "-threads",
         str(resolved_threads),
         "-pix_fmt",
@@ -627,9 +646,39 @@ def render_vertical_clip(
         str(pass1_output),
     ]
 
-    _run_ffmpeg(cmd, "render_vertical_clip_base" if use_editorial_mix else "render_vertical_clip")
+    _run_ffmpeg(cmd, "render_vertical_clip_base" if use_two_pass else "render_vertical_clip")
 
-    if use_editorial_mix and editorial_mix_config is not None:
+    if use_viral_pro and viral_pro_config is not None:
+        from app.services.viral_pro.pipeline import render_viral_pro_over_video
+
+        try:
+            render_viral_pro_over_video(
+                base_video_path=pass1_output,
+                output_video_path=output_video_path,
+                ffmpeg_bin=ffmpeg,
+                settings=settings,
+                segments=viral_pro_config.segments,
+                clip_start=viral_pro_config.clip_start,
+                clip_end=viral_pro_config.clip_end,
+                category=viral_pro_config.category,
+                hook_title=viral_pro_config.hook_title,
+                narrator_offset=intro_dur,
+                music_enabled=viral_pro_config.music_enabled,
+                music_volume_percent=viral_pro_config.music_volume_percent,
+                used_music_counts=viral_pro_config.used_music_counts,
+                extra_video_vf=",".join(overlay_vf_parts) if overlay_vf_parts else None,
+                ffmpeg_preset=preset,
+                ffmpeg_crf=crf,
+                max_bitrate=max_bitrate,
+                buf_size=buf_size,
+                ffmpeg_threads=resolved_threads,
+            )
+        finally:
+            try:
+                pass1_output.unlink(missing_ok=True)
+            except OSError:
+                pass
+    elif use_editorial_mix and editorial_mix_config is not None:
         from app.services.editorial_mix.pipeline import render_editorial_mix_over_video
 
         try:

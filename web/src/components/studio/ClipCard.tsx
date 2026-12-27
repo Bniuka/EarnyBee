@@ -480,6 +480,7 @@ export function ClipCard({
                 >
                   <option value="normal">Normal (video only)</option>
                   <option value="premium">Premium (captions + audio)</option>
+                  <option value="viral_pro">Viral Pro (neon glow + SFX + emojis)</option>
                 </select>
               </div>
               <div>

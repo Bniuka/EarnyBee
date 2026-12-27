@@ -27,7 +27,11 @@ from app.services.captions import (
     generate_animated_ass_subtitles,
     resolve_caption_style_and_position,
 )
-from app.services.ffmpeg_renderer import EditorialMixRenderConfig, render_vertical_clip
+from app.services.ffmpeg_renderer import (
+    EditorialMixRenderConfig,
+    ViralProRenderConfig,
+    render_vertical_clip,
+)
 from app.services.reframe import compute_9x16_reframe_plan
 from app.services.transcriber import (
     transcribe_long_remote_windows,
@@ -730,7 +734,7 @@ def process_job(
             if clip.get("status") == "done" and clip.get("storage_path"):
                 continue
             c_style = str(clip.get("clip_style") or job.get("clip_style") or "premium")
-            if c_style != "premium":
+            if c_style not in ("premium", "viral_pro"):
                 continue
             c_start = float(clip["start_time"])
             c_end = float(clip["end_time"])
@@ -904,7 +908,9 @@ def process_job(
             start_t = float(clip["start_time"])
             end_t = float(clip["end_time"])
             clip_render_style = str(clip.get("clip_style") or job.get("clip_style") or "premium")
+            is_viral_pro = clip_render_style == "viral_pro"
             is_premium = clip_render_style == "premium"
+            is_enhanced = is_premium or is_viral_pro
             clip_resolution = str(clip.get("resolution") or job.get("resolution") or "480p")
             target_w, target_h = _resolve_dimensions(clip_resolution, settings)
             clip_max_height = (
@@ -954,7 +960,7 @@ def process_job(
                     start_t=start_t,
                     end_t=end_t,
                     max_height=clip_max_height,
-                    pad_seconds=6.0 if (is_premium and hook_voiceover_enabled) else 2.0,
+                    pad_seconds=6.0 if (is_enhanced and hook_voiceover_enabled) else 2.0,
                 )
 
                 # If clip-range download was used, overlap Whisper sync with OpenCV reframe
@@ -962,7 +968,7 @@ def process_job(
                     whisper_futures.get(clip_id)
                 )
                 if (
-                    is_premium
+                    is_enhanced
                     and clip_whisper_fut is None
                     and settings.groq_api_key.strip()
                     and not _transcript_has_word_timestamps(transcript_segments, start_t, end_t)
@@ -999,10 +1005,13 @@ def process_job(
                 narrator_vo: Optional[HookVoiceoverResult] = None
                 narrator_end_time: Optional[float] = None
                 editorial_mix_cfg: Optional[EditorialMixRenderConfig] = None
+                viral_pro_cfg: Optional[ViralProRenderConfig] = None
 
                 # Normal style = video clip only (no text, no sound design)
                 # Premium style = animated captions, hook banner / AI narrator voiceover, category background music
-                if is_premium:
+                # Viral Pro style = AI-directed @deagzzzshorts edit (neon glow captions, typewriter *ACTION TAGS*,
+                #                   floating emojis, color gradient flashes, camera zooms/shakes, 14 SFX & outro beat drop)
+                if is_enhanced:
                     if clip_id in narrator_futures:
                         narrator_vo = narrator_futures[clip_id].result()
                         if narrator_vo is not None:
@@ -1018,7 +1027,6 @@ def process_job(
                                 min_vo_dur,
                             )
 
-                    ass_path = work_dir / f"{clip_id}.ass"
                     clip_segments = transcript_segments
                     caption_start = start_t
                     caption_end = end_t
@@ -1029,54 +1037,90 @@ def process_job(
                             caption_start = 0.0
                             caption_end = max(0.5, end_t - start_t)
 
-                    generate_animated_ass_subtitles(
-                        segments=clip_segments,
-                        clip_start=caption_start,
-                        clip_end=caption_end,
-                        output_path=ass_path,
-                        caption_style=caption_style,
-                        caption_position=caption_position,
-                        play_res_x=target_w,
-                        play_res_y=target_h,
-                        hook_title=str(clip_hook_title) if clip_hook_title else None,
-                        category=str(clip_category) if clip_category else None,
-                        hook_banner_enabled=hook_banner_enabled,
-                        narrator_words=narrator_vo.words if narrator_vo else None,
-                        narrator_end_time=narrator_end_time,
-                        watermark_text=watermark_text,
-                    )
-                    if caption_style == "editorial_mix":
-                        scale_y = max(0.45, target_w / 1080.0)
-                        has_banner = bool(
-                            hook_banner_enabled and clip_hook_title and str(clip_hook_title).strip()
-                        )
-                        b_end = (
-                            (narrator_end_time if narrator_end_time else 3.2)
-                            if has_banner
-                            else 0.0
-                        )
-                        b_bot = int(round(360 * scale_y)) if has_banner else 0
-                        raw_overrides = clip.get("caption_overrides")
-                        editorial_mix_cfg = EditorialMixRenderConfig(
+                    if is_viral_pro:
+                        # Only burn aux ASS if optional hook banner, narrator intro captions, or watermark exist
+                        if (
+                            (hook_banner_enabled and clip_hook_title and str(clip_hook_title).strip())
+                            or narrator_vo is not None
+                            or watermark_text
+                        ):
+                            ass_path = work_dir / f"{clip_id}.ass"
+                            generate_animated_ass_subtitles(
+                                segments=[],  # Main speech captions rendered by ViralProRenderer
+                                clip_start=caption_start,
+                                clip_end=caption_end,
+                                output_path=ass_path,
+                                caption_style="editorial_mix",
+                                caption_position=caption_position,
+                                play_res_x=target_w,
+                                play_res_y=target_h,
+                                hook_title=str(clip_hook_title) if clip_hook_title else None,
+                                category=str(clip_category) if clip_category else None,
+                                hook_banner_enabled=hook_banner_enabled,
+                                narrator_words=narrator_vo.words if narrator_vo else None,
+                                narrator_end_time=narrator_end_time,
+                                watermark_text=watermark_text,
+                            )
+                        viral_pro_cfg = ViralProRenderConfig(
                             segments=clip_segments,
                             clip_start=caption_start,
                             clip_end=caption_end,
-                            caption_overrides=(
-                                raw_overrides if isinstance(raw_overrides, dict) else None
-                            ),
-                            banner_end_time=b_end,
-                            banner_bottom_y=b_bot,
-                        )
-                    clip_duration_sec = max(0.5, end_t - start_t) + (narrator_end_time or 0.0)
-                    with _PROJECT_MUSIC_USAGE_LOCK:
-                        audio_bundle = resolve_clip_audio_bundle(
                             category=str(clip_category) if clip_category else None,
-                            clip_duration_seconds=clip_duration_sec,
+                            hook_title=str(clip_hook_title) if clip_hook_title else None,
                             music_enabled=music_enabled,
                             music_volume_percent=music_volume_percent,
-                            sfx_enabled=sfx_enabled,
                             used_music_counts=used_music_counts,
                         )
+                    else:
+                        ass_path = work_dir / f"{clip_id}.ass"
+                        generate_animated_ass_subtitles(
+                            segments=clip_segments,
+                            clip_start=caption_start,
+                            clip_end=caption_end,
+                            output_path=ass_path,
+                            caption_style=caption_style,
+                            caption_position=caption_position,
+                            play_res_x=target_w,
+                            play_res_y=target_h,
+                            hook_title=str(clip_hook_title) if clip_hook_title else None,
+                            category=str(clip_category) if clip_category else None,
+                            hook_banner_enabled=hook_banner_enabled,
+                            narrator_words=narrator_vo.words if narrator_vo else None,
+                            narrator_end_time=narrator_end_time,
+                            watermark_text=watermark_text,
+                        )
+                        if caption_style == "editorial_mix":
+                            scale_y = max(0.45, target_w / 1080.0)
+                            has_banner = bool(
+                                hook_banner_enabled and clip_hook_title and str(clip_hook_title).strip()
+                            )
+                            b_end = (
+                                (narrator_end_time if narrator_end_time else 3.2)
+                                if has_banner
+                                else 0.0
+                            )
+                            b_bot = int(round(360 * scale_y)) if has_banner else 0
+                            raw_overrides = clip.get("caption_overrides")
+                            editorial_mix_cfg = EditorialMixRenderConfig(
+                                segments=clip_segments,
+                                clip_start=caption_start,
+                                clip_end=caption_end,
+                                caption_overrides=(
+                                    raw_overrides if isinstance(raw_overrides, dict) else None
+                                ),
+                                banner_end_time=b_end,
+                                banner_bottom_y=b_bot,
+                            )
+                        clip_duration_sec = max(0.5, end_t - start_t) + (narrator_end_time or 0.0)
+                        with _PROJECT_MUSIC_USAGE_LOCK:
+                            audio_bundle = resolve_clip_audio_bundle(
+                                category=str(clip_category) if clip_category else None,
+                                clip_duration_seconds=clip_duration_sec,
+                                music_enabled=music_enabled,
+                                music_volume_percent=music_volume_percent,
+                                sfx_enabled=sfx_enabled,
+                                used_music_counts=used_music_counts,
+                            )
 
                 local_mp4 = work_dir / f"{clip_id}.mp4"
                 local_jpg = work_dir / f"{clip_id}.jpg"
@@ -1100,6 +1144,7 @@ def process_job(
                     narrator_delay_seconds=NARRATOR_START_DELAY_SECONDS,
                     ffmpeg_threads=ffmpeg_threads_per_worker,
                     editorial_mix_config=editorial_mix_cfg,
+                    viral_pro_config=viral_pro_cfg,
                 )
 
                 remote_mp4 = f"{user_id}/{project_id}/{clip_id}.mp4"

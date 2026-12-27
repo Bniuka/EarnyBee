@@ -610,6 +610,7 @@ function VerticalClipShowpieceCard({
                     onChange={(e) => setClipStyle(e.target.value as ClipStyle)}
                     className="rounded-lg border border-white/12 bg-zinc-900 px-2 py-1.5 text-xs text-white"
                   >
+                    <option value="viral_pro">Viral Pro</option>
                     <option value="premium">Premium</option>
                     <option value="normal">Normal</option>
                   </select>

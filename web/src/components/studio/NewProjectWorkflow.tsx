@@ -16,6 +16,8 @@ import {
   CLIP_STYLES,
   calculatePrice,
   evaluateCreditCoverage,
+  formatClipStyleLabel,
+  isEnhancedClipStyle,
   type ClipDurationSeconds,
   type ClipResolution,
   type ClipStyle,
@@ -54,6 +56,7 @@ import {
   useStudio,
 } from "./StudioContext";
 import { VideoProcessingStage } from "./VideoProcessingStage";
+import { ViralProShowcasePreview } from "./ViralProShowcasePreview";
 
 type SourceTab = "youtube" | "twitch" | "upload" | "google_drive";
 type WorkflowPhase = "configure" | "analyzing" | "select" | "exporting";
@@ -270,12 +273,11 @@ export function NewProjectWorkflow() {
   const [layoutMode, setLayoutMode] = useState<ReframeLayoutMode>("auto");
   const [language, setLanguage] = useState("auto");
 
+  const enhancedStyle = isEnhancedClipStyle(clipStyle);
   const hookBannerEnabled =
-    clipStyle === "premium" &&
-    (introHookMode === "banner" || introHookMode === "both");
+    enhancedStyle && (introHookMode === "banner" || introHookMode === "both");
   const hookVoiceoverEnabled =
-    clipStyle === "premium" &&
-    (introHookMode === "voiceover" || introHookMode === "both");
+    enhancedStyle && (introHookMode === "voiceover" || introHookMode === "both");
 
   // STEP 5-8: Active Job & Clips state
   const [submittingAnalysis, setSubmittingAnalysis] = useState(false);
@@ -495,7 +497,7 @@ export function NewProjectWorkflow() {
             clips_requested: clipCount,
             rights_confirmed: true,
             preferred_language: language !== "auto" ? language : undefined,
-            music_enabled: clipStyle === "premium" ? musicEnabled : false,
+            music_enabled: enhancedStyle ? musicEnabled : false,
             music_volume: musicVolume,
             hook_banner_enabled: hookBannerEnabled,
             hook_voiceover_enabled: hookVoiceoverEnabled,
@@ -531,7 +533,7 @@ export function NewProjectWorkflow() {
             clips_requested: clipCount,
             rights_confirmed: true,
             preferred_language: language !== "auto" ? language : undefined,
-            music_enabled: clipStyle === "premium" ? musicEnabled : false,
+            music_enabled: enhancedStyle ? musicEnabled : false,
             music_volume: musicVolume,
             hook_banner_enabled: hookBannerEnabled,
             hook_voiceover_enabled: hookVoiceoverEnabled,
@@ -588,7 +590,7 @@ export function NewProjectWorkflow() {
           prioritize_best_moments: prioritizeBestMoments,
           caption_style: captionStyle,
           caption_position: captionPosition,
-          music_enabled: clipStyle === "premium" ? musicEnabled : false,
+          music_enabled: enhancedStyle ? musicEnabled : false,
           music_volume: musicVolume,
           language,
           hook_banner_enabled: hookBannerEnabled,
@@ -853,7 +855,7 @@ export function NewProjectWorkflow() {
           Object.keys(clipCaptionOverrides).length > 0
             ? { clip_caption_overrides: clipCaptionOverrides }
             : {}),
-          music_enabled: clipStyle === "premium" ? musicEnabled : false,
+          music_enabled: enhancedStyle ? musicEnabled : false,
           music_volume: musicVolume,
           hook_banner_enabled: hookBannerEnabled,
           hook_voiceover_enabled: hookVoiceoverEnabled,
@@ -1446,54 +1448,82 @@ export function NewProjectWorkflow() {
                 </div>
               </div>
 
-              {/* Choice 3: Style */}
+              {/* Choice 3: Editing Level / Style */}
               <div className="mt-5">
                 <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                  Style
+                  Editing Level
                 </label>
-                <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                <div className="mt-2 grid gap-3 sm:grid-cols-3">
                   {CLIP_STYLES.map((st) => {
                     const selected = clipStyle === st;
                     const cost = pricingConfig.styleCosts[st];
+                    const isViralPro = st === "viral_pro";
                     return (
                       <button
                         key={st}
                         type="button"
-                        onClick={() => setClipStyle(st)}
-                        className={`rounded-xl border p-4 text-left transition ${
+                        onClick={() => {
+                          setClipStyle(st);
+                          if (st === "viral_pro") {
+                            setIntroHookMode("none");
+                          } else if (st === "premium" && introHookMode === "none") {
+                            setIntroHookMode("banner");
+                          }
+                        }}
+                        className={`relative rounded-xl border p-4 text-left transition ${
                           selected
-                            ? "border-violet-400/70 bg-violet-500/15 ring-1 ring-violet-400/40"
-                            : "border-white/10 bg-white/[0.02] hover:border-white/20"
+                            ? isViralPro
+                              ? "border-fuchsia-400/80 bg-gradient-to-br from-fuchsia-500/20 via-violet-500/15 to-cyan-500/15 ring-1 ring-fuchsia-400/50 shadow-[0_0_24px_rgba(236,72,153,0.22)]"
+                              : "border-violet-400/70 bg-violet-500/15 ring-1 ring-violet-400/40"
+                            : isViralPro
+                              ? "border-fuchsia-400/25 bg-fuchsia-500/[0.04] hover:border-fuchsia-400/50"
+                              : "border-white/10 bg-white/[0.02] hover:border-white/20"
                         }`}
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="text-base font-semibold capitalize text-white">
-                            {st}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-base font-semibold text-white">
+                            {formatClipStyleLabel(st)}
+                            {isViralPro && (
+                              <span className="rounded-full bg-gradient-to-r from-fuchsia-500 to-amber-400 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wider text-zinc-950">
+                                Hot
+                              </span>
+                            )}
                           </span>
-                          <span className="rounded-lg bg-white/10 px-2 py-0.5 text-xs font-semibold tabular-nums text-violet-200">
+                          <span
+                            className={`rounded-lg px-2 py-0.5 text-xs font-semibold tabular-nums ${
+                              isViralPro
+                                ? "bg-fuchsia-500/25 text-fuchsia-200"
+                                : "bg-white/10 text-violet-200"
+                            }`}
+                          >
                             +{formatCredits(cost)} cr
                           </span>
                         </div>
-                        <p className="mt-1.5 text-xs text-zinc-400">
+                        <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
                           {st === "normal"
                             ? "Clean vertical 9:16 video clip only — no text, no sound design."
-                            : "Animated word-by-word captions, viral headline or deep male AI narrator intro, ducked category music & effects."}
+                            : st === "premium"
+                              ? "Animated word-by-word captions, viral headline or AI narrator intro, and ducked category music."
+                              : "Hyper-viral Shorts edit: glowing multi-color neon captions, typewriter *ACTION TAGS*, emojis, color gradient flashes, zooms, viral SFX & beat-drop outro."}
                         </p>
                       </button>
                     );
                   })}
                 </div>
+                {clipStyle === "viral_pro" && <ViralProShowcasePreview />}
               </div>
 
               {/* Intro Hook Option (Viral Headline vs Deep Male AI Voiceover) */}
-              {clipStyle === "premium" && (
+              {enhancedStyle && (
                 <div className="mt-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                       Intro Hook
                     </label>
                     <span className="text-[11px] text-zinc-400">
-                      Included free with Premium style
+                      {clipStyle === "viral_pro"
+                        ? "Optional — Viral Pro starts fast with neon action tags by default"
+                        : "Included free with Premium style"}
                     </span>
                   </div>
                   <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
@@ -1663,11 +1693,16 @@ export function NewProjectWorkflow() {
                           onChange={setCaptionStyle}
                           position={captionPosition}
                           onPositionChange={setCaptionPosition}
-                          disabled={clipStyle === "normal"}
+                          disabled={clipStyle !== "premium"}
                         />
                         {clipStyle === "normal" && (
                           <p className="mt-2 text-[11px] text-zinc-500">
-                            Switch style to <strong>Premium</strong> to burn animated captions onto clips.
+                            Switch style to <strong>Premium</strong> or <strong>Viral Pro</strong> to burn animated captions onto clips.
+                          </p>
+                        )}
+                        {clipStyle === "viral_pro" && (
+                          <p className="mt-2 text-[11px] text-fuchsia-300">
+                            <strong>Viral Pro</strong> automatically renders its signature center-screen multi-color neon glow captions &amp; typewriter *ACTION TAGS*.
                           </p>
                         )}
                       </div>
@@ -1675,7 +1710,7 @@ export function NewProjectWorkflow() {
 
                     {/* Background Music Toggle (ON by default) + Windows-style Live Volume Slider */}
                     <div>
-                      {clipStyle === "premium" ? (
+                      {enhancedStyle ? (
                         <MusicVolumeControl
                           enabled={musicEnabled}
                           volume={musicVolume}
@@ -1684,7 +1719,7 @@ export function NewProjectWorkflow() {
                         />
                       ) : (
                         <p className="text-[11px] text-zinc-500">
-                          Switch style to <strong>Premium</strong> to add background music and control its volume.
+                          Switch style to <strong>Premium</strong> or <strong>Viral Pro</strong> to add background music and control its volume.
                         </p>
                       )}
                     </div>
@@ -1926,7 +1961,7 @@ export function NewProjectWorkflow() {
                     {selectedClipIds.length === 1 ? "" : "s"} selected
                   </span>
                   <span className="text-xs text-zinc-400">
-                    ({clipDuration}s · {clipStyle} · {resolution}
+                    ({clipDuration}s · {formatClipStyleLabel(clipStyle)} · {resolution}
                     {exportBreakdown.bulkDiscountPercent > 0
                       ? ` · -${exportBreakdown.bulkDiscountPercent}% bulk discount`
                       : ""}
@@ -1943,7 +1978,7 @@ export function NewProjectWorkflow() {
                     {formatCredits(balance.totalCredits)} cr
                   </span>
                 </p>
-                {clipStyle === "premium" && (
+                {enhancedStyle && (
                   <div className="mt-2 flex flex-col gap-1.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[11px] font-medium text-zinc-400">

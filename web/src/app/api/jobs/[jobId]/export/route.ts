@@ -23,6 +23,7 @@ import {
   CLIP_RESOLUTIONS,
   CLIP_STYLES,
   calculatePrice,
+  isEnhancedClipStyle,
   type ClipDurationSeconds,
 } from "@/lib/pricing";
 import { loadPricingConfig } from "@/lib/pricing/loader";
@@ -385,16 +386,22 @@ export async function POST(
   ) {
     const baseProjUpdate: Record<string, unknown> = {};
     if (parsed.data.hook_banner_enabled !== undefined) {
-      baseProjUpdate.hook_banner_enabled =
-        effectiveStyle === "premium" ? parsed.data.hook_banner_enabled : false;
+      baseProjUpdate.hook_banner_enabled = isEnhancedClipStyle(effectiveStyle)
+        ? parsed.data.hook_banner_enabled
+        : false;
     }
     if (parsed.data.hook_voiceover_enabled !== undefined) {
-      baseProjUpdate.hook_voiceover_enabled =
-        effectiveStyle === "premium" ? parsed.data.hook_voiceover_enabled : false;
+      baseProjUpdate.hook_voiceover_enabled = isEnhancedClipStyle(effectiveStyle)
+        ? parsed.data.hook_voiceover_enabled
+        : false;
     }
     if (parsed.data.music_enabled !== undefined) {
-      baseProjUpdate.music_enabled =
-        effectiveStyle === "premium" ? parsed.data.music_enabled : false;
+      baseProjUpdate.music_enabled = isEnhancedClipStyle(effectiveStyle)
+        ? parsed.data.music_enabled
+        : false;
+    }
+    if (effectiveStyle === "viral_pro") {
+      baseProjUpdate.sfx_enabled = true;
     }
     if (parsed.data.caption_style !== undefined) {
       baseProjUpdate.caption_style = parsed.data.caption_style;

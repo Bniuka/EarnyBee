@@ -15,8 +15,24 @@ export type ClipDurationSeconds = (typeof CLIP_DURATIONS)[number];
 export const CLIP_COUNTS = [10, 20, 50] as const;
 export type PresetClipCount = (typeof CLIP_COUNTS)[number];
 
-export const CLIP_STYLES = ["normal", "premium"] as const;
+export const CLIP_STYLES = ["normal", "premium", "viral_pro"] as const;
 export type ClipStyle = (typeof CLIP_STYLES)[number];
+
+export const CLIP_STYLE_LABELS: Record<ClipStyle, string> = {
+  normal: "Normal",
+  premium: "Premium",
+  viral_pro: "Viral Pro",
+};
+
+export function formatClipStyleLabel(style: string | null | undefined): string {
+  if (style === "viral_pro") return "Viral Pro";
+  if (style === "normal") return "Normal";
+  return "Premium";
+}
+
+export function isEnhancedClipStyle(style: string | null | undefined): boolean {
+  return style === "premium" || style === "viral_pro";
+}
 
 export const CLIP_RESOLUTIONS = ["480p", "720p", "1080p"] as const;
 export type ClipResolution = (typeof CLIP_RESOLUTIONS)[number];
@@ -167,6 +183,17 @@ export const PRICING_RULES_SEED: readonly PricingRuleRow[] = [
     numeric_value: 5.0,
     unit: "credits_per_clip",
     metadata: { style: "premium" },
+    is_active: true,
+  },
+  {
+    rule_key: "style.viral_pro",
+    category: "style",
+    label: "Viral Pro style",
+    description:
+      "Hyper-viral Shorts editing: glowing multi-color neon captions, AI *ACTION TAGS*, emojis, color gradient flashes, zooms, viral SFX & beat-drop outro",
+    numeric_value: 8.0,
+    unit: "credits_per_clip",
+    metadata: { style: "viral_pro" },
     is_active: true,
   },
   {
@@ -372,6 +399,7 @@ export function buildPricingConfigFromRules(
   const styleCosts: Record<ClipStyle, number> = {
     normal: 2.5,
     premium: 5.0,
+    viral_pro: 8.0,
   };
 
   const resolutionAddons: Record<ClipResolution, number> = {
@@ -404,7 +432,7 @@ export function buildPricingConfigFromRules(
       }
       case "style": {
         const style = String(meta.style ?? row.rule_key.split(".")[1]);
-        if (style === "normal" || style === "premium") {
+        if (style === "normal" || style === "premium" || style === "viral_pro") {
           styleCosts[style] = value;
         }
         break;

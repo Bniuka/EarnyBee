@@ -44,6 +44,7 @@ import {
   CLIP_STYLES,
   MOMENT_TYPES,
   calculatePrice,
+  isEnhancedClipStyle,
 } from "@/lib/pricing";
 import { loadPricingConfig } from "@/lib/pricing/loader";
 import {
@@ -259,12 +260,14 @@ export async function POST(request: Request) {
 
     const baseProjectUpdate = {
       rights_confirmed: true,
-      music_enabled: input.clip_style === "premium" ? input.music_enabled : false,
-      sfx_enabled: false,
-      hook_banner_enabled:
-        input.clip_style === "premium" ? input.hook_banner_enabled : false,
-      hook_voiceover_enabled:
-        input.clip_style === "premium" ? input.hook_voiceover_enabled : false,
+      music_enabled: isEnhancedClipStyle(input.clip_style) ? input.music_enabled : false,
+      sfx_enabled: input.clip_style === "viral_pro",
+      hook_banner_enabled: isEnhancedClipStyle(input.clip_style)
+        ? input.hook_banner_enabled
+        : false,
+      hook_voiceover_enabled: isEnhancedClipStyle(input.clip_style)
+        ? input.hook_voiceover_enabled
+        : false,
       language: input.language === "auto" ? "en" : input.language,
     };
 
@@ -423,12 +426,14 @@ export async function POST(request: Request) {
       duration_seconds: remoteMeta.durationSeconds,
       language: input.language === "auto" ? "en" : input.language,
       rights_confirmed: true,
-      music_enabled: input.clip_style === "premium" ? input.music_enabled : false,
-      sfx_enabled: false,
-      hook_banner_enabled:
-        input.clip_style === "premium" ? input.hook_banner_enabled : false,
-      hook_voiceover_enabled:
-        input.clip_style === "premium" ? input.hook_voiceover_enabled : false,
+      music_enabled: isEnhancedClipStyle(input.clip_style) ? input.music_enabled : false,
+      sfx_enabled: input.clip_style === "viral_pro",
+      hook_banner_enabled: isEnhancedClipStyle(input.clip_style)
+        ? input.hook_banner_enabled
+        : false,
+      hook_voiceover_enabled: isEnhancedClipStyle(input.clip_style)
+        ? input.hook_voiceover_enabled
+        : false,
     };
 
     let createdProject: { id: string } | null = null;

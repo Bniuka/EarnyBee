@@ -238,6 +238,14 @@ export async function POST(
     }
   }
 
+  if (parsed.data.clip_style === "viral_pro") {
+    await adminSupabase
+      .from("projects")
+      .update({ sfx_enabled: true })
+      .eq("id", clip.project_id)
+      .eq("user_id", user.id);
+  }
+
   await adminSupabase
     .from("jobs")
     .update({
