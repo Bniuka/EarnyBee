@@ -664,14 +664,28 @@ def process_job(
         completed_counter = 0
 
         cpu_cores = os.cpu_count() or 4
+        has_heavy_two_pass = any(
+            str(c.get("clip_style") or job.get("clip_style") or "premium") == "viral_pro"
+            or resolve_caption_style_and_position(
+                str(c.get("caption_style") or project_caption_style), None
+            )[0]
+            == "editorial_mix"
+            for c in clips
+        )
         all_480p = all(
             "480" in str(c.get("resolution") or job.get("resolution") or "480p").lower()
             for c in clips
         )
-        max_render_workers = min(
-            3 if (all_480p and cpu_cores >= 6) else 2,
-            max(1, total_clips),
-        )
+        # Keep 2-pass frame-composited Viral Pro / Editorial Mix clips sequential (1 worker)
+        # so cloud containers never OOM-kill or thrash CPU across parallel Python + FFmpeg passes,
+        # and progress updates steadily after every finished clip.
+        if has_heavy_two_pass:
+            max_render_workers = 1
+        else:
+            max_render_workers = min(
+                3 if (all_480p and cpu_cores >= 6) else 2,
+                max(1, total_clips),
+            )
         ffmpeg_threads_per_worker = max(2, cpu_cores // max_render_workers)
 
         # Prefetch network-bound I/O (AI Narrator TTS + per-clip Whisper sync) concurrently

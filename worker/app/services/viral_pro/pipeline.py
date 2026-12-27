@@ -10,6 +10,7 @@ Viral Pro End-to-End Video + Audio Compositing Pipeline:
 
 from __future__ import annotations
 
+import gc
 import logging
 import subprocess
 import tempfile
@@ -302,6 +303,14 @@ def render_viral_pro_over_video(
             frame_idx += 1
     except BrokenPipeError:
         pass
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+        stderr_file.close()
+        raise
     finally:
         cap.release()
         try:
@@ -309,10 +318,20 @@ def render_viral_pro_over_video(
         except Exception:
             pass
 
-    ret = proc.wait()
+    try:
+        ret = proc.wait(timeout=240)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        stderr_file.close()
+        raise RuntimeError("Viral Pro FFmpeg render timed out after 240s")
+
     stderr_file.seek(0)
     stderr_text = stderr_file.read().decode("utf-8", errors="replace")
     stderr_file.close()
+
+    del renderer
+    gc.collect()
 
     try:
         sfx_stem_path.unlink(missing_ok=True)
