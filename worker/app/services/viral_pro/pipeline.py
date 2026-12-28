@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import cv2
 
@@ -94,6 +94,8 @@ def render_viral_pro_over_video(
     max_bitrate: str = "4500k",
     buf_size: str = "9000k",
     ffmpeg_threads: int = 0,
+    base_already_graded: bool = False,
+    progress_callback: Optional[Callable[[float], None]] = None,
 ) -> ViralProEditPlan:
     """
     Runs the complete Viral Pro visual + audio compositing pass over `base_video_path`
@@ -148,7 +150,18 @@ def render_viral_pro_over_video(
     )
 
     # 3. Initialize deterministic Viral Pro VFX/Caption/Emoji/Gradient compositor
-    renderer = ViralProRenderer(width=width, height=height, plan=plan, fps=fps)
+    renderer = ViralProRenderer(
+        width=width,
+        height=height,
+        plan=plan,
+        fps=fps,
+        apply_base_color_grade=not base_already_graded,
+    )
+    if progress_callback is not None:
+        try:
+            progress_callback(0.15)
+        except Exception:
+            pass
 
     # 4. Build FFmpeg pipe command:
     #    Input 0: piped RGB24 Viral Pro video frames
@@ -289,6 +302,8 @@ def render_viral_pro_over_video(
         raise RuntimeError(f"Could not reopen base video for Viral Pro: {base_video_path}")
 
     frame_idx = 0
+    expected_frames = max(1, total_frames or int(round(video_dur * fps)))
+    last_reported_bucket = 0
     try:
         while True:
             ok, bgr = cap.read()
@@ -301,6 +316,14 @@ def render_viral_pro_over_video(
             composited = renderer.render_frame(rgb, t_sec)
             proc.stdin.write(composited.tobytes())
             frame_idx += 1
+            if progress_callback is not None:
+                bucket = int((frame_idx / expected_frames) * 5)  # 5 live updates per clip (20%, 40%, 60%, 80%, 100%)
+                if bucket > last_reported_bucket and bucket <= 5:
+                    last_reported_bucket = bucket
+                    try:
+                        progress_callback(min(0.98, 0.15 + 0.80 * (frame_idx / expected_frames)))
+                    except Exception:
+                        pass
     except BrokenPipeError:
         pass
     except Exception:

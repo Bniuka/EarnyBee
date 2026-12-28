@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Optional, Sequence
 
 from app.config import Settings
 from app.services.audio_assets import ClipAudioBundle, probe_audio_duration_seconds
@@ -284,6 +285,7 @@ def render_vertical_clip(
     ffmpeg_threads: Optional[int] = None,
     editorial_mix_config: Optional[EditorialMixRenderConfig] = None,
     viral_pro_config: Optional[ViralProRenderConfig] = None,
+    progress_callback: Optional[Callable[[float], None]] = None,
 ) -> RenderedClipArtifacts:
     """
     Cuts [start_time, end_time], reframes to 9:16 at the requested resolution
@@ -463,6 +465,9 @@ def render_vertical_clip(
         if (overlay_vf_parts and not use_two_pass)
         else ""
     )
+    # Run Viral Pro's base HDR contrast & saturation directly in Pass 1 pure-YUV FFmpeg (~0.2ms/frame)
+    # so Pass 2 Python/OpenCV skips per-frame LUT + 3x3 matrix multiplication (~2x faster on cloud CPU!)
+    viral_pass1_grade = ",eq=contrast=1.09:saturation=1.18:brightness=-0.01" if use_viral_pro else ""
 
     if intro_in_idx is not None and intro_dur > 0.0:
         slow_pts_factor = 1.0 / NARRATOR_INTRO_SPEED  # 1.6667x PTS = 0.60x slow motion
@@ -486,7 +491,7 @@ def render_vertical_clip(
         )
         main_post = (
             f"fps={settings.output_fps},format=yuv420p,"
-            f"trim=0:{main_dur:.3f},setpts=PTS-STARTPTS"
+            f"trim=0:{main_dur:.3f},setpts=PTS-STARTPTS{viral_pass1_grade}"
         )
         fc_parts.extend(
             reframe_plan.build_ffmpeg_video_filter(
@@ -503,13 +508,14 @@ def render_vertical_clip(
             f"[intro_v][main_v]concat=n=2:v=1:a=0,format=yuv420p{overlay_suffix}[vout]"
         )
     else:
+        pass1_post_vf = (overlay_suffix + viral_pass1_grade).lstrip(",")
         fc_parts.extend(
             reframe_plan.build_ffmpeg_video_filter(
                 input_label=f"{main_in_idx}:v",
                 output_label="vout",
                 target_w=target_w,
                 target_h=target_h,
-                post_vf=overlay_suffix.lstrip(","),
+                post_vf=pass1_post_vf,
                 static_only=False,
                 tag_prefix="rfm",
             )
@@ -608,7 +614,7 @@ def render_vertical_clip(
         )
     )
     pass1_preset = "ultrafast" if use_two_pass else preset
-    pass1_crf = 15 if use_two_pass else crf
+    pass1_crf = 19 if use_two_pass else crf
 
     cmd += [
         "-t",
@@ -648,8 +654,24 @@ def render_vertical_clip(
 
     _run_ffmpeg(cmd, "render_vertical_clip_base" if use_two_pass else "render_vertical_clip")
 
+    if progress_callback is not None:
+        try:
+            progress_callback(0.32 if use_two_pass else 0.92)
+        except Exception:
+            pass
+
     if use_viral_pro and viral_pro_config is not None:
         from app.services.viral_pro.pipeline import render_viral_pro_over_video
+
+        vp_pass2_preset = (
+            "ultrafast"
+            if (target_w <= 720 and (os.cpu_count() or 2) <= 4)
+            else preset
+        )
+
+        def _vp_progress(frac: float) -> None:
+            if progress_callback is not None:
+                progress_callback(min(0.98, 0.32 + 0.66 * max(0.0, min(1.0, frac))))
 
         try:
             render_viral_pro_over_video(
@@ -667,11 +689,13 @@ def render_vertical_clip(
                 music_volume_percent=viral_pro_config.music_volume_percent,
                 used_music_counts=viral_pro_config.used_music_counts,
                 extra_video_vf=",".join(overlay_vf_parts) if overlay_vf_parts else None,
-                ffmpeg_preset=preset,
+                ffmpeg_preset=vp_pass2_preset,
                 ffmpeg_crf=crf,
                 max_bitrate=max_bitrate,
                 buf_size=buf_size,
                 ffmpeg_threads=resolved_threads,
+                base_already_graded=True,
+                progress_callback=_vp_progress,
             )
         finally:
             try:

@@ -652,16 +652,33 @@ def process_job(
         )
         export_reservation_id = job.get("export_reservation_id")
 
+        base_export_pct = 48 if is_phase6_export else 62
+        span_export_pct = 48 if is_phase6_export else 34
+
         # Never reset progress backward after download (download moves 12% -> 45%)
         repo.update_job(
             job_id,
             status="exporting" if is_phase6_export else "rendering",
-            progress=48 if is_phase6_export else 62,
+            progress=base_export_pct,
         )
 
         progress_lock = threading.Lock()
         repo_lock = threading.Lock()
         completed_counter = 0
+        highest_reported_pct = base_export_pct
+
+        def _advance_job_progress(target_pct: int) -> None:
+            nonlocal highest_reported_pct
+            clamped = max(base_export_pct, min(96, int(target_pct)))
+            with progress_lock:
+                if clamped <= highest_reported_pct:
+                    return
+                highest_reported_pct = clamped
+            with repo_lock:
+                try:
+                    repo.update_job(job_id, progress=clamped)
+                except Exception:
+                    pass
 
         cpu_cores = os.cpu_count() or 4
         has_heavy_two_pass = any(
@@ -809,10 +826,8 @@ def process_job(
                     credit_status=next_credit_status if is_phase6_export else None,
                 )
 
-                base_pct = 48 if is_phase6_export else 62
-                span_pct = 48 if is_phase6_export else 34
-                pct = base_pct + int((done_now / max(1, total_clips)) * span_pct)
-                repo.update_job(job_id, progress=min(96, pct))
+            pct = base_export_pct + int((done_now / max(1, total_clips)) * span_export_pct)
+            _advance_job_progress(pct)
 
         def _upload_and_settle_clip(
             clip_id: str,
@@ -890,11 +905,8 @@ def process_job(
                     completed_counter += 1
                     done_now = completed_counter
 
-                base_pct = 48 if is_phase6_export else 62
-                span_pct = 48 if is_phase6_export else 34
-                pct = base_pct + int((done_now / max(1, total_clips)) * span_pct)
-                with repo_lock:
-                    repo.update_job(job_id, progress=min(96, pct))
+                pct = base_export_pct + int((done_now / max(1, total_clips)) * span_export_pct)
+                _advance_job_progress(pct)
             except Exception as upload_exc:
                 _record_clip_failure(
                     clip_id, clip_credit_status, clip_export_credits, upload_exc
@@ -1136,6 +1148,15 @@ def process_job(
                                 used_music_counts=used_music_counts,
                             )
 
+                def _on_clip_render_progress(frac: float) -> None:
+                    with progress_lock:
+                        done_snapshot = completed_counter
+                    in_flight = done_snapshot + max(0.0, min(0.95, float(frac)))
+                    target = base_export_pct + int((in_flight / max(1, total_clips)) * span_export_pct)
+                    _advance_job_progress(target)
+
+                _on_clip_render_progress(0.18)
+
                 local_mp4 = work_dir / f"{clip_id}.mp4"
                 local_jpg = work_dir / f"{clip_id}.jpg"
                 render_vertical_clip(
@@ -1159,6 +1180,7 @@ def process_job(
                     ffmpeg_threads=ffmpeg_threads_per_worker,
                     editorial_mix_config=editorial_mix_cfg,
                     viral_pro_config=viral_pro_cfg,
+                    progress_callback=_on_clip_render_progress,
                 )
 
                 remote_mp4 = f"{user_id}/{project_id}/{clip_id}.mp4"

@@ -168,11 +168,13 @@ class ViralProRenderer:
         height: int,
         plan: ViralProEditPlan,
         fps: float = 30.0,
+        apply_base_color_grade: bool = True,
     ) -> None:
         self.width = int(width)
         self.height = int(height)
         self.plan = plan
         self.fps = float(fps)
+        self.apply_base_color_grade = bool(apply_base_color_grade)
 
         self.font_path = FONT_BOLD_PATH if FONT_BOLD_PATH.exists() else FONT_FALLBACK_PATH
         self._font_cache: Dict[int, ImageFont.FreeTypeFont] = {}
@@ -650,11 +652,10 @@ class ViralProRenderer:
             mix = min(0.72, blur_str * 0.78)
             out = cv2.addWeighted(out, 1.0 - mix, smear, mix, 0.0)
 
-        # 1. Viral HDR S-Curve LUT (0.5ms C++)
-        out = cv2.LUT(out, self._hdr_lut)
-
-        # 2. Single-pass 3x3 saturation boost (2ms C++, zero HSV conversion!)
-        out = cv2.transform(out, self._sat_mat)
+        # 1-2. Viral HDR contrast + saturation (skipped when Pass 1 FFmpeg already ran `eq=` in pure YUV!)
+        if self.apply_base_color_grade:
+            out = cv2.LUT(out, self._hdr_lut)
+            out = cv2.transform(out, self._sat_mat)
 
         # 3. Cinematic Vignette + Mood Edge Color Gradient (2ms C++, zero float32 allocations!)
         out = cv2.multiply(out, self._vig_u8, scale=1.0 / 255.0)
