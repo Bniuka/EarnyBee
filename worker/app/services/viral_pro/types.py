@@ -5,25 +5,26 @@ from typing import List, Optional, Tuple
 
 
 # Canonical neon palette matching the @deagzzzshorts viral Shorts signature
+# Primary hero neon accent: #00DFFF (0, 223, 255)
 NEON_COLORS_RGB: dict[str, Tuple[int, int, int]] = {
     "white": (255, 255, 255),
+    "cyan": (0, 223, 255),
     "red": (255, 42, 42),
     "orange": (255, 118, 28),
     "yellow": (255, 224, 24),
     "green": (58, 255, 46),
-    "cyan": (24, 232, 255),
     "pink": (255, 58, 212),
     "purple": (186, 92, 255),
 }
 
 # Outer bloom glow colors (saturated optical halo)
 NEON_GLOW_RGB: dict[str, Tuple[int, int, int]] = {
-    "white": (215, 230, 255),
-    "red": (255, 20, 18),
+    "white": (215, 235, 255),
+    "cyan": (0, 223, 255),
+    "red": (255, 24, 20),
     "orange": (255, 85, 10),
     "yellow": (255, 195, 0),
     "green": (30, 255, 20),
-    "cyan": (0, 210, 255),
     "pink": (255, 24, 195),
     "purple": (165, 55, 255),
 }

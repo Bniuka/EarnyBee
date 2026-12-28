@@ -307,27 +307,27 @@ def _infer_mood(category: Optional[str], text_blob: str) -> str:
 
 
 def _pick_word_color(word_text: str, mood: str, phrase_idx: int, word_idx: int) -> Tuple[str, str]:
-    """Determines `(neon_color, style)` matching @deagzzzshorts's semantic neon variety."""
+    """Determines `(neon_color, style)` with #00DFFF electric cyan as signature primary neon accent."""
     raw = word_text.strip()
     key = _clean_word_key(raw)
     if raw.endswith("?"):
-        return ("yellow" if phrase_idx % 2 == 0 else "cyan", "filled")
+        return ("cyan" if phrase_idx % 2 == 0 else "yellow", "filled")
     if raw.endswith("!"):
-        return ("green" if key in _GREEN_WORDS else "red", "italic_punch")
+        return ("cyan" if phrase_idx % 3 == 0 else ("green" if key in _GREEN_WORDS else "red"), "italic_punch")
     if key in _RED_WORDS:
         return ("red" if word_idx % 2 == 0 else "orange", "filled")
     if key in _GREEN_WORDS:
         return ("green", "filled")
     if key in _PINK_WORDS:
         return ("pink", "filled")
-    if key in _YELLOW_WORDS:
-        return ("yellow", "filled")
     if key in _CYAN_WORDS:
         return ("cyan", "filled")
+    if key in _YELLOW_WORDS:
+        return ("cyan" if phrase_idx % 2 == 0 else "yellow", "filled")
 
     # Neutral words stay crisp white (with occasional hollow outline accent on long words)
     if len(key) >= 6 and phrase_idx % 5 == 2 and word_idx >= 1:
-        return ("white", "hollow")
+        return ("cyan", "hollow")
     return ("white", "filled")
 
 
@@ -370,16 +370,16 @@ def _group_words_into_phrases(
                     scale_boost=boost,
                 )
             )
-        # Ensure at least 1 glowing accent word per phrase so captions pop just like @deagzzzshorts!
+        # Ensure at least 1 glowing accent word per phrase — starring #00DFFF electric cyan!
         if not has_colored and p_words:
             # Pick the longest content word in the phrase
             best_i = max(range(len(p_words)), key=lambda i: len(_clean_word_key(p_words[i].text)))
             palette_cycle = (
-                ("pink", "green", "yellow", "cyan")
+                ("cyan", "pink", "cyan", "green", "yellow")
                 if mood == "emotional"
-                else ("yellow", "red", "cyan", "green")
+                else ("cyan", "yellow", "cyan", "red", "green")
                 if mood == "funny"
-                else ("red", "yellow", "green", "orange")
+                else ("cyan", "red", "cyan", "yellow", "green")
             )
             p_words[best_i].color = palette_cycle[p_idx % len(palette_cycle)]
 
@@ -397,7 +397,7 @@ def _group_words_into_phrases(
                     start=round(p_start, 3),
                     end=round(p_end, 3),
                     italic=is_italic,
-                    y_ratio=0.51,
+                    y_ratio=0.52,
                 )
             )
         buf.clear()
@@ -535,7 +535,7 @@ RULES:
 1. Place 2 to 5 punchy, funny, or dramatic *ACTION TAGS* (ALWAYS wrapped in asterisks like *SHOCKED*, *CRASH*, *NO WAY*, *CONTROLLING LAUGH*, *GIVES HIM A HUG*, *GETS MAD*, *TAKING NO CREDIT*, *REAL TALK*) right on key beats/pauses — NEVER overlap with the final 2.6 seconds (outro).
 2. Place 2 to 5 contextual floating emojis timed directly to jokes, questions (`question`), shock (`mind_blown`/`scream`), roasts (`skull`/`fire`), laughs (`joy`/`sob`), food (`drumstick`), or heartwarming beats (`heart_mend`/`pray`).
 3. Place 4 to 8 diverse VFX beats synced to audio spikes, punchlines, and shot cuts. Use color gradient leaks (`gradient_leak`), `red_flash`, `green_flash`, `punch_zoom`, `bw_zoom_pause`, `speed_lines`, `white_flash` tastefully so the video feels alive without blinding the viewer.
-4. Highlight 12 to 35 emotionally punchy words in `word_highlights` with varied semantic neon colors (red for danger/shock/roasts, green for wholesome/yes/wins, yellow for questions/hooks, pink for emotional/personal, cyan for cool replies, hollow for dramatic contrast).
+4. Highlight 12 to 35 emotionally punchy words in `word_highlights` — favor `cyan` (#00DFFF electric blue-cyan) as the signature primary neon highlight color alongside semantic accents (red for danger/shock/roasts, green for wholesome/yes/wins, yellow for questions/hooks, pink for emotional/personal, hollow for dramatic contrast).
 5. Craft a killer 2-4 word outro `tag` wrapped in asterisks (e.g. `*W MOMENT*`, `*KINDEST PERSON EVER*`, `*BRO WILL REMEMBER*`, `*BROKE CHARACTER*`, `*ABSOLUTE LEGEND*`) paired with the perfect `emoji_key` and `style`."""
 
     models_to_try: List[str] = []
@@ -773,8 +773,8 @@ def direct_viral_pro_edit(
                 col = "red"
             if 0.3 <= t <= outro_start - 0.9:
                 txt = _ensure_asterisk_tag(str(raw_tag.get("text") or ""))
-                # Place slightly above dialogue if overlapping a phrase
-                y_r = 0.42 if any(p.start <= t <= p.end for p in phrases) else 0.50
+                # Place cleanly above dialogue if overlapping a phrase
+                y_r = 0.38 if any(p.start <= t <= p.end for p in phrases) else 0.48
                 action_tags.append(
                     ViralProActionTag(
                         text=txt,
@@ -879,10 +879,10 @@ def direct_viral_pro_edit(
     # Ensure at least 2-3 punchy *ACTION TAGS* if Gemini didn't produce enough
     if len(action_tags) < 2 and outro_start > 5.0:
         tag_templates = {
-            "emotional": [("*WAIT FOR IT*", "yellow"), ("*HEARTWARMING*", "green"), ("*PURE KINDNESS*", "pink")],
-            "funny": [("*NO WAY*", "red"), ("*CONTROLLING LAUGH*", "yellow"), ("*CAUGHT IN 4K*", "orange")],
-            "hype": [("*LOCKED IN*", "red"), ("*INSANE MOMENT*", "orange"), ("*UNSTOPPABLE*", "green")],
-            "dramatic": [("*PLOT TWIST*", "red"), ("*WAIT A SECOND*", "yellow"), ("*REALIZATION*", "cyan")],
+            "emotional": [("*WAIT FOR IT*", "cyan"), ("*HEARTWARMING*", "green"), ("*PURE KINDNESS*", "pink")],
+            "funny": [("*NO WAY*", "cyan"), ("*CONTROLLING LAUGH*", "yellow"), ("*CAUGHT IN 4K*", "orange")],
+            "hype": [("*LOCKED IN*", "cyan"), ("*INSANE MOMENT*", "red"), ("*UNSTOPPABLE*", "green")],
+            "dramatic": [("*PLOT TWIST*", "cyan"), ("*WAIT A SECOND*", "yellow"), ("*REALIZATION*", "cyan")],
         }
         tpls = tag_templates.get(mood, tag_templates["dramatic"])
         # Anchor to top audio spikes or evenly spaced beats
@@ -893,7 +893,7 @@ def direct_viral_pro_edit(
         for idx, at in enumerate(anchor_times[:3]):
             if all(abs(at - existing.start) >= min_tag_gap for existing in action_tags):
                 txt, col = tpls[idx % len(tpls)]
-                y_r = 0.41 if any(p.start <= at <= p.end for p in phrases) else 0.49
+                y_r = 0.38 if any(p.start <= at <= p.end for p in phrases) else 0.48
                 action_tags.append(
                     ViralProActionTag(
                         text=txt,

@@ -20,7 +20,22 @@ from app.services.viral_pro import (
     synthesize_viral_pro_beat,
 )
 from app.services.viral_pro.director import VALID_EMOJI_KEYS
-from app.services.viral_pro.renderer import EMOJI_DIR
+from app.services.viral_pro.renderer import EMOJI_DIR, _alpha_blit
+from app.services.viral_pro.types import NEON_COLORS_RGB
+
+
+def test_alpha_blit_preserves_vivid_neon_colors_without_black_overflow() -> None:
+    """Regression guard: uint32 blitting must never overflow neon text/emojis to black [0,0,0]."""
+    for color_name, expected_rgb in (("cyan", (0, 223, 255)), ("red", (255, 42, 42)), ("green", (58, 255, 46))):
+        assert NEON_COLORS_RGB[color_name] == expected_rgb
+        dst = np.full((64, 64, 3), 25, dtype=np.uint8)
+        src = np.zeros((32, 32, 4), dtype=np.uint8)
+        src[:, :] = [expected_rgb[0], expected_rgb[1], expected_rgb[2], 255]
+        _alpha_blit(dst, src, 32, 32, scale=1.0, opacity=1.0, screen_glow_boost=0.22)
+        px = dst[32, 32]
+        assert int(px.max()) >= 220, f"{color_name} blitted too dark / black: {px}"
+        if color_name == "cyan":
+            assert int(px[2]) >= 245 and int(px[1]) >= 220 and int(px[0]) <= 20, f"Bad #00DFFF cyan pixel: {px}"
 
 
 def _make_sample_video(path: Path, ffmpeg_bin: str, duration: float = 8.0, w: int = 480, h: int = 854) -> Path:

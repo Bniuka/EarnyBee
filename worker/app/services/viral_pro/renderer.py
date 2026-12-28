@@ -135,22 +135,24 @@ def _alpha_blit(
     sy1 = sy0 + (dy1 - dy0)
 
     patch = sprite[sy0:sy1, sx0:sx1]
-    a_u16 = patch[:, :, 3:4].astype(np.uint16)
+    # Use uint32 to prevent 16-bit overflow when multiplying (fg * alpha * boost) >> 16
+    a_u32 = patch[:, :, 3:4].astype(np.uint32)
     if opacity < 0.99:
-        a_u16 = (a_u16 * int(round(opacity * 256.0))) >> 8
-    inv_a = 255 - a_u16
+        a_u32 = (a_u32 * int(round(opacity * 256.0))) >> 8
+    inv_a = 255 - a_u32
 
-    roi = dst_rgb[dy0:dy1, dx0:dx1].astype(np.uint16)
-    fg = patch[:, :, :3].astype(np.uint16)
+    roi = dst_rgb[dy0:dy1, dx0:dx1].astype(np.uint32)
+    fg = patch[:, :, :3].astype(np.uint32)
 
     if screen_glow_boost > 0.01:
         boost_q = int(round((1.0 + float(screen_glow_boost)) * 256.0))
-        fg_term = ((fg * a_u16) * boost_q) >> 16
+        fg_term = ((fg * a_u32) * boost_q) >> 16
         comp = ((roi * inv_a) >> 8) + fg_term
         np.minimum(comp, 255, out=comp)
         dst_rgb[dy0:dy1, dx0:dx1] = comp.astype(np.uint8)
     else:
-        comp = (roi * inv_a + fg * a_u16) >> 8
+        comp = (roi * inv_a + fg * a_u32) >> 8
+        np.minimum(comp, 255, out=comp)
         dst_rgb[dy0:dy1, dx0:dx1] = comp.astype(np.uint8)
 
 
