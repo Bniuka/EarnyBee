@@ -9,7 +9,6 @@ import {
   CalendarClock,
   Lock,
   Sparkles,
-  X,
 } from "lucide-react";
 import {
   getVideoGenerationRestriction,
@@ -34,6 +33,10 @@ export function useVideoGenerationRestriction(): VideoGenerationRestriction | nu
 
     const checkUser = async () => {
       try {
+        const { data: sessionData } = await sb.auth.getSession();
+        if (sessionData.session?.user?.email) {
+          updateForEmail(sessionData.session.user.email);
+        }
         const { data } = await sb.auth.getUser();
         updateForEmail(data.user?.email);
       } catch {
@@ -130,43 +133,25 @@ export function VideoGenerationCinematicModal() {
   const pathname = usePathname();
   const router = useRouter();
   const restriction = useVideoGenerationRestriction();
-  const [dismissedPath, setDismissedPath] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const onTargetRoute = isVideoGenerationRoute(pathname);
-  const isOpen = Boolean(
-    restriction?.restricted && onTargetRoute && dismissedPath !== pathname
-  );
+  const isOpen = Boolean(restriction?.restricted && onTargetRoute);
 
-  // Reset dismissal whenever the user leaves the target pages so re-opening
-  // New Project or Viral Montage always shows the cinematic popup again.
-  useEffect(() => {
-    if (!onTargetRoute) {
-      setDismissedPath(null);
-    }
-  }, [onTargetRoute]);
-
-  // Live countdown ticker while modal is open
+  // Live countdown ticker and body scroll lock while blocking modal is open
   useEffect(() => {
     if (!isOpen) return;
     setNowMs(Date.now());
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const id = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
-    return () => window.clearInterval(id);
-  }, [isOpen]);
-
-  // Escape key to close
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setDismissedPath(pathname);
-      }
+    return () => {
+      window.clearInterval(id);
+      document.body.style.overflow = prevOverflow;
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isOpen, pathname]);
+  }, [isOpen]);
 
   const countdown = useMemo(() => {
     if (!restriction) return null;
@@ -200,13 +185,12 @@ export function VideoGenerationCinematicModal() {
           aria-modal="true"
           aria-labelledby="ai-limit-modal-title"
         >
-          {/* Deep Cinematic Backdrop */}
+          {/* Deep Cinematic Blocking Backdrop (non-dismissible) */}
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => setDismissedPath(pathname)}
-            className="absolute inset-0 bg-[#04040a]/85 backdrop-blur-xl"
+            className="absolute inset-0 bg-[#04040a]/90 backdrop-blur-2xl"
           />
 
           {/* Ambient Cinema Spotlights */}
@@ -265,15 +249,11 @@ export function VideoGenerationCinematicModal() {
                 }}
               />
 
-              {/* Close button */}
-              <button
-                type="button"
-                onClick={() => setDismissedPath(pathname)}
-                aria-label="Close notice"
-                className="absolute right-4 top-4 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-white/[0.06] text-zinc-300 transition hover:scale-105 hover:border-white/30 hover:bg-white/15 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              {/* Locked Indicator Badge (non-dismissible) */}
+              <div className="absolute right-4 top-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-500/15 px-3 py-1 text-[11px] font-bold text-amber-200">
+                <Lock className="h-3 w-3 text-amber-300" />
+                <span>Locked</span>
+              </div>
 
               <div className="relative z-10 grid items-center gap-6 p-6 sm:p-8 md:grid-cols-[230px_1fr]">
                 {/* Left: Mascot Hero Stage */}
@@ -460,7 +440,7 @@ export function VideoGenerationCinematicModal() {
                     ))}
                   </motion.div>
 
-                  {/* Actions */}
+                  {/* Action — only way out is leaving the creation page */}
                   <motion.div
                     initial={{ opacity: 0, y: 12 }}
                     animate={{ opacity: 1, y: 0 }}
@@ -469,22 +449,11 @@ export function VideoGenerationCinematicModal() {
                   >
                     <button
                       type="button"
-                      onClick={() => {
-                        setDismissedPath(pathname);
-                        router.push("/dashboard");
-                      }}
-                      className="group relative inline-flex flex-1 items-center justify-center gap-2 overflow-hidden rounded-xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-purple-600 px-4 py-2.5 text-sm font-bold text-white shadow-[0_8px_28px_rgba(139,92,246,0.45)] transition hover:brightness-110 active:scale-[0.98]"
+                      onClick={() => router.push("/dashboard")}
+                      className="group relative inline-flex flex-1 items-center justify-center gap-2 overflow-hidden rounded-xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-purple-600 px-5 py-3 text-sm font-bold text-white shadow-[0_8px_28px_rgba(139,92,246,0.45)] transition hover:brightness-110 active:scale-[0.98]"
                     >
                       <ArrowLeft className="h-4 w-4 transition-transform group-hover:-translate-x-0.5" />
                       <span>Back to Dashboard</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDismissedPath(pathname)}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] px-4 py-2.5 text-sm font-semibold text-zinc-200 transition hover:border-white/25 hover:bg-white/10 hover:text-white active:scale-[0.98]"
-                    >
-                      <Lock className="h-3.5 w-3.5 text-amber-300" />
-                      <span>Got It</span>
                     </button>
                   </motion.div>
 
