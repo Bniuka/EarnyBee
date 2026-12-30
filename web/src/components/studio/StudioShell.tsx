@@ -25,7 +25,10 @@ import {
 import { BuyCreditsModal } from "./BuyCreditsModal";
 import { useIsFriendPrankUser } from "./FriendPrankOverlay";
 import { formatCredits, formatResetDate, useStudio } from "./StudioContext";
-import { VideoGenerationNoticeBanner } from "./VideoGenerationNoticeBanner";
+import {
+  VideoGenerationCinematicModal,
+  VideoGenerationNoticeBanner,
+} from "./VideoGenerationNoticeBanner";
 
 const NAV_ITEMS = [
   {
@@ -325,6 +328,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
       </div>
 
       <BuyCreditsModal />
+      <VideoGenerationCinematicModal />
     </div>
   );
 }
