@@ -536,46 +536,43 @@ def _call_gemini_viral_director(
 
     lines: List[str] = []
     chunk: List[str] = []
-    chunk_start = 0.0
     for idx, (txt, ws, _we) in enumerate(raw_words[:260]):
-        if not chunk:
-            chunk_start = ws
-        chunk.append(f"[{idx}]{txt}")
-        if len(chunk) >= 8 or txt.endswith((".", "!", "?")):
-            lines.append(f"{chunk_start:.2f}s: " + " ".join(chunk))
+        chunk.append(f"[{idx}@{ws:.2f}s]{txt}")
+        if len(chunk) >= 6 or txt.endswith((".", "!", "?")):
+            lines.append(" ".join(chunk))
             chunk = []
     if chunk:
-        lines.append(f"{chunk_start:.2f}s: " + " ".join(chunk))
+        lines.append(" ".join(chunk))
 
-    transcript_block = "\n".join(lines[:45]) if lines else "(minimal speech)"
-    peaks_str = ", ".join(f"{t:.1f}s (z={z:.1f})" for t, z in audio_peaks[:6]) or "none"
-    cuts_str = ", ".join(f"{t:.1f}s" for t in shot_cuts[:10]) or "none"
+    transcript_block = "\n".join(lines[:55]) if lines else "(minimal speech)"
+    peaks_str = ", ".join(f"{t:.2f}s (z={z:.1f})" for t, z in audio_peaks[:6]) or "none"
+    cuts_str = ", ".join(f"{t:.2f}s" for t in shot_cuts[:10]) or "none"
 
     prompt = f"""You are a top-tier viral YouTube Shorts / TikTok editor (like @deagzzzshorts).
 Direct a TASTEFUL, SLEEK, HIGH-RETENTION edit script for this {clip_duration:.1f}s vertical clip.
-Restraint and accuracy matter MORE than spamming effects — every emoji, tag, and visual beat must genuinely fit the exact spoken moment.
+Restraint and EXACT timing matter MORE than spamming effects — every emoji, tag, and visual animation MUST land on the exact spoken word, audio peak, or shot cut where it belongs.
 
 CLIP METADATA:
 - Category: {category or 'general'}
 - Hook title: {hook_title or 'Viral Moment'}
 - Strong audio impact/laugh/scream peaks: {peaks_str}
-- Shot cuts: {cuts_str}
+- Exact visual shot cuts: {cuts_str}
 
-TIMED TRANSCRIPT ([word_index]word):
+WORD-LEVEL TIMED TRANSCRIPT ([word_index@exact_seconds]word):
 {transcript_block}
 
 AVAILABLE EMOJI KEYS (choose ONLY from this exact list, ONLY when clearly relevant!):
 {", ".join(VALID_EMOJI_KEYS)}
 
 AVAILABLE NEON COLORS: white, cyan (#00DFFF primary hero accent), red, orange, yellow, green, pink, purple
-AVAILABLE SLEEK VFX BEATS (NEVER repeat the same kind back-to-back!):
-- smooth_zoom_in (cinematic slow push-in on key statements / emotional build-ups)
-- punch_zoom (crisp micro punch-in zoom on punchlines or cuts)
-- rgb_split_shake (sleek chromatic aberration RGB split + tight micro-shake on shocks/impacts/roasts)
-- glow_pulse (soft optical highlight bloom + subtle neon rim glow on reveals/wins/agreement)
-- cinematic_bars (smooth animated cinema letterbox bars sliding in for dramatic/story moments)
-- desat_focus (brief moody film desaturation + slow zoom on serious "WAIT" / twist beats)
-- light_leak (silky subtle corner film light-leak sweep on transitions)
+AVAILABLE SLEEK VFX BEATS (match EACH kind ONLY to its exact moment type; NEVER repeat back-to-back!):
+- smooth_zoom_in -> ONLY on a key hook/statement or emotional build-up phrase start (provide exact word_index)
+- punch_zoom -> ONLY on an exact shot cut or sharp punchline word (provide exact word_index or exact shot cut time)
+- rgb_split_shake -> ONLY on a strong audio impact peak, crash, shock, or roast word (provide exact peak time or shock word_index)
+- glow_pulse -> ONLY on a win, reveal, wholesome twist, or agreement word (provide exact word_index)
+- cinematic_bars -> ONLY on a dramatic storytelling/quote/emotional phrase start (provide exact word_index)
+- desat_focus -> ONLY on a sudden "wait / hold on / plot twist / serious" turn word (provide exact word_index)
+- light_leak -> ONLY on an exact visual shot cut or smooth scene transition (provide exact shot cut time or phrase start word_index)
 
 Return STRICT JSON ONLY:
 {{
@@ -584,13 +581,13 @@ Return STRICT JSON ONLY:
     {{"index": 3, "color": "cyan", "style": "filled" | "hollow" | "italic_punch"}}
   ],
   "action_tags": [
-    {{"text": "*SHOCKED*", "time": 4.2, "duration": 1.35, "color": "cyan"}}
+    {{"text": "*SHOCKED*", "time": 4.20, "word_index": 12, "duration": 1.35, "color": "cyan"}}
   ],
   "emojis": [
-    {{"emoji_key": "robot", "time": 8.5, "duration": 1.25, "x_ratio": 0.62, "y_ratio": 0.27, "animation": "pop_float" | "above_head" | "burst_ring", "glow_color": "cyan"}}
+    {{"emoji_key": "robot", "time": 8.50, "word_index": 24, "duration": 1.25, "x_ratio": 0.62, "y_ratio": 0.27, "animation": "pop_float" | "above_head", "glow_color": "cyan"}}
   ],
   "vfx_beats": [
-    {{"kind": "smooth_zoom_in", "time": 3.0, "duration": 1.2, "intensity": 0.9, "color": "cyan"}}
+    {{"kind": "smooth_zoom_in", "time": 3.00, "word_index": 8, "duration": 1.25, "intensity": 0.9, "color": "cyan"}}
   ],
   "outro": {{
     "tag": "*W MOMENT*",
@@ -601,8 +598,8 @@ Return STRICT JSON ONLY:
 }}
 
 STRICT QUALITY RULES:
-1. EMOJIS: Place 0 to 2 mid-clip emojis MAX (spaced >= 6s apart). ONLY place an emoji when it literally matches the spoken word/topic (e.g., talking about a robot -> `robot`, money -> `money`, car -> `car`, genuine question -> `question`, hilarious joke -> `joy`)! NEVER place random or mismatched emojis!
-2. VFX BEATS: Place 3 to 5 DIVERSE, TASTEFUL VFX beats spaced >= 4.5s apart. NEVER use the same `kind` twice in a row. Match the mood (e.g., `smooth_zoom_in` / `cinematic_bars` / `light_leak` for story/emotional; `punch_zoom` / `rgb_split_shake` / `glow_pulse` / `desat_focus` for hype/funny).
+1. EMOJIS: Place 0 to 2 mid-clip emojis MAX (spaced >= 6s apart). ONLY place an emoji when it literally matches the exact spoken word (give its `word_index`)! NEVER place random or mismatched emojis!
+2. VFX BEATS: Place 2 to 5 DIVERSE, TASTEFUL VFX beats spaced >= 4.2s apart. EVERY VFX beat MUST be anchored to an exact `word_index`, exact audio peak timestamp, or exact shot cut timestamp — NEVER place an animation on dead air or random filler! NEVER use the same `kind` twice in a row.
 3. ACTION TAGS: Place 1 to 2 ultra-specific *ACTION TAGS* (wrapped in asterisks) ONLY on real reactions/twists — never generic filler. Never overlap the final 2.6s outro.
 4. WORD HIGHLIGHTS: Highlight 12 to 32 punchy words — favor `cyan` (#00DFFF) as the signature primary neon highlight alongside semantic red/green/yellow/pink pops.
 5. OUTRO: Craft a sharp 2-4 word outro `tag` in asterisks paired with a clip-accurate `emoji_key` (e.g., `robot` for a robot clip, `heart_mend` for wholesome, `joy` for comedy, `skull` for savage roast)."""
@@ -742,6 +739,158 @@ def _synthesize_sfx_cues_from_plan(plan: ViralProEditPlan) -> List[ViralProSfxCu
     return cues
 
 
+_TWIST_DESAT_REGEX = re.compile(
+    r"\b(?:wait|hold\s+on|stop|listen|actually|truth|secret|realized|plot\s+twist|twist|never|dead|no\s+way|wtf|seriously)\b",
+    re.IGNORECASE,
+)
+_STORY_CINEMA_REGEX = re.compile(
+    r"\b(?:remember|life|story|moment|changed|forever|felt|dream|world|years?\s+ago|promise|saved|heart|family)\b",
+    re.IGNORECASE,
+)
+
+
+def _snap_time_to_word_index(
+    raw_item: Dict[str, Any],
+    raw_words: Sequence[Tuple[str, float, float]],
+    narrator_offset: float,
+) -> float:
+    """Prefers exact `word_index` start timestamp when provided by Gemini, else `time + narrator_offset`."""
+    wi = raw_item.get("word_index")
+    if wi is not None:
+        try:
+            idx = int(wi)
+            if 0 <= idx < len(raw_words):
+                return float(raw_words[idx][1])
+        except (TypeError, ValueError):
+            pass
+    return float(raw_item.get("time", -1.0)) + narrator_offset
+
+
+def _snap_vfx_to_exact_moment(
+    kind: str,
+    t: float,
+    raw_words: Sequence[Tuple[str, float, float]],
+    phrases: Sequence[ViralProPhrase],
+    audio_peaks: Sequence[Tuple[float, float]],
+    shot_cuts: Sequence[float],
+) -> float:
+    """Snaps a VFX beat to the exact millisecond of its nearest real anchor (audio spike, shot cut, or word start)."""
+    # 1. Impact / chromatic shake -> snap to exact audio peak if within 0.45s
+    if kind == "rgb_split_shake" and audio_peaks:
+        best_pk = min(audio_peaks, key=lambda p: abs(p[0] - t))
+        if abs(best_pk[0] - t) <= 0.45:
+            return float(best_pk[0])
+
+    # 2. Cut-driven effects -> snap to exact visual shot cut if within 0.40s
+    if kind in ("punch_zoom", "light_leak") and shot_cuts:
+        best_cut = min(shot_cuts, key=lambda ct: abs(ct - t))
+        if abs(best_cut - t) <= 0.40:
+            return float(best_cut)
+
+    # 3. Phrase-level cinematic moves -> snap to exact phrase start if within 0.45s
+    if kind in ("smooth_zoom_in", "cinematic_bars") and phrases:
+        best_ph = min(phrases, key=lambda p: abs(p.start - t))
+        if abs(best_ph.start - t) <= 0.45:
+            return float(best_ph.start)
+
+    # 4. Otherwise snap to the exact spoken word start within 0.35s so animation fires right on the word!
+    if raw_words:
+        best_w = min(raw_words, key=lambda w: abs(w[1] - t))
+        if abs(best_w[1] - t) <= 0.35:
+            return float(best_w[1])
+
+    return t
+
+
+def _detect_moment_matched_vfx_beats(
+    *,
+    mood: str,
+    outro_start: float,
+    raw_words: Sequence[Tuple[str, float, float]],
+    phrases: Sequence[ViralProPhrase],
+    audio_peaks: Sequence[Tuple[float, float]],
+    shot_cuts: Sequence[float],
+    emojis: Sequence[ViralProEmojiCue],
+) -> List[ViralProVfxBeat]:
+    """
+    Places sleek CapCut/AE-style VFX beats ONLY on exact real moments (audio peaks, shot cuts,
+    impact/shock words, twist/wait turns, win/reveal beats, storytelling phrases, or emoji pops).
+    NEVER places arbitrary percentage-based filler animations on dead air!
+    """
+    # Candidate tuple: (priority_score, start_time, kind, color, duration, intensity)
+    candidates: List[Tuple[float, float, str, str, float, float]] = []
+
+    def _valid_t(ts: float, margin_end: float = 0.8) -> bool:
+        return 0.45 <= ts <= (outro_start - margin_end)
+
+    # A. Exact Audio Energy Spikes -> rgb_split_shake (high z-score impact) or punch_zoom
+    for pk_t, pk_z in audio_peaks:
+        if not _valid_t(pk_t, 0.7):
+            continue
+        if pk_z >= 2.2:
+            candidates.append((10.0 + pk_z, pk_t, "rgb_split_shake", "red" if mood == "hype" else "cyan", 0.30, 0.92))
+        else:
+            candidates.append((8.2 + pk_z, pk_t, "punch_zoom", "cyan", 0.38, 0.85))
+
+    # B. Exact Visual Shot Cuts -> punch_zoom (hype/funny) or light_leak (emotional/dramatic)
+    for idx_c, ct in enumerate(shot_cuts):
+        if not _valid_t(ct, 0.8):
+            continue
+        if mood in ("emotional", "dramatic") or idx_c % 2 == 1:
+            col = "pink" if mood == "emotional" else "cyan"
+            candidates.append((7.8, ct, "light_leak", col, 0.58, 0.82))
+        else:
+            candidates.append((8.0, ct, "punch_zoom", "cyan", 0.36, 0.85))
+
+    # C. Exact Spoken Word Moments (shock/roast -> rgb_split_shake, twist/wait -> desat_focus, win/reveal -> glow_pulse)
+    for txt, ws, _we in raw_words:
+        if not _valid_t(ws, 0.8):
+            continue
+        bare = re.sub(r"[^a-zA-Z0-9'*]", "", txt).lower()
+        if bare in _RED_WORDS or (txt.endswith("!") and len(bare) >= 4):
+            candidates.append((8.6, ws, "rgb_split_shake", "red", 0.28, 0.86))
+        elif _TWIST_DESAT_REGEX.search(bare) or txt.endswith("?"):
+            candidates.append((8.3, ws, "desat_focus", "cyan", 0.82, 0.85))
+        elif bare in _GREEN_WORDS:
+            candidates.append((7.9, ws, "glow_pulse", "green" if mood == "emotional" else "cyan", 0.50, 0.84))
+
+    # D. Exact Phrase-Start Moments (story/emotional quote -> cinematic_bars, key cyan hook -> smooth_zoom_in)
+    for p_idx, p in enumerate(phrases):
+        if not _valid_t(p.start, 1.3):
+            continue
+        joined = " ".join(w.text for w in p.words)
+        if _STORY_CINEMA_REGEX.search(joined) or (mood in ("emotional", "dramatic") and len(p.words) >= 5):
+            candidates.append((7.6, p.start, "cinematic_bars", "pink" if mood == "emotional" else "cyan", 1.55, 0.90))
+        elif p_idx == 0 or any(w.color == "cyan" for w in p.words):
+            candidates.append((7.2, p.start, "smooth_zoom_in", "cyan", 1.25, 0.85))
+
+    # E. Exact Emoji Pop Moments -> subtle glow_pulse right on the emoji pop
+    for em in emojis:
+        if _valid_t(em.start, 0.7):
+            candidates.append((7.5, em.start, "glow_pulse", em.glow_color, 0.48, 0.80))
+
+    # Select highest-priority exact moments while keeping clean spacing and diverse kinds
+    candidates.sort(key=lambda c: (-c[0], c[1]))
+    min_gap = min(4.2, max(2.2, outro_start * 0.22))
+    chosen: List[ViralProVfxBeat] = []
+    for _prio, ts, kind, col, dur, inten in candidates:
+        if len(chosen) >= 5:
+            break
+        if any(abs(ts - ex.start) < min_gap for ex in chosen):
+            continue
+        chosen.append(
+            ViralProVfxBeat(
+                kind=kind,
+                start=round(ts, 3),
+                duration=round(dur, 3),
+                intensity=inten,
+                color=col,
+            )
+        )
+    chosen.sort(key=lambda b: b.start)
+    return chosen
+
+
 def _dedupe_and_space_vfx(beats: List[ViralProVfxBeat], min_gap: float = 4.2, max_beats: int = 5) -> List[ViralProVfxBeat]:
     """Guarantees clean spacing and ZERO consecutive duplicate VFX kinds."""
     beats.sort(key=lambda b: b.start)
@@ -835,7 +984,7 @@ def direct_viral_pro_edit(
         for raw_tag in (ai_script.get("action_tags") or [])[:2]:
             if not isinstance(raw_tag, dict):
                 continue
-            t = float(raw_tag.get("time", -1.0)) + narrator_offset
+            t = _snap_time_to_word_index(raw_tag, raw_words, narrator_offset)
             dur = max(0.85, min(1.85, float(raw_tag.get("duration", 1.30))))
             col = str(raw_tag.get("color") or "cyan").strip().lower()
             if col not in NEON_COLORS_RGB:
@@ -854,7 +1003,7 @@ def direct_viral_pro_edit(
                     )
                 )
 
-        # Strictly verify AI-directed emojis against transcript context & cap at 2 tasteful cues!
+        # Strictly verify AI-directed emojis against transcript context & anchor to exact word_index!
         for raw_em in (ai_script.get("emojis") or [])[:4]:
             if len(emojis) >= 2:
                 break
@@ -863,9 +1012,9 @@ def direct_viral_pro_edit(
             ek = str(raw_em.get("emoji_key") or "").strip().lower()
             if ek not in VALID_EMOJI_KEYS:
                 continue
-            t = float(raw_em.get("time", -1.0)) + narrator_offset
+            t = _snap_time_to_word_index(raw_em, raw_words, narrator_offset)
             dur = max(0.80, min(1.60, float(raw_em.get("duration", 1.20))))
-            if not (0.6 <= t <= outro_start - 1.0):
+            if not (0.45 <= t <= outro_start - 1.0):
                 continue
             if any(abs(t - ex.start) < 6.0 for ex in emojis):
                 continue
@@ -900,7 +1049,10 @@ def direct_viral_pro_edit(
             kind = _LEGACY_VFX_MAP.get(kind, kind)
             if kind not in VALID_VFX_KINDS:
                 continue
-            t = float(raw_vb.get("time", -1.0)) + narrator_offset
+            raw_t = _snap_time_to_word_index(raw_vb, raw_words, narrator_offset)
+            t = _snap_vfx_to_exact_moment(
+                kind, raw_t, raw_words, phrases, audio_peaks, shot_cuts
+            )
             default_dur = 1.25 if kind in ("smooth_zoom_in", "cinematic_bars") else (0.75 if kind == "desat_focus" else 0.42)
             dur = max(0.24, min(1.80, float(raw_vb.get("duration", default_dur))))
             inten = max(0.40, min(1.05, float(raw_vb.get("intensity", 0.85))))
@@ -1027,60 +1179,22 @@ def direct_viral_pro_edit(
                 )
             )
 
-    # Diverse, sleek, non-repeating VFX beats (NO white triangles, NO harsh flat flashes!)
-    min_vfx_gap = min(4.5, max(2.2, outro_start * 0.22))
-    if len(vfx_beats) < 3 and outro_start > 4.5:
-        mood_palettes = {
-            "emotional": [
-                ("smooth_zoom_in", "cyan", 1.30),
-                ("cinematic_bars", "pink", 1.65),
-                ("light_leak", "pink", 0.65),
-                ("glow_pulse", "green", 0.55),
-            ],
-            "funny": [
-                ("punch_zoom", "cyan", 0.38),
-                ("desat_focus", "yellow", 0.85),
-                ("rgb_split_shake", "red", 0.28),
-                ("glow_pulse", "cyan", 0.48),
-            ],
-            "hype": [
-                ("punch_zoom", "cyan", 0.38),
-                ("rgb_split_shake", "cyan", 0.28),
-                ("smooth_zoom_in", "cyan", 1.25),
-                ("light_leak", "cyan", 0.60),
-                ("desat_focus", "red", 0.78),
-            ],
-            "dramatic": [
-                ("smooth_zoom_in", "cyan", 1.35),
-                ("cinematic_bars", "cyan", 1.60),
-                ("desat_focus", "cyan", 0.85),
-                ("light_leak", "orange", 0.62),
-            ],
-        }
-        palette = mood_palettes.get(mood, mood_palettes["dramatic"])
-
-        # Anchor to genuine audio spikes and shot cuts first, then clean rhythmic beats
-        anchors: List[float] = [t for t, _ in audio_peaks if 0.8 <= t <= outro_start - 1.2]
-        for ct in shot_cuts:
-            if 0.9 <= ct <= outro_start - 1.2 and all(abs(ct - a) >= min_vfx_gap for a in anchors):
-                anchors.append(ct)
-        for frac in (0.18, 0.46, 0.74):
-            cand = round(outro_start * frac, 2)
-            if len(anchors) < 4 and all(abs(cand - a) >= min_vfx_gap for a in anchors):
-                anchors.append(cand)
-        anchors.sort()
-
-        for idx, at in enumerate(anchors[:5]):
-            kind, col, dur = palette[idx % len(palette)]
-            vfx_beats.append(
-                ViralProVfxBeat(
-                    kind=kind,
-                    start=round(at, 3),
-                    duration=dur,
-                    intensity=0.85,
-                    color=col,
-                )
-            )
+    # Moment-matched sleek VFX beats ONLY on exact audio spikes, shot cuts, or spoken beat words!
+    # NEVER places arbitrary percentage-based filler animations on dead air!
+    min_vfx_gap = min(4.2, max(2.2, outro_start * 0.22))
+    if len(vfx_beats) < 2 and outro_start > 4.5:
+        moment_beats = _detect_moment_matched_vfx_beats(
+            mood=mood,
+            outro_start=outro_start,
+            raw_words=raw_words,
+            phrases=phrases,
+            audio_peaks=audio_peaks,
+            shot_cuts=shot_cuts,
+            emojis=emojis,
+        )
+        for mb in moment_beats:
+            if all(abs(mb.start - ex.start) >= min_vfx_gap for ex in vfx_beats):
+                vfx_beats.append(mb)
 
     vfx_beats = _dedupe_and_space_vfx(vfx_beats, min_gap=min_vfx_gap, max_beats=5)
     action_tags.sort(key=lambda a: a.start)

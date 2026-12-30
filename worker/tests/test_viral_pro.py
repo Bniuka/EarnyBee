@@ -22,7 +22,9 @@ from app.services.viral_pro import (
 from app.services.viral_pro.director import (
     VALID_EMOJI_KEYS,
     VALID_VFX_KINDS,
+    _detect_moment_matched_vfx_beats,
     _emoji_matches_context,
+    _snap_vfx_to_exact_moment,
 )
 from app.services.viral_pro.renderer import EMOJI_DIR, _alpha_blit
 from app.services.viral_pro.types import NEON_COLORS_RGB
@@ -188,6 +190,49 @@ def test_robot_transcript_uses_robot_emoji_never_meat_and_no_speed_lines(tmp_pat
         hook_title="Walking down the hall",
     )
     assert len(neutral_plan.emojis) == 0, f"Neutral clip should not force random emojis: {neutral_plan.emojis}"
+
+
+def test_vfx_beats_anchor_to_exact_moments_never_dead_air() -> None:
+    """Every sleek VFX beat must anchor to an exact spoken beat word, audio peak, or shot cut."""
+    raw_words = [
+        ("It", 0.50, 0.70),
+        ("crashed!", 1.85, 2.30),
+        ("Wait", 6.20, 6.55),
+        ("what?", 6.60, 7.00),
+        ("He", 10.90, 11.10),
+        ("saved", 11.20, 11.65),
+        ("everyone", 11.70, 12.20),
+    ]
+    beats = _detect_moment_matched_vfx_beats(
+        mood="hype",
+        outro_start=14.0,
+        raw_words=raw_words,
+        phrases=[],
+        audio_peaks=[(1.85, 2.8)],
+        shot_cuts=[11.20],
+        emojis=[],
+    )
+    by_start = {b.start: b.kind for b in beats}
+    assert by_start.get(1.85) == "rgb_split_shake", f"Expected rgb_split_shake at exact impact 1.85s, got {beats}"
+    assert by_start.get(6.20) == "desat_focus", f"Expected desat_focus at exact 'Wait' 6.20s, got {beats}"
+    assert 11.20 in by_start, f"Expected exact beat at 11.20s shot cut/win, got {beats}"
+
+    # Verify Gemini timestamp snapping locks to exact anchors
+    assert _snap_vfx_to_exact_moment("rgb_split_shake", 2.05, raw_words, [], [(1.85, 2.8)], []) == 1.85
+    assert _snap_vfx_to_exact_moment("punch_zoom", 11.38, raw_words, [], [], [11.20]) == 11.20
+    assert _snap_vfx_to_exact_moment("desat_focus", 6.32, raw_words, [], [], []) == 6.20
+
+    # Dead air with zero words, zero peaks, zero cuts -> ZERO fake animations!
+    empty_beats = _detect_moment_matched_vfx_beats(
+        mood="hype",
+        outro_start=12.0,
+        raw_words=[],
+        phrases=[],
+        audio_peaks=[],
+        shot_cuts=[],
+        emojis=[],
+    )
+    assert empty_beats == [], f"Dead air must never get fake filler animations: {empty_beats}"
 
 
 def test_sfx_pack_and_stem_synthesis(tmp_path: Path) -> None:
