@@ -1,15 +1,17 @@
 """
 Viral Pro Frame-by-Frame VFX, Color Gradient, Neon Glow Typography & Emoji Compositor.
 
-Optimized for cloud workers (pure uint8 OpenCV C++ SIMD + uint16 fixed-point alpha blitting,
+Optimized for cloud workers (pure uint8 OpenCV C++ SIMD + uint32 fixed-point alpha blitting,
 zero per-frame full-frame float32 allocations -> ~10x faster and ~6x lower RAM than naive float32):
   - Viral HDR CC (S-curve contrast LUT, saturation matrix, cinematic vignette, mood color gradient)
-  - Dynamic Color Gradient edge washes, radial flashes (red / green / white), and diagonal light leaks
-  - Camera motion: punch-in zooms, damped impact shake, whip/radial motion blur, freeze outro zoom
-  - Special beats: B&W dramatic zoom pause, anime radial speed lines, polaroid photo-snap flash
-  - Multi-color optical neon glow captions (filled + hollow outline + italic punch) & typewriter *ACTION TAGS*
-  - Crisp 256x256 glossy floating glowing emoji sprites with spring pop & burst rings
-  - Signature Viral Outro Beat Drop (freeze/slow zoom, ghost-echo pulsing emoji, light leak flare, fade to black)
+  - 7 sleek, modern CapCut/AE-grade VFX beats:
+      smooth_zoom_in, punch_zoom, rgb_split_shake (chromatic aberration + micro shake),
+      glow_pulse (optical highlight lift + subtle rim glow), cinematic_bars (smooth letterbox),
+      desat_focus (moody 55% film desaturation), light_leak (soft optical corner flare)
+  - Multi-color optical neon glow captions (#00DFFF primary cyan + semantic accents) with
+    smooth slide-up + pop-in kinetic entrance & typewriter *ACTION TAGS*
+  - Crisp 256x256 glossy floating glowing emoji sprites (80-sprite library) with elastic spring pop
+  - Signature Viral Outro Beat Drop (freeze/slow zoom, ghost-echo pulsing emoji, fade to black)
 """
 
 from __future__ import annotations
@@ -183,14 +185,14 @@ class ViralProRenderer:
         self._emoji_glow_cache: Dict[Tuple[str, int, str], np.ndarray] = {}
         self._measure_draw = ImageDraw.Draw(Image.new("RGBA", (16, 16), (0, 0, 0, 0)))
 
-        # Compact uint8 precomputed LUTs & spatial overlays (~12 MB total even at 1080p, zero per-frame float32!)
+        # Compact uint8 precomputed LUTs & spatial overlays (~10 MB total even at 1080p, zero per-frame float32!)
         self._hdr_lut = _build_hdr_scurve_lut()
         self._sat_mat = _build_saturation_matrix(1.18)
         self._vig_u8 = self._build_vignette_u8()
         self._ambient_grad_u8 = self._build_ambient_gradient_u8(plan.mood)
         self._radial_u8 = self._build_radial_u8(cx=0.5, cy=0.46)
+        self._edge_rim_u8 = self._build_edge_rim_u8()
         self._diag_leak_u8 = self._build_diagonal_leak_u8()
-        self._speed_lines_u8 = self._build_anime_speed_lines_u8()
         self._crimson_bot_u8 = self._build_crimson_bottom_u8()
         self._comedy_ring_u8 = self._build_comedy_ring_u8()
         self._warm_glow_u8 = self._build_warm_glow_u8()
@@ -294,25 +296,16 @@ class ViralProRenderer:
         w8_sm = np.clip(np.round(rad_sm[:, :, None] * warm[None, None, :]), 0, 255).astype(np.uint8)
         return cv2.resize(w8_sm, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
 
-    def _build_anime_speed_lines_u8(self) -> np.ndarray:
-        """Crisp white radial comic action speed lines around the outer perimeter (uint8 HxWx3)."""
-        im = Image.new("L", (self.width, self.height), 0)
-        draw = ImageDraw.Draw(im)
-        cx = self.width * 0.5
-        cy = self.height * 0.48
-        max_r = math.hypot(self.width, self.height) * 0.65
-        rng = np.random.default_rng(420)
-        num_spikes = 38
-        for i in range(num_spikes):
-            ang = (2.0 * math.pi * i) / num_spikes + float(rng.uniform(-0.04, 0.04))
-            inner_r = min(self.width, self.height) * float(rng.uniform(0.36, 0.50))
-            half_w = float(rng.uniform(0.012, 0.028))
-            p0 = (cx + math.cos(ang) * inner_r, cy + math.sin(ang) * inner_r)
-            p1 = (cx + math.cos(ang - half_w) * max_r, cy + math.sin(ang - half_w) * max_r)
-            p2 = (cx + math.cos(ang + half_w) * max_r, cy + math.sin(ang + half_w) * max_r)
-            draw.polygon([p0, p1, p2], fill=int(rng.integers(190, 255)))
-        m = np.array(im, dtype=np.uint8)
-        return np.stack([m, m, m], axis=-1)
+    def _build_edge_rim_u8(self) -> np.ndarray:
+        """Soft outer-edge optical rim glow mask (keeps subject's face clean, glows softly at edges)."""
+        sh, sw = max(32, self.height // 4), max(32, self.width // 4)
+        yy, xx = np.mgrid[0:sh, 0:sw].astype(np.float32)
+        nx = (xx / max(1.0, sw - 1.0)) * 2.0 - 1.0
+        ny = (yy / max(1.0, sh - 1.0)) * 2.0 - 1.0
+        r = np.sqrt((nx * 0.92) ** 2 + (ny * 0.88) ** 2)
+        rim = np.clip((r - 0.58) / 0.65, 0.0, 1.0) ** 1.85
+        r8 = np.clip(np.round(rim * 255.0), 0, 255).astype(np.uint8)
+        return cv2.resize(r8, (self.width, self.height), interpolation=cv2.INTER_LINEAR)
 
     # ------------------------------------------------------------------
     # Font & Neon Glow Word Sprite Caching
@@ -568,8 +561,22 @@ class ViralProRenderer:
     # Camera Motion, Fast uint8 Grade, Flashes & Special VFX
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _normalize_vfx_kind(kind: str) -> str:
+        """Maps any legacy VFX kind to the 7 sleek modern cinematic VFX beats (never draws speed_lines)."""
+        legacy = {
+            "red_flash": "rgb_split_shake",
+            "green_flash": "glow_pulse",
+            "white_flash": "glow_pulse",
+            "gradient_leak": "light_leak",
+            "bw_zoom_pause": "desat_focus",
+            "speed_lines": "punch_zoom",
+            "photo_snap": "glow_pulse",
+        }
+        return legacy.get(kind, kind)
+
     def _compute_camera_state(self, t: float) -> Tuple[float, float, float, float, float]:
-        """Returns `(zoom, dx_px, dy_px, angle_deg, motion_blur_strength)`."""
+        """Returns `(zoom, dx_px, dy_px, angle_deg, motion_blur_strength)` with smooth entry/exit curves."""
         zoom = 1.0
         dx = 0.0
         dy = 0.0
@@ -578,47 +585,54 @@ class ViralProRenderer:
 
         for b in self.plan.vfx_beats:
             if b.start <= t <= b.start + b.duration:
+                kind = self._normalize_vfx_kind(b.kind)
                 u = _clamp01((t - b.start) / max(0.05, b.duration))
-                decay = math.exp(-4.2 * u)
-                if b.kind == "punch_zoom":
-                    zoom += 0.13 * b.intensity * math.sin(math.pi * _ease_out_cubic(u)) * (1.0 - 0.3 * u)
-                    if u < 0.35:
-                        blur = max(blur, (1.0 - u / 0.35) * 0.75 * b.intensity)
-                elif b.kind in ("red_flash", "speed_lines"):
-                    shake_amp = self.width * 0.022 * b.intensity * decay
-                    dx += math.sin(t * 95.0) * shake_amp
-                    dy += math.cos(t * 118.0) * shake_amp * 0.85
-                    angle += math.sin(t * 74.0) * 1.6 * b.intensity * decay
-                    zoom += 0.085 * b.intensity * decay
-                    if u < 0.28:
-                        blur = max(blur, (1.0 - u / 0.28) * 0.65 * b.intensity)
-                elif b.kind == "white_flash":
-                    zoom += 0.09 * b.intensity * decay
-                    if u < 0.35:
-                        blur = max(blur, (1.0 - u / 0.35) * 0.60)
-                elif b.kind == "bw_zoom_pause":
-                    zoom += 0.08 * _ease_out_cubic(u)
+                # Smooth bell curve (0 at u=0 and u=1) so camera NEVER snaps back abruptly
+                bell = math.sin(math.pi * u)
+                decay = math.exp(-4.8 * u)
+
+                if kind == "smooth_zoom_in":
+                    # Smooth cinematic push-in & gentle settle (1.00 -> 1.11 -> 1.00)
+                    zoom += 0.11 * b.intensity * (bell ** 0.72)
+                elif kind == "punch_zoom":
+                    # Snappy After-Effects punch-in curve with brief subtle entry motion blur
+                    zoom += 0.095 * b.intensity * math.sin(math.pi * _ease_out_cubic(u))
+                    if u < 0.25:
+                        blur = max(blur, (1.0 - u / 0.25) * 0.42 * b.intensity)
+                elif kind == "rgb_split_shake":
+                    # Tight, crisp micro-impact shake (damped cleanly, never wild/nauseating)
+                    shake_amp = self.width * 0.0085 * b.intensity * decay
+                    dx += math.sin(t * 88.0) * shake_amp
+                    dy += math.cos(t * 106.0) * shake_amp * 0.75
+                    angle += math.sin(t * 68.0) * 0.95 * b.intensity * decay
+                    zoom += 0.055 * b.intensity * bell
                     if u < 0.22:
-                        blur = max(blur, (1.0 - u / 0.22) * 0.55)
-                elif b.kind == "gradient_leak":
-                    zoom += 0.045 * math.sin(math.pi * u)
+                        blur = max(blur, (1.0 - u / 0.22) * 0.34 * b.intensity)
+                elif kind == "glow_pulse":
+                    zoom += 0.035 * b.intensity * bell
+                elif kind == "cinematic_bars":
+                    zoom += 0.048 * b.intensity * (bell ** 0.75)
+                elif kind == "desat_focus":
+                    zoom += 0.065 * b.intensity * (bell ** 0.75)
+                elif kind == "light_leak":
+                    zoom += 0.035 * b.intensity * bell
 
         for cut_t in self.plan.shot_cuts:
             dt = abs(t - cut_t)
-            if dt < 0.075:
-                blur = max(blur, (1.0 - dt / 0.075) * 0.45)
+            if dt < 0.06:
+                blur = max(blur, (1.0 - dt / 0.06) * 0.32)
 
         if self.plan.outro and t >= self.plan.outro.start_time:
             ou = _clamp01(
                 (t - self.plan.outro.start_time)
                 / max(0.2, self.plan.outro.end_time - self.plan.outro.start_time)
             )
-            zoom = 1.05 + 0.09 * _ease_out_cubic(ou)
-            if ou < 0.16:
-                blur = max(blur, (1.0 - ou / 0.16) * 0.90)
-                shake_amp = self.width * 0.016 * (1.0 - ou / 0.16)
-                dx += math.sin(t * 105.0) * shake_amp
-                dy += math.cos(t * 90.0) * shake_amp
+            zoom = 1.04 + 0.08 * _ease_out_cubic(ou)
+            if ou < 0.14:
+                blur = max(blur, (1.0 - ou / 0.14) * 0.52)
+                shake_amp = self.width * 0.009 * (1.0 - ou / 0.14)
+                dx += math.sin(t * 96.0) * shake_amp
+                dy += math.cos(t * 84.0) * shake_amp
 
         return zoom, dx, dy, angle, blur
 
@@ -663,38 +677,70 @@ class ViralProRenderer:
         return out
 
     def _apply_vfx_beats(self, frame_rgb: np.ndarray, t: float) -> np.ndarray:
-        """Pure uint8 OpenCV C++ timed flashes, diagonal leaks, B&W pause, speed lines & polaroid snaps."""
+        """Pure uint8 OpenCV C++ sleek cinematic VFX: chromatic aberration, rim glow, cinema bars, desat, light leaks."""
         out = frame_rgb
         for b in self.plan.vfx_beats:
             if not (b.start <= t <= b.start + b.duration):
                 continue
+            kind = self._normalize_vfx_kind(b.kind)
             u = _clamp01((t - b.start) / max(0.05, b.duration))
-            pulse = math.exp(-3.6 * u) * b.intensity
+            intensity = min(1.0, max(0.25, float(b.intensity)))
 
-            if b.kind == "red_flash":
-                alpha = min(0.74, 0.70 * pulse)
-                if alpha > 0.02:
-                    out[:, :, 0] = cv2.convertScaleAbs(out[:, :, 0], alpha=1.0 - alpha * 0.35, beta=255.0 * alpha * 0.85)
-                    out[:, :, 1] = cv2.convertScaleAbs(out[:, :, 1], alpha=1.0 - alpha * 0.72, beta=0.0)
-                    out[:, :, 2] = cv2.convertScaleAbs(out[:, :, 2], alpha=1.0 - alpha * 0.72, beta=0.0)
+            if kind == "rgb_split_shake":
+                # Sleek optical Chromatic Aberration (R shifted right, B shifted left) + subtle impact highlight
+                decay = math.exp(-4.2 * u) * intensity
+                shift = int(round(max(2.0, self.width * 0.009) * decay))
+                if shift >= 2 and shift < self.width // 8:
+                    r_orig = out[:, :, 0].copy()
+                    b_orig = out[:, :, 2].copy()
+                    out[:, shift:, 0] = r_orig[:, :-shift]
+                    out[:, :-shift, 2] = b_orig[:, shift:]
+                if u < 0.28:
+                    lift = (1.0 - u / 0.28) * 14.0 * intensity
+                    if lift > 1.5:
+                        out = cv2.convertScaleAbs(out, alpha=1.0 + 0.04 * intensity, beta=lift)
 
-            elif b.kind == "green_flash":
-                alpha = min(0.60, 0.56 * pulse)
-                if alpha > 0.02:
-                    rb_gain = 1.0 - alpha * 0.62
-                    out[:, :, 0] = cv2.convertScaleAbs(out[:, :, 0], alpha=rb_gain, beta=0.0)
-                    out[:, :, 1] = cv2.convertScaleAbs(out[:, :, 1], alpha=1.0 - alpha * 0.30, beta=255.0 * alpha * 0.78)
-                    out[:, :, 2] = cv2.convertScaleAbs(out[:, :, 2], alpha=rb_gain, beta=0.0)
+            elif kind == "glow_pulse":
+                # Optical highlight bloom + subtle colored outer edge rim glow (keeps faces crisp & clean!)
+                pulse = math.exp(-3.8 * u) * intensity
+                if pulse > 0.03:
+                    out = cv2.convertScaleAbs(out, alpha=1.0 + 0.09 * pulse, beta=16.0 * pulse)
+                    rim_env = min(0.30, 0.30 * pulse)
+                    col = NEON_GLOW_RGB.get(b.color, NEON_GLOW_RGB["cyan"])
+                    r_add = cv2.multiply(self._edge_rim_u8, (col[0] / 255.0) * rim_env)
+                    g_add = cv2.multiply(self._edge_rim_u8, (col[1] / 255.0) * rim_env)
+                    b_add = cv2.multiply(self._edge_rim_u8, (col[2] / 255.0) * rim_env)
+                    out[:, :, 0] = cv2.add(out[:, :, 0], r_add)
+                    out[:, :, 1] = cv2.add(out[:, :, 1], g_add)
+                    out[:, :, 2] = cv2.add(out[:, :, 2], b_add)
 
-            elif b.kind == "white_flash":
-                alpha = min(0.82, 0.80 * pulse)
-                if alpha > 0.02:
-                    out = cv2.convertScaleAbs(out, alpha=1.0 - alpha * 0.65, beta=255.0 * alpha * 0.75)
+            elif kind == "cinematic_bars":
+                # Sleek widescreen cinema letterbox bars sliding smoothly in/out from top & bottom
+                raw_env = min(1.0, u / 0.18) * min(1.0, (1.0 - u) / 0.22)
+                bar_u = _ease_out_cubic(raw_env)
+                bar_h = int(round(self.height * 0.068 * bar_u))
+                if bar_h >= 2:
+                    out[:bar_h, :] = (6, 6, 9)
+                    out[-bar_h:, :] = (6, 6, 9)
+                    # Subtle 1px specular hairline at inner bar edge for clean film polish
+                    if bar_h < self.height // 3:
+                        out[bar_h : bar_h + 1, :] = cv2.add(out[bar_h : bar_h + 1, :], 18)
+                        out[-bar_h - 1 : -bar_h, :] = cv2.add(out[-bar_h - 1 : -bar_h, :], 18)
 
-            elif b.kind == "gradient_leak":
-                env = math.sin(math.pi * u) ** 0.85 * min(1.0, b.intensity) * 0.55
+            elif kind == "desat_focus":
+                # Moody 55% film desaturation + gentle contrast punch (smooth fade in/out, never harsh)
+                env = min(1.0, u / 0.16) * min(1.0, (1.0 - u) / 0.20) * 0.58 * intensity
                 if env > 0.02:
-                    col = NEON_GLOW_RGB.get(b.color, (255, 110, 35))
+                    gray = cv2.cvtColor(out, cv2.COLOR_RGB2GRAY)
+                    gray = cv2.convertScaleAbs(gray, alpha=1.12, beta=-10.0)
+                    bw = cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
+                    out = cv2.addWeighted(out, 1.0 - env, bw, env, 0.0)
+
+            elif kind == "light_leak":
+                # Soft diagonal optical corner light-leak (warm/neon film flare, <= 34% blend)
+                env = (math.sin(math.pi * u) ** 0.85) * intensity * 0.34
+                if env > 0.02:
+                    col = NEON_GLOW_RGB.get(b.color, NEON_GLOW_RGB["cyan"])
                     r_add = cv2.multiply(self._diag_leak_u8, (col[0] / 255.0) * env)
                     g_add = cv2.multiply(self._diag_leak_u8, (col[1] / 255.0) * env)
                     b_add = cv2.multiply(self._diag_leak_u8, (col[2] / 255.0) * env)
@@ -702,33 +748,12 @@ class ViralProRenderer:
                     out[:, :, 1] = cv2.add(out[:, :, 1], g_add)
                     out[:, :, 2] = cv2.add(out[:, :, 2], b_add)
 
-            elif b.kind == "bw_zoom_pause":
-                env = min(1.0, u / 0.10) * min(1.0, (1.0 - u) / 0.14)
-                if env > 0.02:
-                    gray = cv2.cvtColor(out, cv2.COLOR_RGB2GRAY)
-                    gray = cv2.convertScaleAbs(gray, alpha=1.18, beta=-22.0)
-                    bw = cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
-                    out = cv2.addWeighted(out, 1.0 - env, bw, env, 0.0)
-
-            elif b.kind == "speed_lines":
-                env = min(1.0, u / 0.12) * min(1.0, (1.0 - u) / 0.18) * 0.82
-                if env > 0.02:
-                    mask = self._speed_lines_u8
-                    if int(t * self.fps) % 2 == 1:
-                        mask = mask[:, ::-1, :]
-                    out = cv2.addWeighted(out, 1.0, mask, env, 0.0)
-
-            elif b.kind == "photo_snap":
-                flash = math.exp(-7.5 * u) * 0.70
-                if flash > 0.02:
-                    out = cv2.convertScaleAbs(out, alpha=1.0 - flash * 0.6, beta=255.0 * flash * 0.72)
-                border_env = min(1.0, u / 0.08) * min(1.0, (1.0 - u) / 0.22)
-                if border_env > 0.05:
-                    bar_h = int(round(self.height * 0.075 * border_env))
-                    if bar_h > 2:
-                        val = int(round(250.0 * border_env))
-                        out[:bar_h, :] = cv2.convertScaleAbs(out[:bar_h, :], alpha=1.0 - border_env, beta=val)
-                        out[-bar_h:, :] = cv2.convertScaleAbs(out[-bar_h:, :], alpha=1.0 - border_env, beta=val)
+            elif kind == "punch_zoom":
+                # Micro specular highlight lift right at punch peak for crisp AE graph-editor snap
+                if u < 0.22:
+                    lift = (1.0 - u / 0.22) * 9.0 * intensity
+                    if lift > 1.5:
+                        out = cv2.convertScaleAbs(out, alpha=1.02, beta=lift)
 
         return out
 
@@ -737,14 +762,23 @@ class ViralProRenderer:
     # ------------------------------------------------------------------
 
     def _draw_dialogue_phrases(self, frame_rgb: np.ndarray, t: float) -> None:
+        slide_px = max(6.0, self.height * 0.009)
         for phrase, layout in zip(self.plan.phrases, self._phrase_layouts):
             if not (phrase.start <= t <= phrase.end):
                 continue
+            phrase_rem = phrase.end - t
+            fade_out = _clamp01(phrase_rem / 0.075)
             for word, cx, cy, font_sz in layout:
                 if t < word.start:
                     continue
                 age = t - word.start
-                pop_scale = 1.0 + 0.16 * max(0.0, 1.0 - _ease_out_cubic(age / 0.09))
+                entry_u = _ease_out_cubic(age / 0.11)
+                pop_scale = 1.0 + 0.11 * (1.0 - entry_u)
+                dy_slide = slide_px * (1.0 - entry_u)
+                fade_in = _clamp01(age / 0.055)
+                opacity = fade_in * fade_out
+                if opacity <= 0.02:
+                    continue
                 sprite = self._render_neon_word_sprite(
                     text=word.text,
                     font_size=font_sz,
@@ -756,20 +790,23 @@ class ViralProRenderer:
                     frame_rgb,
                     sprite,
                     cx=cx,
-                    cy=cy,
+                    cy=cy + dy_slide,
                     scale=pop_scale,
-                    opacity=1.0,
+                    opacity=opacity,
                     screen_glow_boost=0.14 if word.color != "white" else 0.0,
                 )
 
     def _draw_action_tags(self, frame_rgb: np.ndarray, t: float) -> None:
-        font_sz = max(26, int(round(self.width * 0.076)))
+        font_sz = max(26, int(round(self.width * 0.074)))
+        slide_px = max(6.0, self.height * 0.008)
         for tag in self.plan.action_tags:
             if not (tag.start <= t <= tag.end):
                 continue
             age = t - tag.start
             rem = tag.end - t
-            opacity = min(1.0, rem / 0.14)
+            opacity = min(1.0, age / 0.07) * min(1.0, rem / 0.14)
+            if opacity <= 0.02:
+                continue
 
             if tag.typewriter:
                 n_vis = max(2, min(len(tag.text), int(age / max(0.02, tag.char_interval)) + 1))
@@ -791,25 +828,28 @@ class ViralProRenderer:
                 style="filled",
                 italic=True,
             )
-            pop = 1.0 + 0.12 * max(0.0, 1.0 - _ease_out_cubic(age / 0.10))
+            entry_u = _ease_out_cubic(age / 0.11)
+            pop = 1.0 + 0.10 * (1.0 - entry_u)
+            dy_slide = slide_px * (1.0 - entry_u)
             _alpha_blit(
                 frame_rgb,
                 sprite,
                 cx=self.width * 0.5,
-                cy=self.height * tag.y_ratio,
+                cy=self.height * tag.y_ratio + dy_slide,
                 scale=pop,
                 opacity=opacity,
                 screen_glow_boost=0.22,
             )
 
     def _draw_floating_emojis(self, frame_rgb: np.ndarray, t: float) -> None:
+        slide_px = max(8.0, self.height * 0.012)
         for em in self.plan.emojis:
             if not (em.start <= t <= em.end):
                 continue
             age = t - em.start
             rem = em.end - t
-            pop = _ease_out_back(min(1.0, age / 0.20))
-            fade_out = _clamp01(rem / 0.18)
+            pop = _ease_out_back(min(1.0, age / 0.22))
+            fade_out = _clamp01(rem / 0.20)
             if fade_out <= 0.01:
                 continue
 
@@ -818,29 +858,17 @@ class ViralProRenderer:
             if sprite is None:
                 continue
 
-            bob_y = math.sin(age * 6.2) * (self.height * 0.008)
+            entry_dy = slide_px * (1.0 - _ease_out_cubic(age / 0.18))
+            bob_y = math.sin(age * 4.6) * (self.height * 0.0055)
             cx = self.width * em.x_ratio
-            cy = self.height * em.y_ratio + bob_y
-
-            if em.animation == "burst_ring" and age < 0.45:
-                ru = age / 0.45
-                rad = int(round(px_size * (0.45 + 0.75 * _ease_out_cubic(ru))))
-                ring_col = NEON_GLOW_RGB.get(em.glow_color, (255, 220, 40))
-                cv2.circle(
-                    frame_rgb,
-                    (int(cx), int(cy)),
-                    rad,
-                    ring_col,
-                    max(2, int(px_size * 0.04)),
-                    cv2.LINE_AA,
-                )
+            cy = self.height * em.y_ratio + entry_dy + bob_y
 
             _alpha_blit(
                 frame_rgb,
                 sprite,
                 cx=cx,
                 cy=cy,
-                scale=pop * (0.85 + 0.15 * fade_out),
+                scale=pop * (0.88 + 0.12 * fade_out),
                 opacity=fade_out,
                 screen_glow_boost=0.10,
             )

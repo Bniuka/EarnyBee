@@ -78,13 +78,13 @@ class ViralProEmojiCue:
 
 @dataclass
 class ViralProVfxBeat:
-    """Timed visual effect beat (flash, gradient leak, zoom, shake, B&W pause, speed lines, photo snap)."""
+    """Timed cinematic visual effect beat."""
 
-    kind: str  # "red_flash" | "green_flash" | "white_flash" | "gradient_leak" | "bw_zoom_pause" | "speed_lines" | "photo_snap" | "punch_zoom"
+    kind: str  # "smooth_zoom_in" | "punch_zoom" | "rgb_split_shake" | "glow_pulse" | "cinematic_bars" | "desat_focus" | "light_leak"
     start: float
     duration: float
     intensity: float = 1.0
-    color: str = "red"  # tint color for flashes / gradient leaks
+    color: str = "cyan"  # tint color for glow_pulse / light_leak
 
 
 @dataclass
