@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { checkJobCreationRateLimit } from "@/lib/abuse/protection";
+import { getVideoGenerationRestriction } from "@/lib/abuse/video-generation-restriction";
 import { qualifyCreditReferralOnProjectCreated } from "@/lib/affiliate/service";
 import {
   CAPTION_POSITIONS,
@@ -79,6 +80,18 @@ export async function POST(request: Request) {
         message: "You must be signed in to submit a video.",
       },
       { status: 401 }
+    );
+  }
+
+  const restriction = getVideoGenerationRestriction(user.email);
+  if (restriction.restricted) {
+    return NextResponse.json(
+      {
+        error: "AI_USAGE_LIMIT_REACHED",
+        message: restriction.message,
+        resume_after: restriction.resumeAfter,
+      },
+      { status: 403 }
     );
   }
 

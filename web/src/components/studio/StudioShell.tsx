@@ -25,6 +25,7 @@ import {
 import { BuyCreditsModal } from "./BuyCreditsModal";
 import { useIsFriendPrankUser } from "./FriendPrankOverlay";
 import { formatCredits, formatResetDate, useStudio } from "./StudioContext";
+import { VideoGenerationNoticeBanner } from "./VideoGenerationNoticeBanner";
 
 const NAV_ITEMS = [
   {
@@ -318,6 +319,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
         )}
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
+          <VideoGenerationNoticeBanner />
           {children}
         </main>
       </div>

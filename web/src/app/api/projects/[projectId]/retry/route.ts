@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { checkConcurrentFreeJobCap } from "@/lib/abuse/protection";
+import { getVideoGenerationRestriction } from "@/lib/abuse/video-generation-restriction";
 import {
   allocateClipExportCredits,
   getUserCreditBalance,
@@ -102,6 +103,18 @@ export async function POST(
     return NextResponse.json(
       { error: "UNAUTHORIZED", message: "You must be signed in." },
       { status: 401 }
+    );
+  }
+
+  const restriction = getVideoGenerationRestriction(user.email);
+  if (restriction.restricted) {
+    return NextResponse.json(
+      {
+        error: "AI_USAGE_LIMIT_REACHED",
+        message: restriction.message,
+        resume_after: restriction.resumeAfter,
+      },
+      { status: 403 }
     );
   }
 
