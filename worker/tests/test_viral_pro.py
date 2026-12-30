@@ -77,6 +77,7 @@ def test_all_80_emoji_sprites_baked_and_valid() -> None:
     for key in VALID_EMOJI_KEYS:
         p = EMOJI_DIR / f"{key}.png"
         assert p.exists(), f"Missing baked emoji sprite: {p}"
+        assert p.stat().st_size > 3000, f"Suspiciously small / tofu emoji sprite: {key}"
         img = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
         assert img is not None and img.shape == (256, 256, 4), f"Invalid emoji RGBA: {key}"
         assert int(img[:, :, 3].max()) > 200, f"Empty alpha in emoji: {key}"
