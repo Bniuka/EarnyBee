@@ -22,8 +22,10 @@ import {
   clearRememberMePreference,
   createBrowserSupabaseClient,
 } from "@/lib/supabase/client";
+import { clearSecurityPinVerification } from "@/lib/auth/security-pin";
 import { BuyCreditsModal } from "./BuyCreditsModal";
 import { useIsFriendPrankUser } from "./FriendPrankOverlay";
+import { SecurityPinGate } from "./SecurityPinModal";
 import { formatCredits, formatResetDate, useStudio } from "./StudioContext";
 import {
   VideoGenerationCinematicModal,
@@ -89,6 +91,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
   const isFriendPrankUser = useIsFriendPrankUser();
 
   const handleSignOut = async () => {
+    clearSecurityPinVerification();
     clearRememberMePreference();
     const sb = createBrowserSupabaseClient();
     if (sb) {
@@ -329,6 +332,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
 
       <BuyCreditsModal />
       <VideoGenerationCinematicModal />
+      <SecurityPinGate />
     </div>
   );
 }

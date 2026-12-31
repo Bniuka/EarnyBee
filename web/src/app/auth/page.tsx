@@ -26,9 +26,16 @@ import { Button } from "@/components/ui/button";
 import { StudioCheckbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
+  clearRememberMePreference,
   createBrowserSupabaseClient,
   setRememberMePreference,
 } from "@/lib/supabase/client";
+import {
+  clearSecurityPinVerification,
+  isSecurityPinRequired,
+  markSecurityPinVerified,
+} from "@/lib/auth/security-pin";
+import { SecurityPinModal } from "@/components/studio/SecurityPinModal";
 
 type AuthMode = "signin" | "signup";
 
@@ -74,6 +81,7 @@ export default function AuthPage() {
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pendingPinEmail, setPendingPinEmail] = useState<string | null>(null);
 
   // 4-digit Resend email verification state
   const [verifyStep, setVerifyStep] = useState(false);
@@ -142,6 +150,11 @@ export default function AuthPage() {
         });
         if (!signInErr) {
           setRememberMePreference(true);
+          if (isSecurityPinRequired(verifyEmail)) {
+            clearSecurityPinVerification();
+            setPendingPinEmail(verifyEmail.trim().toLowerCase());
+            return;
+          }
           router.push(nextPath);
           router.refresh();
           return;
@@ -266,6 +279,7 @@ export default function AuthPage() {
 
     setGoogleLoading(true);
     try {
+      clearSecurityPinVerification();
       setRememberMePreference(mode === "signin" ? rememberMe : true);
       const { error: oauthErr } = await supabase.auth.signInWithOAuth({
         provider: "google",
@@ -348,7 +362,13 @@ export default function AuthPage() {
         throw new Error(signInErr.message);
       }
 
+      const signedInEmail = email.trim().toLowerCase();
       setRememberMePreference(rememberMe);
+      if (isSecurityPinRequired(signedInEmail)) {
+        clearSecurityPinVerification();
+        setPendingPinEmail(signedInEmail);
+        return;
+      }
       router.push(nextPath);
       router.refresh();
     } catch (err) {
@@ -845,6 +865,33 @@ export default function AuthPage() {
           </div>
         </div>
       </div>
+      <SecurityPinModal
+        open={Boolean(pendingPinEmail)}
+        email={pendingPinEmail ?? ""}
+        title="Security PIN Required"
+        subtitle="Enter your 4-digit security PIN to complete sign-in and open your EarnyBee Dashboard."
+        confirmLabel="Verify PIN & Continue"
+        dismissible
+        onVerified={() => {
+          if (pendingPinEmail) {
+            markSecurityPinVerified(pendingPinEmail);
+          }
+          setPendingPinEmail(null);
+          router.push(nextPath);
+          router.refresh();
+        }}
+        onCancel={() => {
+          void (async () => {
+            clearSecurityPinVerification();
+            clearRememberMePreference();
+            const sb = createBrowserSupabaseClient();
+            if (sb) {
+              await sb.auth.signOut();
+            }
+            setPendingPinEmail(null);
+          })();
+        }}
+      />
     </div>
   );
 }

@@ -31,11 +31,19 @@ import { SpotlightCard } from "@/components/cinematic/SpotlightCard";
 import { StudioBackdrop } from "@/components/cinematic/StudioBackdrop";
 import { ReframeLayoutLandingSection } from "@/components/studio/ReframeLayoutShowcase";
 import {
+  SecurityPinModal,
+  useSecurityPinEmail,
+} from "@/components/studio/SecurityPinModal";
+import {
   formatUsd,
   useStudio,
 } from "@/components/studio/StudioContext";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  clearSecurityPinVerification,
+  markSecurityPinVerified,
+} from "@/lib/auth/security-pin";
 
 const HERO_WORDS = [
   "Turn",
@@ -206,27 +214,50 @@ export function EarnyBeeLanding() {
   const router = useRouter();
   const reduced = useReducedMotion();
   const { creditPacks, openBuyCreditsModal, authenticated } = useStudio();
+  const pinEmail = useSecurityPinEmail();
 
   const [heroUrl, setHeroUrl] = useState("");
   const [heroSubmitting, setHeroSubmitting] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [showcaseIndex, setShowcaseIndex] = useState(0);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const [pinModalTarget, setPinModalTarget] = useState<string | null>(null);
+
+  const handleProtectedNavClick = (
+    targetPath: string,
+    e?: React.MouseEvent
+  ) => {
+    if (pinEmail) {
+      e?.preventDefault();
+      setMobileNavOpen(false);
+      clearSecurityPinVerification();
+      setPinModalTarget(targetPath);
+      return;
+    }
+    setMobileNavOpen(false);
+  };
 
   const handleHeroSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (heroSubmitting) return;
-    setHeroSubmitting(true);
     const trimmed = heroUrl.trim();
     const studioTarget = trimmed
       ? `/new?url=${encodeURIComponent(trimmed)}`
       : "/new";
 
     if (!authenticated) {
+      setHeroSubmitting(true);
       router.push(`/auth?mode=signup&next=${encodeURIComponent(studioTarget)}`);
       return;
     }
 
+    if (pinEmail) {
+      clearSecurityPinVerification();
+      setPinModalTarget(studioTarget);
+      return;
+    }
+
+    setHeroSubmitting(true);
     router.push(studioTarget);
   };
 
@@ -272,7 +303,10 @@ export function EarnyBeeLanding() {
 
             <div className="hidden items-center gap-2.5 lg:flex">
               {authenticated ? (
-                <Link href="/dashboard">
+                <Link
+                  href="/dashboard"
+                  onClick={(e) => handleProtectedNavClick("/dashboard", e)}
+                >
                   <MagneticButton>
                     <Button variant="gradient" size="sm">
                       Open Studio Dashboard
@@ -301,7 +335,10 @@ export function EarnyBeeLanding() {
 
             <div className="flex items-center gap-2 lg:hidden">
               {authenticated ? (
-                <Link href="/dashboard">
+                <Link
+                  href="/dashboard"
+                  onClick={(e) => handleProtectedNavClick("/dashboard", e)}
+                >
                   <Button variant="gradient" size="sm">
                     Dashboard
                   </Button>
@@ -354,7 +391,10 @@ export function EarnyBeeLanding() {
                 </a>
                 {authenticated ? (
                   <div className="mt-2 border-t border-white/10 pt-3">
-                    <Link href="/dashboard" onClick={() => setMobileNavOpen(false)}>
+                    <Link
+                      href="/dashboard"
+                      onClick={(e) => handleProtectedNavClick("/dashboard", e)}
+                    >
                       <Button variant="gradient" className="w-full">
                         Open Studio Dashboard
                       </Button>
@@ -886,7 +926,12 @@ export function EarnyBeeLanding() {
                     </p>
                     <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
                       {authenticated ? (
-                        <Link href="/dashboard">
+                        <Link
+                          href="/dashboard"
+                          onClick={(e) =>
+                            handleProtectedNavClick("/dashboard", e)
+                          }
+                        >
                           <MagneticButton>
                             <Button variant="gradient" size="xl">
                               <Sparkles className="h-4 w-4" />
@@ -941,10 +986,18 @@ export function EarnyBeeLanding() {
                   </Link>
                 </>
               )}
-              <Link href="/dashboard" className="hover:text-white">
+              <Link
+                href="/dashboard"
+                onClick={(e) => handleProtectedNavClick("/dashboard", e)}
+                className="hover:text-white"
+              >
                 Dashboard
               </Link>
-              <Link href="/new" className="hover:text-white">
+              <Link
+                href="/new"
+                onClick={(e) => handleProtectedNavClick("/new", e)}
+                className="hover:text-white"
+              >
                 New Project
               </Link>
               <Link href="/pricing" className="hover:text-white">
@@ -975,6 +1028,26 @@ export function EarnyBeeLanding() {
           </div>
         </footer>
       </div>
+
+      <SecurityPinModal
+        open={Boolean(pinEmail && pinModalTarget)}
+        email={pinEmail ?? ""}
+        title="Security PIN Required"
+        subtitle="Enter your 4-digit security PIN to continue to your EarnyBee Studio Dashboard."
+        confirmLabel="Continue to Dashboard"
+        dismissible
+        onVerified={() => {
+          const target = pinModalTarget ?? "/dashboard";
+          if (pinEmail) {
+            markSecurityPinVerified(pinEmail);
+          }
+          setPinModalTarget(null);
+          router.push(target);
+        }}
+        onCancel={() => {
+          setPinModalTarget(null);
+        }}
+      />
     </SmoothScrollProvider>
   );
 }
